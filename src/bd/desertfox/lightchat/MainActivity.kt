@@ -104,10 +104,40 @@ class MainActivity : Activity() {
             renderChat()
             refreshSidebar()
             TraceLog.log("app", "first render done chats=" + Store.chats.size)
-        } catch (e: Exception) {
+            onFirstReady(savedInstanceState)
+    } catch (e: Exception) {
             TraceLog.log("app", "first render FAILED: " + e.javaClass.simpleName +
                 ": " + (e.message ?: ""))
             throw e
+            onFirstReady(savedInstanceState)
+    }
+        onFirstReady(savedInstanceState)
+    }
+
+    /** v1.0.0: startup extras from the Models tab, the monthly catalog
+     *  auto-sync and the LAN server auto-start. */
+    private fun onFirstReady(savedInstanceState: Bundle?) {
+        Ui.statusBar(this)
+        CatalogSync.maybeAuto(this)
+        if (Store.settings.serverAutoStart && !LanServer.isRunning()) {
+            LanServer.port = Store.settings.serverPort
+            LanServer.start()
+        }
+        if (savedInstanceState != null) return
+        val pi = intent?.getStringExtra("bc_provider") ?: return
+        val mi = intent?.getStringExtra("bc_model") ?: return
+        if (pi.isBlank() || mi.isBlank()) return
+        try {
+            val c = Store.newConversation("")
+            c.providerId = pi
+            c.modelId = mi
+            Store.chats.add(0, c)
+            Store.save()
+            conv = c
+            renderChat()
+            refreshSidebar()
+        } catch (e: Exception) {
+            TraceLog.log("app", "models handoff failed: " + (e.message ?: ""))
         }
     }
 
@@ -186,10 +216,10 @@ class MainActivity : Activity() {
         emptyState.gravity = Gravity.CENTER
         emptyState.setBackgroundColor(Ui.BG)
         emptyState.setPadding(Ui.dp(this, 24), 0, Ui.dp(this, 24), 0)
-        val greet = Ui.tv(this, "What can I help with?", 20f, Ui.TEXT)
+        val greet = Ui.tv(this, "What's on your mind?", 20f, Ui.TEXT)
         greet.typeface = android.graphics.Typeface.DEFAULT_BOLD
         emptyState.addView(greet)
-        val chipLabels = arrayOf("Write a story", "Explain code", "Make a plan", "Summarise this")
+        val chipLabels = arrayOf("Explain some code", "Plan a weekend trip", "Write an email")
         var row: LinearLayout? = null
         for (i in chipLabels.indices) {
             if (i % 2 == 0) {
@@ -240,6 +270,9 @@ class MainActivity : Activity() {
 
         content.addView(bar2, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        // v1.0.0: FreeLLMAPI-style bottom tab bar — Chat / Models / Server / Keys / Settings.
+        content.addView(Ui.tabBar(this, "chat"))
 
         input = EditText(this)
         input.hint = "Message LightChat…"

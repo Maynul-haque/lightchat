@@ -7,7 +7,7 @@ import org.json.JSONObject
  *  build.sh must be kept in sync (aapt2 link --version-code/--version-name);
  *  ChatClient.USER_AGENT and the Settings About line read this constant. */
 object BuildInfo {
-    const val VERSION_NAME = "0.9.1"
+    const val VERSION_NAME = "1.0.0"
     const val VERSION_CODE = 20
 }
 
@@ -179,9 +179,14 @@ class Conversation(
 }
 
 /** v0.9.0: per-provider routing stats. Failures = attempts - successes. */
-class Stats(var attempts: Int = 0, var successes: Int = 0, var tokens: Int = 0) {
-    fun toJson(): JSONObject = JSONObject().put("a", attempts).put("s", successes).put("t", tokens)
-    companion object { fun from(j: JSONObject) = Stats(j.optInt("a"), j.optInt("s"), j.optInt("t")) }
+class Stats(var attempts: Int = 0, var successes: Int = 0, var tokens: Int = 0,
+            /** v1.0.0: rolling average request latency in ms, for the speed routing axis. */
+            var latMs: Long = 0) {
+    fun toJson(): JSONObject = JSONObject().put("a", attempts).put("s", successes)
+        .put("t", tokens).put("l", latMs)
+    companion object {
+        fun from(j: JSONObject) = Stats(j.optInt("a"), j.optInt("s"), j.optInt("t"), j.optLong("l"))
+    }
 }
 
 class Settings(var systemPrompt: String, var defaultProviderId: String, var defaultModel: String,
@@ -190,7 +195,14 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
                 var autoFailover: Boolean = true,
                 /** v0.9.0: "priority" (fixed order) or "thompson" (success-rate sampling). */
                 var routingStrategy: String = "priority",
-                var onboarded: Boolean = false) {
+                var onboarded: Boolean = false,
+                /** v1.0.0: FreeLLMAPI-style appearance + LAN server options. */
+                var theme: String = "dark",
+                var serverPort: Int = 3001,
+                var serverAutoStart: Boolean = false,
+                var serverBatteryGuard: Boolean = true,
+                var unifiedKey: String = "",
+                var catalogSyncedAt: Long = 0) {
     fun toJson(): JSONObject = JSONObject()
         .put("systemPrompt", systemPrompt)
         .put("defaultProviderId", defaultProviderId)
@@ -199,6 +211,12 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
         .put("autoFailover", autoFailover)
         .put("routingStrategy", routingStrategy)
         .put("onboarded", onboarded)
+        .put("theme", theme)
+        .put("serverPort", serverPort)
+        .put("serverAutoStart", serverAutoStart)
+        .put("serverBatteryGuard", serverBatteryGuard)
+        .put("unifiedKey", unifiedKey)
+        .put("catalogSyncedAt", catalogSyncedAt)
 
     companion object {
         fun from(j: JSONObject) = Settings(j.optString("systemPrompt", "You are a helpful assistant."),
@@ -206,6 +224,12 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
             j.optString("lastUsedModel", ""),
             j.optBoolean("autoFailover", true),
             j.optString("routingStrategy", "priority"),
-            j.optBoolean("onboarded", false))
+            j.optBoolean("onboarded", false),
+            j.optString("theme", "dark"),
+            j.optInt("serverPort", 3001),
+            j.optBoolean("serverAutoStart", false),
+            j.optBoolean("serverBatteryGuard", true),
+            j.optString("unifiedKey", ""),
+            j.optLong("catalogSyncedAt", 0))
     }
 }

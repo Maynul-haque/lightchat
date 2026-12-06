@@ -1,0 +1,80 @@
+package bd.desertfox.lightchat
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+
+/** v1.0.0: imports provider keys from a FreeLLMAPI export. The exporter's
+ *  exact shape is not published, so the parser is tolerant: a bare JSON array
+ *  of provider rows, or an object holding a providers / keys / models array.
+ *  A row needs a key (apiKey/key/token) and a base URL (baseUrl/endpoint/base)
+ *  — when only a platform id is given, the base URL and display name come
+ *  from our built-in catalog by fuzzy match. */
+object KeyImport {
+
+    private fun catalogBaseFor(platform: String): Pair<String, String>? {
+        val p = platform.trim().lowercase()
+        if (p.isEmpty()) return null
+        for (e in FreeCatalog.ENTRIES) {
+            val n = e.name.lowercase()
+            if (n == p || n.replace(" ", "") == p || n.contains(p) || p.contains(n.replace(" ", "")))
+                return e.baseUrl to e.name
+        }
+        return null
+    }
+
+    fun parse(text: String): List<Provider> {
+        val out = ArrayList<Provider>()
+        if (text.isBlank()) return out
+        val isObj = text.trimStart().startsWith("{")
+        val root: JSONObject? = if (isObj) try { JSONObject(text) } catch (e: Exception) { null } else null
+        val arr: JSONArray = when {
+            !isObj -> try { JSONArray(text) } catch (e: Exception) { return out }
+            else -> root?.optJSONArray("providers") ?: root?.optJSONArray("keys")
+                ?: root?.optJSONArray("models") ?: return out
+        }
+        // model rosters live in rows without a key — inside the parsed array
+        // and, for {"keys":[...],"models":[...]} exports, as a sibling array.
+        val rosters = HashMap<String, MutableList<String>>()
+        fun rosterFrom(a: JSONArray) {
+            for (i in 0 until a.length()) {
+                val r = a.optJSONObject(i) ?: continue
+                val mid = r.optString("modelId", r.optString("model", r.optString("id")))
+                val plat = r.optString("platform")
+                if (mid.isNotBlank() && plat.isNotBlank() &&
+                    r.optString("apiKey").isBlank() && r.optString("baseUrl").isBlank()) {
+                    val l = rosters.getOrPut(plat) { ArrayList() }
+                    if (!l.contains(mid)) l.add(mid)
+                }
+            }
+        }
+        rosterFrom(arr)
+        if (root != null) root.optJSONArray("models")?.let { rosterFrom(it) }
+        for (i in 0 until arr.length()) {
+            val r = arr.optJSONObject(i) ?: continue
+            val key = r.optString("apiKey", r.optString("key", r.optString("token", "")))
+            if (key.isBlank()) continue
+            val plat = r.optString("platform", r.optString("name", r.optString("label", "")))
+            var baseUrl = r.optString("baseUrl", r.optString("endpoint", r.optString("base", "")))
+            var name = r.optString("name", r.optString("label", plat))
+            if (baseUrl.isBlank()) {
+                val hit = catalogBaseFor(plat) ?: continue
+                baseUrl = hit.first
+                if (name.isBlank()) name = hit.second
+            }
+            if (name.isBlank()) name = plat
+            if (name.isBlank()) continue
+            val models = ArrayList<String>()
+            val ma = r.optJSONArray("models")
+            if (ma != null) for (k in 0 until ma.length()) {
+                val s = if (ma.isNull(k)) "" else ma.optString(k)
+                if (s.isNotBlank()) models.add(s)
+            }
+            for (m in rosters[plat] ?: emptyList()) if (!models.contains(m)) models.add(m)
+            val dup = out.any { it.name == name && it.baseUrl == baseUrl }
+            if (dup) continue
+            out.add(Provider(UUID.randomUUID().toString().substring(0, 12), name, baseUrl, key, models))
+        }
+        return out
+    }
+}

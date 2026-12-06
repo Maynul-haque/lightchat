@@ -1,0 +1,199 @@
+package bd.desertfox.lightchat
+
+import android.app.Activity
+import android.content.Intent
+import android.graphics.Typeface
+import android.os.Bundle
+import android.text.Editable
+import android.text.TextWatcher
+import android.util.TypedValue
+import android.view.View
+import android.view.ViewGroup
+import android.widget.BaseAdapter
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ListView
+import android.widget.TextView
+import java.util.Locale
+
+/** v1.0.0: the Models tab — the decoded /models route: the synced FreeLLMAPI
+ *  catalog plus every model your keys already serve, with search, keyless
+ *  badges, and one tap to start chatting. */
+class ModelsActivity : Activity() {
+
+    class Row(val model: String, val providerName: String, val providerId: String,
+              val keyless: Boolean, val live: Boolean, val ctxLabel: String)
+
+    private lateinit var list: ListView
+    private lateinit var search: EditText
+    private lateinit var countLine: TextView
+    private var rows = ArrayList<Row>()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        Store.load(this)
+        build()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (::list.isInitialized) reload()
+    }
+
+    private fun build() {
+        val root = LinearLayout(this)
+        root.orientation = LinearLayout.VERTICAL
+        root.setBackgroundColor(Ui.BG)
+        setContentView(root)
+        Ui.statusBar(this)
+
+        val head = LinearLayout(this)
+        head.orientation = LinearLayout.VERTICAL
+        head.setPadding(Ui.dp(this, 18), Ui.dp(this, 14), Ui.dp(this, 18), Ui.dp(this, 4))
+        val title = Ui.tv(this, "Models", 24f, Ui.TEXT)
+        title.typeface = Typeface.DEFAULT_BOLD
+        head.addView(title)
+        countLine = Ui.tv(this, "", 12f, Ui.DIM)
+        countLine.setPadding(0, Ui.dp(this, 2), 0, 0)
+        head.addView(countLine)
+        root.addView(head)
+
+        search = EditText(this)
+        search.hint = "Search models"
+        search.setHintTextColor(Ui.DIM)
+        search.setTextColor(Ui.TEXT)
+        search.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+        search.background = Ui.round(Ui.INPUT_BG, 22f)
+        search.setPadding(Ui.dp(this, 16), Ui.dp(this, 10), Ui.dp(this, 16), Ui.dp(this, 10))
+        search.isSingleLine = true
+        root.addView(search, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).also {
+            it.setMargins(Ui.dp(this, 16), Ui.dp(this, 8), Ui.dp(this, 16), Ui.dp(this, 4))
+        })
+        search.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {
+                if (::list.isInitialized) reload()
+            }
+            override fun afterTextChanged(s: Editable?) {}
+        })
+
+        list = ListView(this)
+        list.divider = null
+        list.dividerHeight = 0
+        list.setBackgroundColor(Ui.BG)
+        list.setPadding(Ui.dp(this, 12), Ui.dp(this, 4), Ui.dp(this, 12), Ui.dp(this, 8))
+        list.clipToPadding = false
+        list.adapter = object : BaseAdapter() {
+            override fun getCount(): Int = rows.size
+            override fun getItem(p: Int): Any = rows[p]
+            override fun getItemId(p: Int): Long = p.toLong()
+            override fun getView(p: Int, cv: View?, parent: ViewGroup): View {
+                val r = rows[p]
+                val v = cv as? LinearLayout ?: rowView()
+                bind(v, r)
+                return v
+            }
+        }
+        list.setOnItemClickListener { _, _, pos, _ -> open(rows[pos]) }
+        root.addView(list, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        root.addView(Ui.tabBar(this, "models"))
+        reload()
+    }
+
+    private fun rowView(): LinearLayout {
+        val v = LinearLayout(this)
+        v.orientation = LinearLayout.VERTICAL
+        v.setPadding(Ui.dp(this, 12), Ui.dp(this, 10), Ui.dp(this, 12), Ui.dp(this, 10))
+        v.background = Ui.round(Ui.SURFACE, 12f)
+        val lp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        lp.setMargins(0, Ui.dp(this, 3), 0, Ui.dp(this, 3))
+        v.layoutParams = lp
+        val name = TextView(this)
+        name.textSize = 15f
+        name.setTextColor(Ui.TEXT)
+        name.id = android.R.id.text1
+        v.addView(name)
+        val sub = TextView(this)
+        sub.textSize = 12f
+        sub.setTextColor(Ui.DIM)
+        sub.id = android.R.id.text2
+        v.addView(sub)
+        return v
+    }
+
+    private fun bind(v: LinearLayout, r: Row) {
+        val name = v.getChildAt(0) as TextView
+        val sub = v.getChildAt(1) as TextView
+        name.text = r.model
+        val badge = when {
+            r.live && r.keyless -> " · no key needed"
+            !r.live -> " · add a key to use"
+            else -> ""
+        }
+        sub.text = r.providerName +
+            (if (r.ctxLabel.isNotBlank()) "  · " + r.ctxLabel else "") + badge
+    }
+
+    private fun namesMatch(a: String, b: String): Boolean {
+        val x = a.trim().lowercase().replace(" ", "")
+        val y = b.trim().lowercase().replace(" ", "")
+        return x.isNotEmpty() && (x == y || x.contains(y) || y.contains(x))
+    }
+
+    private fun reload() {
+        rows.clear()
+        val q = search.text.toString().trim().lowercase()
+        val cat = CatalogSync.load(this)
+        val provs = Store.providers.sortedBy { it.name.lowercase() }
+        for (p in provs) {
+            if (p.models.isEmpty() && p.apiKey.isBlank()) continue
+            for (m in p.models) {
+                if (q.isNotEmpty() && !(m.lowercase().contains(q) || p.name.lowercase().contains(q))) continue
+                rows.add(Row(m, p.name, p.id, p.apiKey.isBlank(), true, ""))
+            }
+        }
+        if (cat != null) {
+            for (e in cat.entries) {
+                val match = provs.firstOrNull { namesMatch(it.name, e.platformName) }
+                if (match != null && match.models.isNotEmpty()) continue
+                if (q.isNotEmpty() && !(e.modelId.lowercase().contains(q) ||
+                        e.platformName.lowercase().contains(q))) continue
+                rows.add(Row(e.modelId, e.platformName, match?.id ?: "", true,
+                    match != null, if (e.contextWindow > 0) fmtCtx(e.contextWindow) + " ctx" else ""))
+            }
+        }
+        rows.sortWith(compareBy({ !it.live }, { it.model.lowercase() }))
+        countLine.text = when {
+            cat != null -> cat.modelCount.toString() + " models · " + cat.platformCount +
+                " providers · catalog v" + cat.version
+            else -> Store.providers.sumOf { it.models.size }.toString() +
+                " models from your keys · sync the catalog in Settings"
+        }
+        (list.adapter as BaseAdapter).notifyDataSetChanged()
+    }
+
+    private fun fmtCtx(n: Long): String {
+        return when {
+            n >= 1048576 && n % 1048576 == 0L -> (n / 1048576).toString() + "M"
+            n >= 1048576 -> String.format(Locale.US, "%.1fM", n / 1048576.0)
+            else -> (n / 1024).toString() + "K"
+        }
+    }
+
+    private fun open(r: Row) {
+        if (r.live && r.providerId.isNotBlank()) {
+            val i = Intent(this, MainActivity::class.java)
+            i.putExtra("bc_provider", r.providerId)
+            i.putExtra("bc_model", r.model)
+            i.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            startActivity(i)
+            finish()
+        } else {
+            Ui.toast(this, "Add " + r.providerName + " from the Keys tab first")
+            startActivity(Intent(this, ProvidersActivity::class.java))
+        }
+    }
+}

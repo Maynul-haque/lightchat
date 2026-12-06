@@ -15,6 +15,10 @@ class H(http.server.BaseHTTPRequestHandler):
             b = json.dumps({"error": {"message": "Your authentication token is invalid. Please sign in again."}}).encode()
             self.send_response(401); self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+        elif "/json/" in self.path:
+            b = json.dumps({"choices": [{"message": {"role": "assistant", "content": "hello"}}], "usage": {"prompt_tokens": 2, "completion_tokens": 1}}).encode()
+            self.send_response(200); self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
         else:
             self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
             for piece in ["hel", "lo"]:

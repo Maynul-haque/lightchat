@@ -53,13 +53,30 @@ object Router {
             it.enabled && it.id != primary.id && it.apiKey.isNotBlank() &&
                 it.models.isNotEmpty() && quotaLeft(it)
         }
-        val ordered = if (Store.settings.routingStrategy == "thompson")
-            pool.map { p ->
+        val ordered = when (Store.settings.routingStrategy) {
+            "thompson" -> pool.map { p ->
                 val st = Store.stat(p.id)
                 p to betaDraw(st.successes, st.attempts - st.successes)
             }.sortedByDescending { it.second }.map { it.first }
-        else
-            pool.sortedBy { it.priority }
+            "balanced", "fastest", "reliable", "smartest" -> {
+                // FreeLLMAPI score axes: reliability (success rate), speed
+                // (rolling latency), intelligence (your priority order).
+                val (wr, ws, wm) = when (Store.settings.routingStrategy) {
+                    "fastest" -> Triple(0.35, 0.55, 0.10)
+                    "reliable" -> Triple(0.70, 0.15, 0.15)
+                    "smartest" -> Triple(0.35, 0.10, 0.55)
+                    else -> Triple(0.50, 0.25, 0.25)
+                }
+                pool.map { p ->
+                    val st = Store.stat(p.id)
+                    val rel = if (st.attempts > 0) st.successes.toDouble() / st.attempts else 0.5
+                    val spd = if (st.latMs > 0) 1.0 / (1.0 + st.latMs / 4000.0) else 0.5
+                    val smart = 1.0 / (1.0 + p.priority)
+                    p to wr * rel + ws * spd + wm * smart
+                }.sortedByDescending { it.second }.map { it.first }
+            }
+            else -> pool.sortedBy { it.priority }
+        }
         for (p in ordered) {
             for (m in p.models) {
                 if (p.allowed.isNotEmpty() && m !in p.allowed) continue

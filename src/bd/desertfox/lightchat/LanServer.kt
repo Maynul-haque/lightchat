@@ -17,7 +17,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  *  cooldowns, failover and quota checks included). Plain ServerSocket HTTP,
  *  no extra dependency. It runs while the app process is alive. */
 object LanServer {
-    var port = 8791
+    var port = 3001
     private var server: ServerSocket? = null
     private val running = AtomicBoolean(false)
 
@@ -59,6 +59,18 @@ object LanServer {
         } catch (e: Exception) { "127.0.0.1" }
     }
 
+    /** Last few requests served, newest first — the Server screen shows these. */
+    private val recent = ArrayList<String>()
+    fun recent(): List<String> = synchronized(recent) { ArrayList(recent) }
+    fun note(what: String, outcome: String) {
+        val line = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US)
+            .format(java.util.Date()) + "  " + what + "  " + outcome
+        synchronized(recent) {
+            recent.add(0, line)
+            while (recent.size > 8) recent.removeAt(recent.size - 1)
+        }
+    }
+
     private fun handle(s: Socket) {
         try {
             s.soTimeout = 180_000
@@ -69,11 +81,14 @@ object LanServer {
             val method = parts[0]
             var path = parts[1].substringBefore("?")
             var contentLength = 0
+            var auth = ""
             while (true) {
                 val h = reader.readLine() ?: break
                 if (h.isEmpty()) break
                 if (h.startsWith("Content-Length:", true))
                     contentLength = h.substringAfter(":").trim().toIntOrNull() ?: 0
+                if (h.startsWith("Authorization:", true))
+                    auth = h.substringAfter(":").trim()
             }
             val body = if (contentLength > 0) {
                 val buf = CharArray(contentLength)
@@ -85,8 +100,15 @@ object LanServer {
                 }
                 String(buf, 0, read)
             } else ""
+            val uk = Store.settings.unifiedKey
+            if (uk.isNotBlank() && path.startsWith("/v1") &&
+                auth != "Bearer " + uk && auth != uk) {
+                note(path, "unauthorized")
+                reply(s, 401, "{\"error\":{\"message\":\"invalid api key\"}}")
+                return
+            }
             when {
-                method == "GET" && path == "/v1/models" -> reply(s, 200, modelsJson())
+                method == "GET" && path == "/v1/models" -> { note(path, "ok"); reply(s, 200, modelsJson()) }
                 method == "POST" && path == "/v1/chat/completions" -> chat(s, body)
                 method == "POST" && path == "/v1/messages" -> anthropic(s, body)
                 method == "GET" && path == "/" ->
@@ -129,9 +151,11 @@ object LanServer {
                 },
                 onSwitch = {},
                 onDone = { _, _ ->
+                    note("/v1/chat/completions", "ok · " + model)
                     try { out.write("data: [DONE]\n\n".toByteArray()); out.flush() } catch (e: Exception) {}
                 },
                 onError = { m, _ ->
+                    note("/v1/chat/completions", "fail · " + m.take(60))
                     try {
                         out.write(("data: " + JSONObject().put("error", m) + "\n\n").toByteArray())
                         out.write("data: [DONE]\n\n".toByteArray()); out.flush()
@@ -140,9 +164,11 @@ object LanServer {
         } else {
             val (full, err) = ChatClient.complete(primary, model, system, msgs)
             if (full.isEmpty()) {
+                note("/v1/chat/completions", "fail · " + err.take(60))
                 reply(s, 502, "{\"error\":{\"message\":" + JSONObject.quote(err) + "}}")
                 return
             }
+            note("/v1/chat/completions", "ok · " + model)
             val out = JSONObject()
                 .put("id", "chatcmpl-" + UUID.randomUUID().toString().substring(0, 8))
                 .put("object", "chat.completion")

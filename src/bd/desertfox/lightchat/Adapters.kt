@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -28,18 +29,44 @@ object Ui {
     // v0.6.0 (Batch B / UI-1): ChatGPT-like neutral dark greys — the purple
     // bubble/accent is gone. ACCENT is now a light neutral grey; it is only
     // used where a light surface needs dark text (picker chip, save button).
-    val BG = 0xFF212121.toInt()
-    val SURFACE = 0xFF2F2F2F.toInt()
-    val SIDEBAR = 0xFF1E1E1E.toInt()
-    val ACCENT = 0xFFD9D9D9.toInt()
-    val TEXT = 0xFFECEDF1.toInt()
-    val DIM = 0xFF9AA0AC.toInt()
-    val BUBBLE = 0xFF2F2F2F.toInt()
-    val ERROR = 0xFFFF6B6B.toInt()
-    val CODE_BG = 0xFF17181C.toInt()
-    val INLINE_CODE_BG = 0xFF3A3A3A.toInt()
-    val INPUT_BG = 0xFF2F2F2F.toInt()
-    val BORDER = 0xFF3A3A3A.toInt()
+    // FreeLLMAPI-style theme: near-black surfaces, emerald accent, switchable dark/light/system.
+    var BG = 0xFF0A0A0A.toInt()
+    var SURFACE = 0xFF151718.toInt()
+    var SIDEBAR = 0xFF121415.toInt()
+    var ACCENT = 0xFF10B981.toInt()
+    var ACCENT_TEXT = 0xFF04241A.toInt()
+    var TEXT = 0xFFF3F4F6.toInt()
+    var DIM = 0xFF8A8A8A.toInt()
+    var BUBBLE = 0xFF1F2428.toInt()
+    var ERROR = 0xFFDC2626.toInt()
+    var CODE_BG = 0xFF0D0D0D.toInt()
+    var INLINE_CODE_BG = 0xFF202425.toInt()
+    var INPUT_BG = 0xFF151718.toInt()
+    var BORDER = 0xFF202425.toInt()
+    var themeMode = "dark"
+
+    fun applyTheme(mode: String, ctx: Context) {
+        themeMode = mode
+        val dark = when (mode) {
+            "light" -> false
+            "system" -> (ctx.resources.configuration.uiMode and
+                android.content.res.Configuration.UI_MODE_NIGHT_MASK) !=
+                android.content.res.Configuration.UI_MODE_NIGHT_NO
+            else -> true
+        }
+        if (dark) {
+            BG = 0xFF0A0A0A.toInt(); SURFACE = 0xFF151718.toInt(); SIDEBAR = 0xFF121415.toInt()
+            TEXT = 0xFFF3F4F6.toInt(); DIM = 0xFF8A8A8A.toInt(); BUBBLE = 0xFF1F2428.toInt()
+            CODE_BG = 0xFF0D0D0D.toInt(); INLINE_CODE_BG = 0xFF202425.toInt()
+            INPUT_BG = 0xFF151718.toInt(); BORDER = 0xFF202425.toInt()
+        } else {
+            BG = 0xFFF5F5F5.toInt(); SURFACE = 0xFFFFFFFF.toInt(); SIDEBAR = 0xFFFFFFFF.toInt()
+            TEXT = 0xFF111827.toInt(); DIM = 0xFF6B7280.toInt(); BUBBLE = 0xFFE5E7EB.toInt()
+            CODE_BG = 0xFF1F2937.toInt(); INLINE_CODE_BG = 0xFFE5E7EB.toInt()
+            INPUT_BG = 0xFFFFFFFF.toInt(); BORDER = 0xFFE5E7EB.toInt()
+        }
+        ACCENT = 0xFF10B981.toInt(); ACCENT_TEXT = 0xFF04241A.toInt(); ERROR = 0xFFDC2626.toInt()
+    }
 
     fun dp(ctx: Context, n: Int): Int = Math.round(n * ctx.resources.displayMetrics.density)
 
@@ -67,6 +94,68 @@ object Ui {
         t.setTextColor(color)
         return t
     }
+    fun statusBar(act: android.app.Activity) {
+        act.window.statusBarColor = BG
+        act.window.navigationBarColor = BG
+    }
+
+    /** FreeLLMAPI-style bottom tab bar: Chat / Models / Server / Keys / Settings. */
+    fun tabBar(act: android.app.Activity, current: String): LinearLayout {
+        val bar = LinearLayout(act)
+        bar.orientation = LinearLayout.HORIZONTAL
+        bar.setBackgroundColor(if (themeMode == "light") 0xFFFFFFFF.toInt() else 0xFF0D0D0D.toInt())
+        val labels = linkedMapOf("chat" to "Chat", "models" to "Models", "server" to "Server",
+            "keys" to "Keys", "settings" to "Settings")
+        val glyphs = mapOf("chat" to "✳", "models" to "⊞", "server" to "⇄", "keys" to "⚿", "settings" to "⚙")
+        for ((key, label) in labels) {
+            val col = LinearLayout(act)
+            col.orientation = LinearLayout.VERTICAL
+            col.gravity = android.view.Gravity.CENTER
+            col.setPadding(0, dp(act, 7), 0, dp(act, 7))
+            val active = key == current
+            val g = tv(act, glyphs[key] ?: "", 17f, if (active) ACCENT else DIM)
+            g.gravity = android.view.Gravity.CENTER
+            col.addView(g)
+            val l = tv(act, label, 10f, if (active) ACCENT else DIM)
+            l.gravity = android.view.Gravity.CENTER
+            col.addView(l)
+            col.setOnClickListener {
+                if (!active) {
+                    val target = when (key) {
+                        "chat" -> MainActivity::class.java
+                        "models" -> ModelsActivity::class.java
+                        "server" -> ServerActivity::class.java
+                        "keys" -> ProvidersActivity::class.java
+                        else -> SettingsActivity::class.java
+                    }
+                    val i = Intent(act, target)
+                    i.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    act.startActivity(i)
+                }
+            }
+            bar.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        return bar
+    }
+
+    fun card(ctx: Context): LinearLayout {
+        val c = LinearLayout(ctx)
+        c.orientation = LinearLayout.VERTICAL
+        c.background = round(SURFACE, 12f)
+        c.setPadding(dp(ctx, 14), dp(ctx, 12), dp(ctx, 14), dp(ctx, 12))
+        return c
+    }
+
+    fun dot(ctx: Context, color: Int): View {
+        val v = View(ctx)
+        val g = GradientDrawable()
+        g.shape = GradientDrawable.OVAL
+        g.setColor(color)
+        v.background = g
+        v.layoutParams = LinearLayout.LayoutParams(dp(ctx, 9), dp(ctx, 9))
+        return v
+    }
+
 }
 
 /** Chat message list. View types: 0 user bubble, 1 assistant, 2 note / error. */
@@ -533,6 +622,15 @@ class ProvidersAdapter(private val act: ProvidersActivity) : BaseAdapter() {
             it.setPadding(Ui.dp(act, 16), Ui.dp(act, 10), Ui.dp(act, 16), Ui.dp(act, 10))
         }
         root.removeAllViews()
+        // v1.0.0: the FreeLLMAPI keyless section header sits above the first
+        // no-key provider — "Always available (no key needed)".
+        val firstKeyless = Store.providers.indexOfFirst { it.apiKey.isBlank() }
+        if (position == firstKeyless && firstKeyless >= 0) {
+            val h = Ui.tv(act, "Always available (no key needed)", 12f, Ui.DIM)
+            h.typeface = Typeface.DEFAULT_BOLD
+            h.setPadding(0, Ui.dp(act, 8), 0, Ui.dp(act, 2))
+            root.addView(h)
+        }
         val name = Ui.tv(act, p.name.ifBlank { "(unnamed)" }, 15f, if (p.enabled) Ui.TEXT else Ui.DIM)
         name.typeface = Typeface.DEFAULT_BOLD
         root.addView(name)

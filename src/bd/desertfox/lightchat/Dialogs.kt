@@ -178,7 +178,7 @@ object Dialogs {
                 c.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
                 c.setPadding(Ui.dp(act, 14), Ui.dp(act, 7), Ui.dp(act, 14), Ui.dp(act, 7))
                 c.background = Ui.round(if (sel) Ui.ACCENT else Ui.SURFACE, 20f)
-                c.setTextColor(if (sel) 0xFF171A20.toInt() else Ui.TEXT)
+                c.setTextColor(if (sel) Ui.ACCENT_TEXT else Ui.TEXT)
                 val lp = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                 lp.marginEnd = Ui.dp(act, 8)

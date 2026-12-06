@@ -31,6 +31,10 @@
             android:configChanges="orientation|screenSize|keyboardHidden"/>
         <activity android:name=".AnalyticsActivity" android:exported="false"
             android:configChanges="orientation|screenSize|keyboardHidden"/>
+        <activity android:name=".ModelsActivity" android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden"/>
+        <activity android:name=".ServerActivity" android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden"/>
         <activity android:name=".OnboardingActivity" android:exported="false"
             android:configChanges="orientation|screenSize|keyboardHidden"/>
         <provider android:name=".FilesProvider"

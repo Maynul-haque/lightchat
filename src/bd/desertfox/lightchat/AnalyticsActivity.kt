@@ -1,16 +1,19 @@
 package bd.desertfox.lightchat
 
 import android.app.Activity
-import android.app.AlertDialog
+import android.graphics.Typeface
 import android.os.Bundle
+import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import java.util.Locale
 
-/** v0.9.0: usage analytics per provider — attempts, success rate, tokens and
- *  today's quota use — the decoded /analytics route, reimplemented. */
+/** v1.0.0: the usage analytics screen, FreeLLMAPI-style: a summary card
+ *  (requests, success rate, tokens, average latency) plus one card per
+ *  provider with its attempts, success rate, tokens and today's quota. */
 class AnalyticsActivity : Activity() {
     private lateinit var listHost: LinearLayout
 
@@ -20,92 +23,104 @@ class AnalyticsActivity : Activity() {
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
         root.setBackgroundColor(Ui.BG)
+        setContentView(root)
+        Ui.statusBar(this)
         val bar = LinearLayout(this)
         bar.orientation = LinearLayout.HORIZONTAL
-        bar.setBackgroundColor(Ui.SIDEBAR)
-        bar.setPadding(Ui.dp(this, 12), Ui.dp(this, 10), Ui.dp(this, 12), Ui.dp(this, 10))
+        bar.setPadding(Ui.dp(this, 16), Ui.dp(this, 12), Ui.dp(this, 16), Ui.dp(this, 4))
         val back = Button(this)
         back.text = "←"
         back.setBackgroundResource(android.R.color.transparent)
         back.setTextColor(Ui.TEXT)
-        back.textSize = 18f
+        back.textSize = 20f
         back.setPadding(0, 0, Ui.dp(this, 12), 0)
         back.setOnClickListener { finish() }
         bar.addView(back)
-        bar.addView(Ui.tv(this, "Analytics", 18f, Ui.TEXT))
+        val title = Ui.tv(this, "Analytics", 18f, Ui.TEXT)
+        title.typeface = Typeface.DEFAULT_BOLD
+        bar.addView(title)
         root.addView(bar, ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         val scroll = ScrollView(this)
         listHost = LinearLayout(this)
         listHost.orientation = LinearLayout.VERTICAL
-        val pad = Ui.dp(this, 12)
-        listHost.setPadding(pad, pad, pad, pad)
-        scroll.addView(listHost)
+        val pad = Ui.dp(this, 16)
+        listHost.setPadding(pad, pad / 2, pad, pad)
+        scroll.addView(listHost, ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         root.addView(scroll, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        setContentView(root)
+        rebuild()
     }
 
     override fun onResume() {
         super.onResume()
-        rebuild()
+        if (::listHost.isInitialized) rebuild()
     }
 
     private fun rebuild() {
         listHost.removeAllViews()
-        var totalAttempts = 0
-        var totalSuccess = 0
-        var totalTokens = 0
-        for (p in Store.providers) {
-            val st = Store.stat(p.id)
-            totalAttempts += st.attempts
-            totalSuccess += st.successes
-            totalTokens += st.tokens
+        var attempts = 0
+        var successes = 0
+        var tokens = 0
+        var latSum = 0L
+        var latN = 0
+        for ((_, st) in Store.stats) {
+            attempts += st.attempts
+            successes += st.successes
+            tokens += st.tokens
+            if (st.latMs > 0) { latSum += st.latMs; latN++ }
         }
-        listHost.addView(card("All providers",
-            "$totalAttempts attempts · " +
-                (if (totalAttempts > 0) (totalSuccess * 100 / totalAttempts).toString() + "% ok" else "no traffic yet") +
-                " · " + totalTokens + " tokens"))
-        for (p in Store.providers.sortedBy { it.priority }) {
-            val st = Store.stat(p.id)
-            if (st.attempts == 0 && p.dailyUsed == 0) continue
-            val rate = if (st.attempts > 0) (st.successes * 100 / st.attempts).toString() + "% ok" else "—"
-            val quota = if (p.dailyLimit > 0) "today " + p.dailyUsed + "/" + p.dailyLimit else ""
-            listHost.addView(card(p.name, "$rate · ${st.attempts} attempts · ${st.tokens} tokens $quota"))
+        val summary = Ui.card(this)
+        val st = Ui.tv(this, "All providers", 14f, Ui.TEXT)
+        st.typeface = Typeface.DEFAULT_BOLD
+        summary.addView(st)
+        summary.addView(Ui.tv(this,
+            attempts.toString() + " requests · " + pct(successes, attempts) + " success · " +
+                tokens + " tokens" +
+                (if (latN > 0) " · avg " + (latSum / latN / 1000.0).let {
+                    String.format(Locale.US, "%.1f", it) } + "s" else ""),
+            13f, Ui.DIM))
+        summary.setPadding(summary.paddingLeft, summary.paddingTop, summary.paddingRight,
+            summary.paddingBottom)
+        listHost.addView(summary)
+
+        val rows = Store.providers
+            .filter { (Store.stats[it.id]?.attempts ?: 0) > 0 }
+            .sortedByDescending { Store.stats[it.id]?.attempts ?: 0 }
+        if (rows.isEmpty()) {
+            listHost.addView(card("Nothing yet", "Send a message — usage shows up here."))
+            return
         }
-        val reset = Button(this)
-        reset.text = "Reset stats"
-        reset.setTextColor(Ui.TEXT)
-        reset.background = Ui.round(Ui.SURFACE, 10f)
-        reset.setOnClickListener {
-            AlertDialog.Builder(this)
-                .setTitle("Reset stats?")
-                .setMessage("Clears per-provider attempt/success/token counters and today's quota use.")
-                .setPositiveButton("Reset") { _, _ ->
-                    Store.stats.clear()
-                    for (p in Store.providers) p.dailyUsed = 0
-                    Store.save()
-                    rebuild()
-                }
-                .setNegativeButton("Cancel", null)
-                .show()
+        for (p in rows) {
+            val s = Store.stats[p.id]!!
+            val lat = if (s.latMs > 0) " · " +
+                String.format(Locale.US, "%.1fs", s.latMs / 1000.0) else ""
+            listHost.addView(card(p.name,
+                pct(s.successes, s.attempts) + " success · " + s.attempts + " attempts · " +
+                    s.tokens + " tokens" + lat + quotaLine(p)))
         }
-        listHost.addView(reset, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
     }
 
-    private fun card(title: String, sub: String): LinearLayout {
-        val row = LinearLayout(this)
-        row.orientation = LinearLayout.VERTICAL
-        row.setPadding(Ui.dp(this, 10), Ui.dp(this, 8), Ui.dp(this, 10), Ui.dp(this, 8))
-        row.background = Ui.round(Ui.SURFACE, 10f)
-        val t = Ui.tv(this, title, 15f, Ui.TEXT)
-        row.addView(t)
-        row.addView(Ui.tv(this, sub, 12f, Ui.DIM))
-        val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT)
-        lp.setMargins(0, 0, 0, Ui.dp(this, 8))
-        row.layoutParams = lp
-        return row
+    private fun pct(n: Int, d: Int): String =
+        if (d <= 0) "—" else (n * 100 / d).toString() + "%"
+
+    private fun quotaLine(p: Provider): String =
+        if (p.dailyLimit > 0) " · today " + p.dailyUsed + "/" + p.dailyLimit else ""
+
+    private fun card(title: String, body: String): LinearLayout {
+        val c = LinearLayout(this)
+        c.orientation = LinearLayout.VERTICAL
+        c.background = Ui.round(Ui.SURFACE, 12f)
+        c.setPadding(Ui.dp(this, 14), Ui.dp(this, 12), Ui.dp(this, 14), Ui.dp(this, 12))
+        val t = Ui.tv(this, title, 14f, Ui.TEXT)
+        t.typeface = Typeface.DEFAULT_BOLD
+        c.addView(t)
+        c.addView(Ui.tv(this, body, 13f, Ui.DIM))
+        val lp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        lp.topMargin = Ui.dp(this, 8)
+        c.layoutParams = lp
+        return c
     }
 }

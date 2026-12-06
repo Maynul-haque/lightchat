@@ -1,6 +1,8 @@
 package bd.desertfox.lightchat
 
 import android.app.Activity
+import android.app.AlertDialog
+import android.content.Intent
 import android.graphics.Typeface
 import android.os.Bundle
 import android.util.TypedValue
@@ -11,11 +13,22 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
+/** v1.0.0: the Settings tab, full FreeLLMAPI clone: appearance (dark / light /
+ *  system), chat defaults, the catalog sync row (manual + monthly auto from
+ *  freellmapi.co), one-tap backup export / import, about, and the danger zone. */
 class SettingsActivity : Activity() {
 
     private lateinit var sysEt: EditText
     private lateinit var defaultBtn: Button
+    private lateinit var catalogLine: TextView
+
+    private val reqExport = 41
+    private val reqImport = 42
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -25,16 +38,32 @@ class SettingsActivity : Activity() {
         buildUi()
     }
 
+    private fun section(text: String): TextView {
+        val t = Ui.tv(this, text, 13f, Ui.DIM)
+        t.typeface = Typeface.DEFAULT_BOLD
+        t.isAllCaps = true
+        val lp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        lp.topMargin = Ui.dp(this, 22)
+        root().addView(t, lp)
+        return t
+    }
+
+    private var host: LinearLayout? = null
+    private fun root(): LinearLayout = host!!
+
     private fun buildUi() {
         val scroll = ScrollView(this)
         scroll.setBackgroundColor(Ui.BG)
         setContentView(scroll)
+        Ui.statusBar(this)
 
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
         root.setPadding(Ui.dp(this, 16), Ui.dp(this, 12), Ui.dp(this, 16), Ui.dp(this, 24))
         scroll.addView(root, android.widget.FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        host = root
 
         val bar = LinearLayout(this)
         bar.orientation = LinearLayout.HORIZONTAL
@@ -43,22 +72,21 @@ class SettingsActivity : Activity() {
         back.setPadding(0, 0, Ui.dp(this, 14), 0)
         back.setOnClickListener { finish() }
         bar.addView(back)
-        bar.addView(Ui.tv(this, "Settings", 18f, Ui.TEXT))
+        val title = Ui.tv(this, "Settings", 18f, Ui.TEXT)
+        title.typeface = Typeface.DEFAULT_BOLD
+        bar.addView(title)
         root.addView(bar, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
-        fun label(text: String): TextView {
-            val t = Ui.tv(this, text, 13f, Ui.DIM)
-            t.typeface = Typeface.DEFAULT_BOLD
-            t.isAllCaps = true
-            val lp = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-            lp.topMargin = Ui.dp(this, 22)
-            root.addView(t, lp)
-            return t
-        }
+        section("Appearance")
+        val chips = LinearLayout(this)
+        chips.orientation = LinearLayout.HORIZONTAL
+        themeChip(chips, "Dark", "dark")
+        themeChip(chips, "Light", "light")
+        themeChip(chips, "System", "system")
+        root.addView(chips)
 
-        label("System prompt")
+        section("System prompt")
         sysEt = EditText(this)
         sysEt.setText(Store.settings.systemPrompt)
         sysEt.setTextColor(Ui.TEXT)
@@ -74,8 +102,7 @@ class SettingsActivity : Activity() {
         val save = Button(this)
         save.text = "Save system prompt"
         save.textSize = 13f
-        // v0.6.0: ACCENT is now a light neutral grey, so the button text is dark.
-        save.setTextColor(0xFF171A20.toInt())
+        save.setTextColor(Ui.ACCENT_TEXT)
         save.background = Ui.round(Ui.ACCENT, 10f)
         save.isAllCaps = false
         save.setOnClickListener {
@@ -88,7 +115,7 @@ class SettingsActivity : Activity() {
         slp.topMargin = Ui.dp(this, 8)
         root.addView(save, slp)
 
-        label("Default provider / model")
+        section("Default provider / model")
         defaultBtn = Button(this)
         defaultBtn.textSize = 14f
         defaultBtn.setTextColor(Ui.TEXT)
@@ -108,15 +135,128 @@ class SettingsActivity : Activity() {
         root.addView(defaultBtn, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
-        label("About")
+        section("Catalog")
+        catalogLine = Ui.tv(this, "", 13f, Ui.TEXT)
+        root.addView(catalogLine)
+        root.addView(rowBtn("Sync catalog from FreeLLMAPI") {
+            Ui.toast(this, "Syncing…")
+            Thread {
+                val msg = CatalogSync.sync(this@SettingsActivity)
+                runOnUiThread {
+                    Ui.toast(this, msg)
+                    if (!msg.startsWith("Sync failed")) {
+                        Store.settings.catalogSyncedAt = System.currentTimeMillis()
+                        Store.save()
+                        refreshCatalog()
+                    }
+                }
+            }.start()
+        })
+        root.addView(Ui.tv(this,
+            "Auto-syncs monthly from api.freellmapi.co (the signed feed the " +
+                "FreeLLMAPI router itself uses).", 12f, Ui.DIM))
+
+        section("Backup")
+        root.addView(rowBtn("Export everything to a file") {
+            val name = "lightchat-backup-" +
+                SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date()) + ".json"
+            val i = Intent(Intent.ACTION_CREATE_DOCUMENT)
+            i.addCategory(Intent.CATEGORY_OPENABLE)
+            i.type = "application/json"
+            i.putExtra(Intent.EXTRA_TITLE, name)
+            startActivityForResult(i, reqExport)
+        })
+        root.addView(rowBtn("Import a backup file") {
+            val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
+            i.addCategory(Intent.CATEGORY_OPENABLE)
+            i.type = "*/*"
+            startActivityForResult(i, reqImport)
+        })
+        root.addView(Ui.tv(this,
+            "One file holds providers, keys, settings and chats. Keys stay on " +
+                "this device and in the backup file.", 12f, Ui.DIM))
+
+        section("About")
         root.addView(Ui.tv(this, "LightChat " + BuildInfo.VERSION_NAME, 14f, Ui.TEXT))
         root.addView(Ui.tv(this, "bd.desertfox.lightchat", 12f, Ui.DIM))
         val note = Ui.tv(this,
-            "No data leaves the phone except to your providers. Very long chats cost many tokens.",
+            "No data leaves the phone except to your providers. Provider keys " +
+                "stay in local storage; requests go straight to the providers.",
             12f, Ui.DIM)
         note.setPadding(0, Ui.dp(this, 6), 0, 0)
         root.addView(note)
+
+        section("Danger zone")
+        val dz = Button(this)
+        dz.text = "Delete everything"
+        dz.textSize = 14f
+        dz.setTextColor(Ui.ERROR)
+        dz.background = Ui.round(Ui.SURFACE, 10f)
+        dz.isAllCaps = false
+        dz.setOnClickListener {
+            Dialogs.confirm(this, "Delete everything",
+                "Deletes every provider key, chat and setting on this device. " +
+                    "Export a backup first if you might want them back.", "Delete") {
+                for (f in listOf("config.json", "chats.json", "catalog.json"))
+                    try { File(filesDir, f).delete() } catch (e: Exception) {}
+                Store.settings = Settings("You are a helpful assistant.", "", "")
+                Store.reload(this)
+                sysEt.setText(Store.settings.systemPrompt)
+                refreshDefault()
+                refreshCatalog()
+                Ui.toast(this, "Deleted. Fresh start.")
+            }
+        }
+        root.addView(dz, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
         refreshDefault()
+        refreshCatalog()
+    }
+
+    private fun themeChip(row: LinearLayout, label: String, value: String) {
+        val b = Button(this)
+        b.text = label
+        b.textSize = 13f
+        b.isAllCaps = false
+        val active = Store.settings.theme == value
+        b.setTextColor(if (active) Ui.ACCENT_TEXT else Ui.TEXT)
+        b.background = Ui.round(if (active) Ui.ACCENT else Ui.SURFACE, 20f)
+        b.setOnClickListener {
+            if (Store.settings.theme != value) {
+                Store.settings.theme = value
+                Store.save()
+                Ui.applyTheme(value, this)
+                recreate()
+            }
+        }
+        row.addView(b, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).also {
+            it.setMargins(Ui.dp(this, 3), 0, Ui.dp(this, 3), 0)
+        })
+    }
+
+    private fun rowBtn(label: String, onClick: () -> Unit): Button {
+        val b = Button(this)
+        b.text = label
+        b.textSize = 14f
+        b.setTextColor(Ui.TEXT)
+        b.background = Ui.round(Ui.SURFACE, 10f)
+        b.isAllCaps = false
+        b.gravity = Gravity.START or Gravity.CENTER_VERTICAL
+        b.setPadding(Ui.dp(this, 14), Ui.dp(this, 12), Ui.dp(this, 14), Ui.dp(this, 12))
+        b.setOnClickListener { onClick() }
+        val lp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        lp.topMargin = Ui.dp(this, 6)
+        b.layoutParams = lp
+        return b
+    }
+
+    private fun refreshCatalog() {
+        val c = CatalogSync.load(this)
+        catalogLine.text = if (c == null) "No catalog synced yet"
+        else "Catalog v" + c.version + " · " + c.modelCount + " models · " +
+            c.platformCount + " providers"
     }
 
     private fun refreshDefault() {
@@ -124,6 +264,37 @@ class SettingsActivity : Activity() {
         val model = Store.settings.defaultModel
         defaultBtn.text = (p?.name ?: "No default") +
             (if (model.isNotBlank()) " / " + model else " / (no model)")
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (resultCode != RESULT_OK || data?.data == null) return
+        val uri = data.data!!
+        if (requestCode == reqExport) {
+            try {
+                contentResolver.openOutputStream(uri)!!.use {
+                    it.write(Backup.build(this).toByteArray(Charsets.UTF_8))
+                }
+                Ui.toast(this, "Backup saved")
+            } catch (e: Exception) {
+                Ui.toast(this, "Export failed: " + (e.message ?: e.javaClass.simpleName))
+            }
+        } else if (requestCode == reqImport) {
+            try {
+                val text = contentResolver.openInputStream(uri)!!
+                    .readBytes().toString(Charsets.UTF_8)
+                val msg = Backup.restore(this, text)
+                if (msg == null) Ui.toast(this, "Not a LightChat backup file")
+                else {
+                    Ui.toast(this, msg)
+                    sysEt.setText(Store.settings.systemPrompt)
+                    refreshDefault()
+                    refreshCatalog()
+                }
+            } catch (e: Exception) {
+                Ui.toast(this, "Import failed: " + (e.message ?: e.javaClass.simpleName))
+            }
+        }
     }
 
     override fun onPause() {

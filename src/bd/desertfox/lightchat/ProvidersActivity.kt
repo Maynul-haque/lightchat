@@ -2,6 +2,7 @@ package bd.desertfox.lightchat
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Intent
 import android.graphics.Color
 import android.os.Bundle
 import android.text.InputType
@@ -58,6 +59,17 @@ class ProvidersActivity : Activity() {
         bar.addView(back)
         bar.addView(Ui.tv(this, "Providers", 18f, Ui.TEXT),
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val imp = Button(this)
+        imp.text = "⇩ Import"
+        imp.textSize = 13f
+        imp.setTextColor(Ui.TEXT)
+        imp.background = Ui.round(0xFF2A2E38.toInt(), 10f)
+        imp.isAllCaps = false
+        imp.setPadding(Ui.dp(this, 12), Ui.dp(this, 4), Ui.dp(this, 12), Ui.dp(this, 4))
+        imp.setOnClickListener { importKeysDialog() }
+        bar.addView(imp, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
         val add = Button(this)
         add.text = "＋ Add"
         add.textSize = 13f
@@ -519,6 +531,62 @@ class ProvidersActivity : Activity() {
                     "No Fetch models or Test was run for this provider. Save it anyway?", "Save anyway") { doSave() }
             } else {
                 doSave()
+            }
+        }
+    }
+
+    /** v1.0.0: import provider keys from a FreeLLMAPI export — paste the JSON
+     *  or pick the exported file. Rows are matched against our built-in
+     *  catalog when only a platform id is present. */
+    private fun importKeysDialog() {
+        val items = arrayOf("Choose an exported file", "Paste JSON")
+        AlertDialog.Builder(this)
+            .setTitle("Import keys from FreeLLMAPI")
+            .setItems(items) { _, which ->
+                if (which == 0) {
+                    val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
+                    i.addCategory(Intent.CATEGORY_OPENABLE)
+                    i.type = "*/*"
+                    startActivityForResult(i, 51)
+                } else Dialogs.input(this, "Paste the FreeLLMAPI export JSON", "") { t ->
+                    importKeys(t)
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    fun importKeys(text: String) {
+        val found = KeyImport.parse(text)
+        if (found.isEmpty()) {
+            Ui.toast(this, "No keys found in that export")
+            return
+        }
+        var added = 0
+        var skipped = 0
+        for (p in found) {
+            val dup = Store.providers.any {
+                it.name == p.name && normUrl(it.baseUrl) == normUrl(p.baseUrl)
+            }
+            if (dup) { skipped++; continue }
+            Store.providers.add(p)
+            added++
+        }
+        Store.save()
+        refresh()
+        Ui.toast(this, "Imported " + added + " keys" +
+            (if (skipped > 0) ", " + skipped + " already added" else ""))
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 51 && resultCode == RESULT_OK && data?.data != null) {
+            try {
+                val t = contentResolver.openInputStream(data.data!!)!!
+                    .readBytes().toString(Charsets.UTF_8)
+                importKeys(t)
+            } catch (e: Exception) {
+                Ui.toast(this, "Could not read the file: " + (e.message ?: ""))
             }
         }
     }

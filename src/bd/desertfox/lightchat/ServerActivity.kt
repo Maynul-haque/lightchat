@@ -1,0 +1,331 @@
+package bd.desertfox.lightchat
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Intent
+import android.content.IntentFilter
+import android.graphics.Typeface
+import android.os.BatteryManager
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.TextView
+import java.util.UUID
+
+/** v1.0.0: the Server tab — the decoded /server route: start/stop the phone's
+ *  OpenAI- and Anthropic-compatible LAN API, copy the base URL and the unified
+ *  key, set the port, auto-start and battery guard, and watch recent requests. */
+class ServerActivity : Activity() {
+
+    private lateinit var statusDot: View
+    private lateinit var statusText: TextView
+    private lateinit var urlLine: TextView
+    private lateinit var keyLine: TextView
+    private lateinit var goBtn: Button
+    private lateinit var recentHost: LinearLayout
+    private lateinit var batteryLine: TextView
+    private lateinit var portVal: TextView
+    private lateinit var autoVal: TextView
+    private lateinit var guardVal: TextView
+    private val handler = Handler(Looper.getMainLooper())
+    private val tick = object : Runnable {
+        override fun run() {
+            refresh()
+            handler.postDelayed(this, 1000)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        Store.load(this)
+        if (Store.settings.unifiedKey.isBlank()) {
+            Store.settings.unifiedKey = "lc-" + UUID.randomUUID().toString().replace("-", "").substring(0, 24)
+            Store.save()
+        }
+        build()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refresh()
+        handler.post(tick)
+    }
+
+    override fun onPause() {
+        super.onPause()
+        handler.removeCallbacks(tick)
+    }
+
+    private fun header(title: String, sub: String): View {
+        val v = LinearLayout(this)
+        v.orientation = LinearLayout.VERTICAL
+        v.setPadding(Ui.dp(this, 18), Ui.dp(this, 14), Ui.dp(this, 18), Ui.dp(this, 6))
+        val t = Ui.tv(this, title, 24f, Ui.TEXT)
+        t.typeface = Typeface.DEFAULT_BOLD
+        v.addView(t)
+        v.addView(Ui.tv(this, sub, 12f, Ui.DIM))
+        return v
+    }
+
+    private fun build() {
+        val root = LinearLayout(this)
+        root.orientation = LinearLayout.VERTICAL
+        root.setBackgroundColor(Ui.BG)
+        setContentView(root)
+        Ui.statusBar(this)
+        root.addView(header("Server",
+            "This phone becomes an OpenAI- and Anthropic-compatible API on your Wi-Fi"))
+
+        val scroll = android.widget.ScrollView(this)
+        val host = LinearLayout(this)
+        host.orientation = LinearLayout.VERTICAL
+        val pad = Ui.dp(this, 16)
+        host.setPadding(pad, pad / 2, pad, pad)
+        scroll.addView(host, ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        root.addView(scroll, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+
+        // status card
+        val st = Ui.card(this)
+        val stRow = LinearLayout(this)
+        stRow.orientation = LinearLayout.HORIZONTAL
+        stRow.gravity = android.view.Gravity.CENTER_VERTICAL
+        statusDot = Ui.dot(this, Ui.DIM)
+        stRow.addView(statusDot)
+        statusText = Ui.tv(this, "Stopped", 16f, Ui.TEXT)
+        statusText.typeface = Typeface.DEFAULT_BOLD
+        statusText.setPadding(Ui.dp(this, 8), 0, 0, 0)
+        stRow.addView(statusText, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        st.addView(stRow)
+        urlLine = Ui.tv(this, "", 13f, Ui.DIM)
+        urlLine.setPadding(0, Ui.dp(this, 6), 0, Ui.dp(this, 4))
+        st.addView(urlLine)
+        st.addView(pill("Copy base URL") { Ui.copy(this, urlLine.text.toString()) })
+        host.addView(st)
+
+        // unified key card
+        val kc = Ui.card(this)
+        val kt = Ui.tv(this, "Unified key", 13f, Ui.TEXT)
+        kt.typeface = Typeface.DEFAULT_BOLD
+        kc.addView(kt)
+        keyLine = Ui.tv(this, "", 13f, Ui.DIM)
+        keyLine.setPadding(0, Ui.dp(this, 4), 0, Ui.dp(this, 4))
+        kc.addView(keyLine)
+        val krow = LinearLayout(this)
+        krow.orientation = LinearLayout.HORIZONTAL
+        krow.addView(pill("Copy") { Ui.copy(this, Store.settings.unifiedKey) })
+        krow.addView(pill("New key") {
+            AlertDialog.Builder(this)
+                .setTitle("Replace the unified key?")
+                .setMessage("Apps using the old key will stop working.")
+                .setPositiveButton("Replace") { _, _ ->
+                    Store.settings.unifiedKey =
+                        "lc-" + UUID.randomUUID().toString().replace("-", "").substring(0, 24)
+                    Store.save()
+                    refresh()
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        })
+        kc.addView(krow)
+        kc.addView(Ui.tv(this, "Created on this phone. Never emailed.", 11f, Ui.DIM))
+        host.addView(spaced(kc))
+
+        // options card
+        val oc = Ui.card(this)
+        val ot = Ui.tv(this, "Options", 13f, Ui.TEXT)
+        ot.typeface = Typeface.DEFAULT_BOLD
+        oc.addView(ot)
+        portRow(oc)
+        autoVal = toggleRow(oc, "Auto-start when the app opens") {
+            Store.settings.serverAutoStart = !Store.settings.serverAutoStart
+            Store.save()
+            refresh()
+        }.second
+        guardVal = toggleRow(oc, "Battery guard — stop at 10% unless charging") {
+            Store.settings.serverBatteryGuard = !Store.settings.serverBatteryGuard
+            Store.save()
+            refresh()
+        }.second
+        host.addView(spaced(oc))
+
+        batteryLine = Ui.tv(this, "", 12f, Ui.DIM)
+        batteryLine.setPadding(Ui.dp(this, 4), Ui.dp(this, 6), 0, 0)
+        host.addView(batteryLine)
+
+        goBtn = Button(this)
+        goBtn.isAllCaps = false
+        goBtn.textSize = 15f
+        goBtn.setOnClickListener { toggleServer() }
+        host.addView(goBtn, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).also {
+            it.topMargin = Ui.dp(this, 12)
+        })
+
+        // recent requests card
+        val rc = Ui.card(this)
+        val rt = Ui.tv(this, "Recent requests", 13f, Ui.TEXT)
+        rt.typeface = Typeface.DEFAULT_BOLD
+        rc.addView(rt)
+        recentHost = LinearLayout(this)
+        recentHost.orientation = LinearLayout.VERTICAL
+        rc.addView(recentHost)
+        host.addView(spaced(rc))
+
+        root.addView(Ui.tabBar(this, "server"))
+        refresh()
+    }
+
+    private fun portRow(host: LinearLayout) {
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.gravity = android.view.Gravity.CENTER_VERTICAL
+        row.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 2))
+        val t = Ui.tv(this, "Port", 14f, Ui.TEXT)
+        row.addView(t, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        portVal = Ui.tv(this, "", 14f, Ui.DIM)
+        row.addView(portVal)
+        row.setOnClickListener {
+            val input = EditText(this)
+            input.setText(Store.settings.serverPort.toString())
+            input.inputType = android.text.InputType.TYPE_CLASS_NUMBER
+            AlertDialog.Builder(this)
+                .setTitle("Server port")
+                .setMessage("Stop and start the server to apply.")
+                .setView(input)
+                .setPositiveButton("Save") { _, _ ->
+                    val v = input.text.toString().toIntOrNull() ?: 0
+                    if (v in 1024..65535) {
+                        Store.settings.serverPort = v
+                        Store.save()
+                        refresh()
+                    } else Ui.toast(this, "Port must be 1024–65535")
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+        host.addView(row)
+    }
+
+    private fun toggleRow(host: LinearLayout, title: String, onClick: () -> Unit): Pair<LinearLayout, TextView> {
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.gravity = android.view.Gravity.CENTER_VERTICAL
+        row.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 2))
+        val t = Ui.tv(this, title, 14f, Ui.TEXT)
+        row.addView(t, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val valTv = Ui.tv(this, "", 14f, Ui.ACCENT)
+        row.addView(valTv)
+        row.setOnClickListener { onClick() }
+        host.addView(row)
+        return row to valTv
+    }
+
+    private fun pill(label: String, onClick: () -> Unit): Button {
+        val b = Button(this)
+        b.text = label
+        b.isAllCaps = false
+        b.textSize = 12f
+        b.setTextColor(Ui.TEXT)
+        b.background = Ui.round(Ui.BG, 18f)
+        b.setPadding(Ui.dp(this, 14), Ui.dp(this, 4), Ui.dp(this, 14), Ui.dp(this, 4))
+        b.setOnClickListener { onClick() }
+        val lp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        lp.setMargins(0, Ui.dp(this, 4), Ui.dp(this, 8), 0)
+        b.layoutParams = lp
+        return b
+    }
+
+    private fun spaced(v: View): View {
+        val w = LinearLayout(this)
+        w.orientation = LinearLayout.VERTICAL
+        val lp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        lp.topMargin = Ui.dp(this, 12)
+        w.addView(v, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        w.layoutParams = lp
+        return w
+    }
+
+    class Battery(val level: Int, val charging: Boolean)
+
+    private fun battery(): Battery {
+        return try {
+            val i = registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+            if (i == null) Battery(100, true)
+            else {
+                val scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+                val lvl = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) * 100 / scale
+                val st = i.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+                Battery(lvl, st == BatteryManager.BATTERY_STATUS_CHARGING ||
+                    st == BatteryManager.BATTERY_STATUS_FULL)
+            }
+        } catch (e: Exception) { Battery(100, true) }
+    }
+
+    private fun toggleServer() {
+        if (LanServer.isRunning()) {
+            LanServer.stop()
+            refresh()
+            return
+        }
+        val b = battery()
+        if (Store.settings.serverBatteryGuard && b.level <= 10 && !b.charging) {
+            Ui.toast(this, "Battery " + b.level + "% and not charging — battery guard is on")
+            return
+        }
+        LanServer.port = Store.settings.serverPort
+        LanServer.start()
+        refresh()
+    }
+
+    private fun refresh() {
+        val running = LanServer.isRunning()
+        val ip = LanServer.lanIp()
+        statusDot.background = Ui.round(if (running) 0xFF16A34A.toInt() else Ui.DIM, 99f)
+        (statusDot.layoutParams as? LinearLayout.LayoutParams)?.let {
+            it.width = Ui.dp(this, 9); it.height = Ui.dp(this, 9); statusDot.layoutParams = it
+        }
+        statusText.text = if (running) "Serving on your Wi-Fi" else "Stopped"
+        statusText.setTextColor(if (running) Ui.TEXT else Ui.DIM)
+        val url = "http://" + ip + ":" + Store.settings.serverPort + "/v1"
+        urlLine.text = url
+        val k = Store.settings.unifiedKey
+        keyLine.text = if (k.length > 10) k.substring(0, 10) + "…" else k
+        portVal.text = Store.settings.serverPort.toString()
+        if (::autoVal.isInitialized) {
+            autoVal.text = if (Store.settings.serverAutoStart) "On" else "Off"
+            guardVal.text = if (Store.settings.serverBatteryGuard) "On" else "Off"
+        }
+        val bt = battery()
+        batteryLine.text = "Battery " + bt.level + "%" + (if (bt.charging) " · charging" else "")
+        if (running) {
+            goBtn.text = "Stop server"
+            goBtn.setTextColor(Ui.TEXT)
+            goBtn.background = Ui.round(Ui.SURFACE, 24f)
+        } else {
+            goBtn.text = "Start server"
+            goBtn.setTextColor(Ui.ACCENT_TEXT)
+            goBtn.background = Ui.round(Ui.ACCENT, 24f)
+        }
+        recentHost.removeAllViews()
+        val recent = LanServer.recent()
+        if (recent.isEmpty()) {
+            recentHost.addView(Ui.tv(this, "Nothing yet", 12f, Ui.DIM))
+        } else {
+            for (l in recent) {
+                val t = Ui.tv(this, l, 12f, Ui.DIM)
+                t.setPadding(0, Ui.dp(this, 3), 0, 0)
+                recentHost.addView(t)
+            }
+        }
+    }
+}

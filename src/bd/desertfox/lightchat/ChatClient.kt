@@ -200,6 +200,31 @@ object ChatClient {
             resp = r
             val code = r.code
             if (code in 200..299) {
+                // v1.0.0 edge case: some providers ignore stream:true and
+                // answer a plain JSON completion. Serve that as one delta
+                // instead of dying with "invalid response".
+                if ((r.header("Content-Type") ?: "").contains("application/json")) {
+                    try {
+                        val j = JSONObject(bodyText(r, MAX_BODY))
+                        val jerr = j.optJSONObject("error")
+                        if (jerr != null) {
+                            val m = jerr.optString("message").ifEmpty { jerr.optString("code", "error") }
+                            Store.log("chat 200-with-error: " + m)
+                            onError(m, sb.toString())
+                            return
+                        }
+                        val ch = j.optJSONArray("choices")
+                        val piece = ch?.optJSONObject(0)?.optJSONObject("message")?.optString("content")
+                            ?: ch?.optJSONObject(0)?.optJSONObject("delta")?.optString("content") ?: ""
+                        if (piece.isNotEmpty()) { sb.append(piece); onDelta(piece) }
+                        val us = j.optJSONObject("usage")
+                        if (us != null) { val t = us.optInt("total_tokens", -1); if (t > 0) tokens = t }
+                    } catch (e: Exception) {}
+                    if (sb.isBlank()) { onError("Invalid response from provider", ""); return }
+                    TraceLog.log("net", "stream done (json body) tokens=" + tokens + " chars=" + sb.length)
+                    onDone(sb.toString(), tokens)
+                    return
+                }
                 var failed = false
                 val source = r.body!!.source()
                 loop@ while (true) {
@@ -325,6 +350,7 @@ object ChatClient {
             val cand = cands[idx]
             if (Router.isCool(cand)) { idx++; continue }
             Store.stat(cand.p.id).attempts++
+            val t0 = System.currentTimeMillis()
             var outcome = ""
             var donePair: Pair<String, Int>? = null
             var errPair: Pair<String, String>? = null
@@ -349,6 +375,8 @@ object ChatClient {
                     st.successes++
                     // providers that omit usage in the stream: estimate from the text
                     st.tokens += if (d.second > 0) d.second else d.first.length / 4
+                    val el = System.currentTimeMillis() - t0
+                    st.latMs = if (st.latMs == 0L) el else (st.latMs + el) / 2
                     cand.p.dailyUsed++
                     onDone(d.first, d.second)
                     return

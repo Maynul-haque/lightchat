@@ -13,6 +13,10 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
 object Store {
+    private fun applyThemeOnLoad(ctx: Context) {
+        try { Ui.applyTheme(settings.theme, ctx) } catch (_: Exception) {}
+    }
+
     val providers = ArrayList<Provider>()
     val chats = ArrayList<Conversation>() // newest first
     val folders = ArrayList<Folder>()
@@ -35,6 +39,7 @@ object Store {
     private var chatsLoadFailed = false
 
     fun load(ctx: Context) {
+        applyThemeOnLoad(ctx)
         if (loaded) return
         loaded = true
         appCtx = ctx.applicationContext
@@ -150,6 +155,17 @@ object Store {
     }
 
     /** Atomic tmp-file + rename write of both files. Call from onPause. */
+    /** v1.0.0: drop the in-memory state and re-read the store files — used by
+     *  backup restore and the danger-zone wipe. */
+    fun reload(ctx: Context) {
+        loaded = false
+        chats.clear()
+        providers.clear()
+        folders.clear()
+        stats.clear()
+        load(ctx)
+    }
+
     fun saveNow() {
         val ctx: Context
         var cfgText: String? = null
