@@ -7,8 +7,8 @@ import org.json.JSONObject
  *  build.sh must be kept in sync (aapt2 link --version-code/--version-name);
  *  ChatClient.USER_AGENT and the Settings About line read this constant. */
 object BuildInfo {
-    const val VERSION_NAME = "0.8.3"
-    const val VERSION_CODE = 19
+    const val VERSION_NAME = "0.9.0"
+    const val VERSION_CODE = 20
 }
 
 class Provider(
@@ -21,7 +21,13 @@ class Provider(
     /** ids the user whitelisted; empty set = every model allowed */
     val allowed: MutableSet<String> = HashSet(),
     /** extra headers sent on every request for this provider, e.g. HTTP-Referer / X-Title */
-    val customHeaders: MutableMap<String, String> = LinkedHashMap()
+    val customHeaders: MutableMap<String, String> = LinkedHashMap(),
+    /** v0.9.0: lower = earlier in the auto-routing chain (FreeLLMAPI-style priority). */
+    var priority: Int = 0,
+    /** v0.9.0: free-tier daily request quota; 0 = untracked. Reset each UTC day. */
+    var dailyLimit: Int = 0,
+    var dailyUsed: Int = 0,
+    var dailyDay: String = ""
 ) {
     fun toJson(): JSONObject {
         val o = JSONObject()
@@ -33,6 +39,10 @@ class Provider(
         o.put("models", JSONArray(models))
         o.put("allowed", JSONArray(allowed.toList()))
         o.put("customHeaders", JSONObject(customHeaders))
+        o.put("priority", priority)
+        o.put("dailyLimit", dailyLimit)
+        o.put("dailyUsed", dailyUsed)
+        o.put("dailyDay", dailyDay)
         return o
     }
 
@@ -168,21 +178,34 @@ class Conversation(
     }
 }
 
+/** v0.9.0: per-provider routing stats. Failures = attempts - successes. */
+class Stats(var attempts: Int = 0, var successes: Int = 0, var tokens: Int = 0) {
+    fun toJson(): JSONObject = JSONObject().put("a", attempts).put("s", successes).put("t", tokens)
+    companion object { fun from(j: JSONObject) = Stats(j.optInt("a"), j.optInt("s"), j.optInt("t")) }
+}
+
 class Settings(var systemPrompt: String, var defaultProviderId: String, var defaultModel: String,
                 var lastUsedModel: String = "",
                 /** v0.8.0: auto-failover across providers on a retryable failure. */
-                var autoFailover: Boolean = true) {
+                var autoFailover: Boolean = true,
+                /** v0.9.0: "priority" (fixed order) or "thompson" (success-rate sampling). */
+                var routingStrategy: String = "priority",
+                var onboarded: Boolean = false) {
     fun toJson(): JSONObject = JSONObject()
         .put("systemPrompt", systemPrompt)
         .put("defaultProviderId", defaultProviderId)
         .put("defaultModel", defaultModel)
         .put("lastUsedModel", lastUsedModel)
         .put("autoFailover", autoFailover)
+        .put("routingStrategy", routingStrategy)
+        .put("onboarded", onboarded)
 
     companion object {
         fun from(j: JSONObject) = Settings(j.optString("systemPrompt", "You are a helpful assistant."),
             j.optString("defaultProviderId"), j.optString("defaultModel"),
             j.optString("lastUsedModel", ""),
-            j.optBoolean("autoFailover", true))
+            j.optBoolean("autoFailover", true),
+            j.optString("routingStrategy", "priority"),
+            j.optBoolean("onboarded", false))
     }
 }

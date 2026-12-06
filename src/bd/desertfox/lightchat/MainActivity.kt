@@ -440,6 +440,18 @@ class MainActivity : Activity() {
         sidebarPanel.addView(chatsList, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
+        val routeBtn = sideButton("Routing")
+        routeBtn.setOnClickListener {
+            closeSidebar()
+            startActivity(android.content.Intent(this, RoutingActivity::class.java))
+        }
+        sidebarPanel.addView(routeBtn, bottomButtonLp())
+        val anBtn = sideButton("Analytics")
+        anBtn.setOnClickListener {
+            closeSidebar()
+            startActivity(android.content.Intent(this, AnalyticsActivity::class.java))
+        }
+        sidebarPanel.addView(anBtn, bottomButtonLp())
         val provBtn = sideButton("Providers")
         provBtn.setOnClickListener {
             closeSidebar()
@@ -768,6 +780,8 @@ class MainActivity : Activity() {
                         val attId = id ?: f.name.substringBefore('.')
                         val a = Attachments.registerCamera(this, attId, f)
                         runOnUiThread {
+            // v0.9.0: first run walks through key setup once.
+            if (!Store.settings.onboarded) startActivity(android.content.Intent(this@MainActivity, OnboardingActivity::class.java))
                             pendingAtts.add(a)
                             refreshChips()
                             TraceLog.log("attach", "camera attached size=" + f.length())

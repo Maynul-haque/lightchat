@@ -324,6 +324,7 @@ object ChatClient {
             if (flag.stop.get()) { onDone("", -1); return }
             val cand = cands[idx]
             if (Router.isCool(cand)) { idx++; continue }
+            Store.stat(cand.p.id).attempts++
             var outcome = ""
             var donePair: Pair<String, Int>? = null
             var errPair: Pair<String, String>? = null
@@ -342,7 +343,16 @@ object ChatClient {
                     }
                 })
             when (outcome) {
-                "done" -> { val d = donePair!!; onDone(d.first, d.second); return }
+                "done" -> {
+                    val d = donePair!!
+                    val st = Store.stat(cand.p.id)
+                    st.successes++
+                    // providers that omit usage in the stream: estimate from the text
+                    st.tokens += if (d.second > 0) d.second else d.first.length / 4
+                    cand.p.dailyUsed++
+                    onDone(d.first, d.second)
+                    return
+                }
                 "fail" -> { val e = errPair!!; onError(e.first, e.second); return }
                 else -> {
                     idx++
@@ -361,6 +371,28 @@ object ChatClient {
             onError(parked + ": the API key is missing or invalid — add the correct key in Providers", "")
         else
             onError("every provider is busy or out of free quota — add more keys or wait for the limits to reset", "")
+    }
+
+    /** v0.9.0: blocking full-reply call for the LAN server. Routes through the
+     *  same auto chain as the chat UI and returns (text, error); text is empty
+     *  when every candidate failed. Call from a worker thread. */
+    fun complete(primary: Provider, model: String, system: String,
+                 history: List<Msg>): Pair<String, String> {
+        val flag = StopFlag()
+        val sb = StringBuilder()
+        var err = ""
+        val latch = java.util.concurrent.CountDownLatch(1)
+        streamAuto(primary, model, Store.settings.autoFailover, system, history, flag,
+            onDelta = { sb.append(it) },
+            onSwitch = {},
+            onDone = { full, _ -> if (sb.isEmpty()) sb.append(full); latch.countDown() },
+            onError = { m, partial ->
+                err = m
+                if (partial.isNotEmpty() && sb.isEmpty()) sb.append(partial)
+                latch.countDown()
+            })
+        if (!latch.await(150, java.util.concurrent.TimeUnit.SECONDS)) err = "no response in 150s"
+        return Pair(sb.toString(), err)
     }
 
     /** Strict probe: a real non-empty reply passes; 429 passes (proves entitlement).

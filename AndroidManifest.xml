@@ -27,6 +27,12 @@
             android:configChanges="orientation|screenSize|keyboardHidden"/>
         <activity android:name=".LogsActivity" android:exported="false"
             android:configChanges="orientation|screenSize|keyboardHidden"/>
+        <activity android:name=".RoutingActivity" android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden"/>
+        <activity android:name=".AnalyticsActivity" android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden"/>
+        <activity android:name=".OnboardingActivity" android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden"/>
         <provider android:name=".FilesProvider"
             android:authorities="bd.desertfox.lightchat.files"
             android:exported="false"

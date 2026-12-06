@@ -8,6 +8,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -16,6 +17,8 @@ object Store {
     val chats = ArrayList<Conversation>() // newest first
     val folders = ArrayList<Folder>()
     var settings = Settings("You are a helpful assistant.", "", "")
+    /** v0.9.0: per-provider routing stats, keyed by provider id. */
+    val stats = ConcurrentHashMap<String, Stats>()
     val logLines = ArrayList<String>()
 
     private var appCtx: Context? = null
@@ -51,6 +54,15 @@ object Store {
                     catch (e: Exception) { Store.log("skip corrupt provider entry " + i) }
                 }
                 // v0.6.0: folders (one bad entry must not kill the list).
+                // v0.9.0: routing stats.
+                val sa = j.optJSONObject("stats")
+                if (sa != null) {
+                    val keys = sa.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        try { stats[k] = Stats.from(sa.getJSONObject(k)) } catch (e: Exception) {}
+                    }
+                }
                 val fa = j.optJSONArray("folders")
                 if (fa != null) for (i in 0 until fa.length()) {
                     try { folders.add(Folder.from(fa.getJSONObject(i))) }
@@ -167,6 +179,9 @@ object Store {
                     cj.put("providers", JSONArray(provSnap.map { it.toJson() }))
                     cj.put("folders", JSONArray(folderSnap.map { it.toJson() }))
                     cj.put("settings", settings.toJson())
+                    val sj = JSONObject()
+                    for ((k, v) in stats) sj.put(k, v.toJson())
+                    cj.put("stats", sj)
                     cj.put("seeded", seeded)
                     synchronized(logLines) { cj.put("log", JSONArray(logLines)) }
                     cj.toString()
@@ -250,6 +265,10 @@ object Store {
     fun installCrashHandler() {
         TraceLog.installCrashHandler()
     }
+
+    /** Stats entry for a provider, created on first use (thread-safe: the
+     *  LAN server records from its own threads). */
+    fun stat(id: String): Stats = stats.getOrPut(id) { Stats() }
 
     fun provider(id: String): Provider? {
         for (p in providers) if (p.id == id) return p

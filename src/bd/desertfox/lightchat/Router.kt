@@ -2,11 +2,13 @@ package bd.desertfox.lightchat
 
 import java.util.concurrent.ConcurrentHashMap
 
-/** v0.8.0 (v0.8.3): free-tier failover router, modelled on the decoded
- *  FreeLLMAPI auto-routing: try the chain from the top, cool a busy/limited
- *  entry down for a while and move on to the next candidate. Cooldown state
- *  lives in memory for the current process; the maps are concurrent because
- *  two chats can stream at once. */
+/** v0.9.0: free-tier auto-routing engine, modelled on the decoded FreeLLMAPI
+ *  router: an ordered chain of candidates, cooldowns for busy/limited/auth
+ *  entries, an optional daily request quota per provider, and two ordering
+ *  strategies — fixed priority, or Thompson sampling over each provider's
+ *  success record so good providers float up and untried ones get explored.
+ *  Cooldown state lives in memory for the current process; the maps are
+ *  concurrent because two chats (and the LAN server) can route at once. */
 object Router {
     class Candidate(val p: Provider, val model: String)
 
@@ -17,24 +19,72 @@ object Router {
     private const val DAY_COOL_MS = 15 * 60_000L       // daily quota or credits exhausted
     private const val AUTH_COOL_MS = 24 * 60 * 60_000L // 401/403 — key is not valid
 
-    /** Primary pair first, then every enabled provider that holds a key and
-     *  a fetched model list (whitelisted models only when allowed is set). */
+    /** UTC day key; daily quotas reset when this changes. */
+    fun todayUTC(): String =
+        java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).apply {
+            timeZone = java.util.TimeZone.getTimeZone("UTC")
+        }.format(java.util.Date())
+
+    fun resetDay() {
+        val today = todayUTC()
+        for (p in Store.providers) if (p.dailyDay != today) {
+            p.dailyDay = today
+            p.dailyUsed = 0
+        }
+    }
+
+    private fun quotaLeft(p: Provider) = !(p.dailyLimit > 0 && p.dailyUsed >= p.dailyLimit)
+
+    /** The auto chain: the conversation's pair first, then the primary's other
+     *  models, then every other enabled keyed provider by strategy. Capped. */
     fun candidates(primary: Provider, model: String, auto: Boolean): List<Candidate> {
+        resetDay()
         val out = ArrayList<Candidate>()
         out.add(Candidate(primary, model))
         if (!auto) return out
-        for (p in Store.providers) {
-            if (!p.enabled) continue
-            if (p.apiKey.isBlank()) continue
-            if (p.models.isEmpty()) continue
+        if (quotaLeft(primary)) {
+            for (m in primary.models) {
+                if (m == model) continue
+                if (out.size >= 12) return out
+                out.add(Candidate(primary, m))
+            }
+        }
+        val pool = Store.providers.filter {
+            it.enabled && it.id != primary.id && it.apiKey.isNotBlank() &&
+                it.models.isNotEmpty() && quotaLeft(it)
+        }
+        val ordered = if (Store.settings.routingStrategy == "thompson")
+            pool.map { p ->
+                val st = Store.stat(p.id)
+                p to betaDraw(st.successes, st.attempts - st.successes)
+            }.sortedByDescending { it.second }.map { it.first }
+        else
+            pool.sortedBy { it.priority }
+        for (p in ordered) {
             for (m in p.models) {
                 if (p.allowed.isNotEmpty() && m !in p.allowed) continue
-                if (p.id == primary.id && m == model) continue
                 if (out.size >= 12) return out
                 out.add(Candidate(p, m))
             }
         }
         return out
+    }
+
+    /** One draw from Beta(s+1, f+1): exact for the integer shapes used here
+     *  (Erlang sum of exponentials for each Gamma side). A provider with no
+     *  history draws from a flat prior, so it still gets explored. */
+    fun betaDraw(successes: Int, failures: Int): Double {
+        val a = (successes + 1).coerceAtLeast(1).coerceAtMost(40)
+        val b = (failures + 1).coerceAtLeast(1).coerceAtMost(40)
+        val x = gammaErlang(a)
+        val y = gammaErlang(b)
+        return x / (x + y)
+    }
+
+    private fun gammaErlang(k: Int): Double {
+        var sum = 0.0
+        for (i in 0 until k) sum += -Math.log(Math.random().coerceIn(1e-12, 1.0))
+        return sum
     }
 
     fun isCool(c: Candidate): Boolean {
