@@ -1,6 +1,7 @@
 package bd.desertfox.lightchat
 
 import android.app.Activity
+import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -123,7 +124,11 @@ class MainActivity : Activity() {
             LanServer.port = Store.settings.serverPort
             LanServer.start()
         }
-        if (savedInstanceState != null) return
+        if (savedInstanceState != null) {
+            if (intent?.getBooleanExtra("new_chat", false) == true) newChat()
+            return
+        }
+        if (intent?.getBooleanExtra("new_chat", false) == true) newChat()
         val pi = intent?.getStringExtra("bc_provider") ?: return
         val mi = intent?.getStringExtra("bc_model") ?: return
         if (pi.isBlank() || mi.isBlank()) return
@@ -139,6 +144,13 @@ class MainActivity : Activity() {
         } catch (e: Exception) {
             TraceLog.log("app", "models handoff failed: " + (e.message ?: ""))
         }
+    }
+
+    // v1.1.0: the FreeLLMAPI-style menu's "New Chat" row lands here.
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra("new_chat", false)) newChat()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -176,6 +188,15 @@ class MainActivity : Activity() {
         bar.addView(burger, Toolbar.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT,
             Gravity.START or Gravity.CENTER_VERTICAL))
+        // v1.1.0: FreeLLMAPI-style navigation menu button (their menu rows:
+        // New Chat, Models, Server, Keys, Analytics, Image, More).
+        val menuBtn = Ui.tv(this, "▦", 20f, Ui.TEXT)
+        menuBtn.setPadding(Ui.dp(this, 14), 0, Ui.dp(this, 14), 0)
+        menuBtn.setOnClickListener { startActivity(Intent(this, MenuActivity::class.java)) }
+        bar.addView(menuBtn, Toolbar.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT,
+            Gravity.END or Gravity.CENTER_VERTICAL))
+
 
         modelBtn = Ui.tv(this, "", 15f, Ui.TEXT)
         modelBtn.gravity = Gravity.CENTER
