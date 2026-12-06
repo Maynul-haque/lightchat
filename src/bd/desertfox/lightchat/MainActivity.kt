@@ -1143,12 +1143,15 @@ class MainActivity : Activity() {
             // P0-1: the delta piece used to be ignored (onDelta = { scheduleUi() }),
             // so the placeholder stayed blank until the whole reply arrived.
             // Append each piece on the UI thread, then repaint only the last row.
-            ChatClient.streamChat(p, model, system, history, f,
+            ChatClient.streamAuto(p, model, Store.settings.autoFailover, system, history, f,
                 onDelta = { piece ->
                     uiHandler.post {
                         placeholder.content += piece
                         scheduleUi()
                     }
+                },
+                onSwitch = { label ->
+                    uiHandler.post { Ui.toast(this@MainActivity, label) }
                 },
                 onDone = { full, tokens -> runOnUiThread { doneStream(full, tokens, placeholder) } },
                 onError = { msg, partial -> runOnUiThread { failStream(msg, partial) } })

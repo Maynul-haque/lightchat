@@ -303,6 +303,56 @@ object ChatClient {
         }
     }
 
+    /**
+     * v0.8.0: auto-failover chat, the decoded FreeLLMAPI auto-routing model.
+     * Tries the primary provider/model first; on a retryable failure before
+     * any text streamed, the failed candidate is cooled down and the next
+     * candidate (other enabled providers with keys) is tried. Once a
+     * candidate has streamed partial text the error surfaces as before, no
+     * mid-stream switch. With auto=false the candidate list is just the
+     * primary pair, so behaviour is identical to streamChat.
+     */
+    fun streamAuto(primary: Provider, model: String, auto: Boolean, system: String,
+                   history: List<Msg>, flag: StopFlag, onDelta: (String) -> Unit,
+                   onSwitch: (String) -> Unit,
+                   onDone: (String, Int) -> Unit, onError: (String, String) -> Unit) {
+        val cands = Router.candidates(primary, model, auto)
+        var idx = 0
+        while (idx < cands.size) {
+            if (flag.stop.get()) { onDone("", -1); return }
+            val cand = cands[idx]
+            if (Router.isCool(cand)) { idx++; continue }
+            var outcome = ""
+            var donePair: Pair<String, Int>? = null
+            var errPair: Pair<String, String>? = null
+            streamChat(cand.p, cand.model, system, history, flag, onDelta = onDelta,
+                onDone = { full, tokens -> donePair = full to tokens; outcome = "done" },
+                onError = { msg, partial ->
+                    if (partial.isBlank() && !flag.stop.get() && idx < cands.size - 1 &&
+                        Router.retryable(msg)) {
+                        Router.cool(cand, msg)
+                        Store.log("failover: cooling " + cand.p.name + " / " + cand.model +
+                            " (" + msg + ")")
+                        outcome = "next"
+                    } else {
+                        errPair = msg to partial
+                        outcome = "fail"
+                    }
+                })
+            when (outcome) {
+                "done" -> { val d = donePair!!; onDone(d.first, d.second); return }
+                "fail" -> { val e = errPair!!; onError(e.first, e.second); return }
+                else -> {
+                    idx++
+                    if (idx < cands.size)
+                        onSwitch("Provider busy — switching to " + cands[idx].p.name +
+                            " / " + cands[idx].model)
+                }
+            }
+        }
+        onError("every provider is busy or out of free quota — add more keys or wait for the limits to reset", "")
+    }
+
     /** Strict probe: a real non-empty reply passes; 429 passes (proves entitlement).
      *  P1-13: no max_tokens on the probe — reasoning models reject it (they
      *  want max_completion_tokens or none). On a 400, retry once with
