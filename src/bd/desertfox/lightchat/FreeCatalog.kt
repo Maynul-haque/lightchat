@@ -65,7 +65,7 @@ object FreeCatalog {
         Entry("Kenari", "https://kenari.id/v1", "kenari.id/en/docs/free-models", "50 successful requests/day, 5 RPM"),
         Entry("LLMTR", "https://llmtr.com/v1", "llmtr.com", "free tier"),
         Entry("AI Horde", "https://oai.aihorde.net/v1", "aihorde.net", "keyless anon key works; slow queue"),
-        Entry("OVH AI", "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1", "endpoints.ai.cloud.ovh.net", "keyless 2 req/min per IP"),
+        Entry("OVH AI", "https://oai.endpoints.kepler.ai.cloud.ovh.net/v1", "endpoints.ai.cloud.ovh.net", "needs a free OVH project key"),
         Entry("AMD Radeon", "https://developer.amd.com.cn/radeon/api/v1", "developer.amd.com.cn", "free tier"),
     )
 }

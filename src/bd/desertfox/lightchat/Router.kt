@@ -1,17 +1,20 @@
 package bd.desertfox.lightchat
 
-/** v0.8.0: free-tier failover router, modelled on the decoded FreeLLMAPI
- *  auto-routing: try the chain from the top, cool a busy/limited entry down
- *  for a while and move on to the next candidate. Cooldown state lives in
- *  memory for the current process. */
+import java.util.concurrent.ConcurrentHashMap
+
+/** v0.8.0 (v0.8.3): free-tier failover router, modelled on the decoded
+ *  FreeLLMAPI auto-routing: try the chain from the top, cool a busy/limited
+ *  entry down for a while and move on to the next candidate. Cooldown state
+ *  lives in memory for the current process; the maps are concurrent because
+ *  two chats can stream at once. */
 object Router {
     class Candidate(val p: Provider, val model: String)
 
-    private val modelCool = HashMap<String, Long>()    // "pid|model" -> until ms
-    private val providerCool = HashMap<String, Long>() // "pid" -> until ms (bad key / bot wall)
+    private val modelCool = ConcurrentHashMap<String, Long>()    // "pid|model" -> until ms
+    private val providerCool = ConcurrentHashMap<String, Long>() // "pid" -> until ms (bad key / bot wall)
 
     private const val LIMIT_COOL_MS = 90_000L          // 429 / busy / overload
-    private const val DAY_COOL_MS = 15 * 60_000L       // daily-quota exhausted
+    private const val DAY_COOL_MS = 15 * 60_000L       // daily quota or credits exhausted
     private const val AUTH_COOL_MS = 24 * 60 * 60_000L // 401/403 — key is not valid
 
     /** Primary pair first, then every enabled provider that holds a key and
@@ -41,24 +44,29 @@ object Router {
     }
 
     /** Read the failure text and park the failed candidate for a while.
-     *  Auth problems cool the whole provider; quota problems cool the model. */
+     *  Auth problems cool the whole provider; quota/credit problems cool the
+     *  model for longer than a plain busy spike. */
     fun cool(c: Candidate, err: String) {
         val now = System.currentTimeMillis()
         val m = err.lowercase()
         val code = err.substringBefore(" —").trim()
-        if (code == "401" || code == "403" || m.contains("cloudflare")) {
-            providerCool[c.p.id] = now + AUTH_COOL_MS
-        } else if (m.contains("daily") || m.contains("month") || m.contains("exhaust")) {
-            modelCool[c.p.id + "|" + c.model] = now + DAY_COOL_MS
-        } else {
-            modelCool[c.p.id + "|" + c.model] = now + LIMIT_COOL_MS
+        when {
+            code == "401" || code == "403" || m.contains("cloudflare") ->
+                providerCool[c.p.id] = now + AUTH_COOL_MS
+            code == "402" || m.contains("daily") || m.contains("month") || m.contains("exhaust") ->
+                modelCool[c.p.id + "|" + c.model] = now + DAY_COOL_MS
+            else -> modelCool[c.p.id + "|" + c.model] = now + LIMIT_COOL_MS
         }
     }
 
-    /** Test hook and future UI action: clear every cooldown. */
-    fun reset() {
-        modelCool.clear()
-        providerCool.clear()
+    /** Name of a provider currently parked for an auth problem, if any —
+     *  used to give the retry a clear "fix the key" message. */
+    fun authCoolProvider(): String? {
+        val now = System.currentTimeMillis()
+        for ((id, until) in providerCool) if (until > now) {
+            Store.provider(id)?.let { return it.name }
+        }
+        return null
     }
 
     /** True when a failure is worth trying the next candidate for. */
@@ -73,5 +81,11 @@ object Router {
             "resolve", "timed out", "timeout", "name or service not known",
             "unknown host", "unable to resolve", "connection refused", "network error")
         return kws.any { it in m }
+    }
+
+    /** Test hook and future UI action: clear every cooldown. */
+    fun reset() {
+        modelCool.clear()
+        providerCool.clear()
     }
 }

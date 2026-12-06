@@ -356,8 +356,9 @@ object ChatClient {
                 }
             }
         }
-        if (authFail != null)
-            onError(authFail + ": the API key is missing or invalid — add the correct key in Providers", "")
+        val parked = if (authFail != null) authFail else Router.authCoolProvider()
+        if (parked != null)
+            onError(parked + ": the API key is missing or invalid — add the correct key in Providers", "")
         else
             onError("every provider is busy or out of free quota — add more keys or wait for the limits to reset", "")
     }

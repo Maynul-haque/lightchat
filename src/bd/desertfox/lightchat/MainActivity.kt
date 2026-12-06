@@ -1101,7 +1101,8 @@ class MainActivity : Activity() {
         if (p == null) { failStream("Add a provider first (Providers in the sidebar)"); return }
         // v0.8.2: a provider without a key fails with a confusing 401 from the
         // gateway; say exactly what is missing before any network call.
-        if (p.apiKey.isBlank()) { failStream("Add your " + p.name + " API key first — Providers, tap the provider, paste the key"); return }
+        val localHost = p.baseUrl.contains("127.0.0.1") || p.baseUrl.contains("localhost")
+        if (p.apiKey.isBlank() && !localHost) { failStream("Add your " + p.name + " API key first — Providers, tap the provider, paste the key"); return }
         if (model.isBlank()) { failStream("Select a model first (tap the name at the top)"); return }
         if (p.models.isNotEmpty() && p.models.none { it == model }) {
             // model not in the fetched list — still allow, providers may accept any id
