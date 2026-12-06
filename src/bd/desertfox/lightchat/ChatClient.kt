@@ -304,13 +304,14 @@ object ChatClient {
     }
 
     /**
-     * v0.8.0: auto-failover chat, the decoded FreeLLMAPI auto-routing model.
-     * Tries the primary provider/model first; on a retryable failure before
-     * any text streamed, the failed candidate is cooled down and the next
-     * candidate (other enabled providers with keys) is tried. Once a
-     * candidate has streamed partial text the error surfaces as before, no
-     * mid-stream switch. With auto=false the candidate list is just the
-     * primary pair, so behaviour is identical to streamChat.
+     * v0.8.0 (v0.8.2 revised): auto-failover chat, the decoded FreeLLMAPI
+     * auto-routing model. Tries the primary provider/model first; on a
+     * retryable failure before any text streamed, the failed candidate is
+     * cooled down and the next candidate that will actually be tried is
+     * announced (cooled ones are skipped silently). Once a candidate has
+     * streamed partial text the error surfaces as before, no mid-stream
+     * switch. If the run ends with an auth failure and nothing served, the
+     * error names the key problem instead of a generic busy message.
      */
     fun streamAuto(primary: Provider, model: String, auto: Boolean, system: String,
                    history: List<Msg>, flag: StopFlag, onDelta: (String) -> Unit,
@@ -318,6 +319,7 @@ object ChatClient {
                    onDone: (String, Int) -> Unit, onError: (String, String) -> Unit) {
         val cands = Router.candidates(primary, model, auto)
         var idx = 0
+        var authFail: String? = null
         while (idx < cands.size) {
             if (flag.stop.get()) { onDone("", -1); return }
             val cand = cands[idx]
@@ -328,8 +330,8 @@ object ChatClient {
             streamChat(cand.p, cand.model, system, history, flag, onDelta = onDelta,
                 onDone = { full, tokens -> donePair = full to tokens; outcome = "done" },
                 onError = { msg, partial ->
-                    if (partial.isBlank() && !flag.stop.get() && idx < cands.size - 1 &&
-                        Router.retryable(msg)) {
+                    if (partial.isBlank() && !flag.stop.get() && Router.retryable(msg)) {
+                        if (msg.startsWith("401") || msg.startsWith("403")) authFail = cand.p.name
                         Router.cool(cand, msg)
                         Store.log("failover: cooling " + cand.p.name + " / " + cand.model +
                             " (" + msg + ")")
@@ -344,13 +346,20 @@ object ChatClient {
                 "fail" -> { val e = errPair!!; onError(e.first, e.second); return }
                 else -> {
                     idx++
-                    if (idx < cands.size)
-                        onSwitch("Provider busy — switching to " + cands[idx].p.name +
-                            " / " + cands[idx].model)
+                    var next = -1
+                    for (j in idx until cands.size) if (!Router.isCool(cands[j])) { next = j; break }
+                    if (next >= 0) {
+                        onSwitch("Provider busy — switching to " + cands[next].p.name +
+                            " / " + cands[next].model)
+                        idx = next
+                    }
                 }
             }
         }
-        onError("every provider is busy or out of free quota — add more keys or wait for the limits to reset", "")
+        if (authFail != null)
+            onError(authFail + ": the API key is missing or invalid — add the correct key in Providers", "")
+        else
+            onError("every provider is busy or out of free quota — add more keys or wait for the limits to reset", "")
     }
 
     /** Strict probe: a real non-empty reply passes; 429 passes (proves entitlement).

@@ -1,0 +1,23 @@
+import http.server, json
+class H(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *a): pass
+    def _models(self, names):
+        b = json.dumps({"data": [{"id": n} for n in names]}).encode()
+        self.send_response(200); self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+    def do_GET(self):
+        if self.path.endswith("/models"):
+            self._models(["m1", "m2", "m3"] if "/bad/" in self.path else ["g1"])
+    def do_POST(self):
+        ln = int(self.headers.get("Content-Length", 0)); self.rfile.read(ln)
+        open("/tmp/mockcount", "a").write(("bad" if "/bad/" in self.path else "good") + "\n")
+        if "/bad/" in self.path:
+            b = json.dumps({"error": {"message": "Your authentication token is invalid. Please sign in again."}}).encode()
+            self.send_response(401); self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+        else:
+            self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
+            for piece in ["hel", "lo"]:
+                self.wfile.write(("data: " + json.dumps({"choices": [{"delta": {"content": piece}}]}) + "\n\n").encode()); self.wfile.flush()
+            self.wfile.write(b"data: [DONE]\n\n"); self.wfile.flush()
+http.server.HTTPServer(("127.0.0.1", 8931), H).serve_forever()

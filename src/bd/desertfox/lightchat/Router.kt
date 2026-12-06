@@ -55,6 +55,12 @@ object Router {
         }
     }
 
+    /** Test hook and future UI action: clear every cooldown. */
+    fun reset() {
+        modelCool.clear()
+        providerCool.clear()
+    }
+
     /** True when a failure is worth trying the next candidate for. */
     fun retryable(msg: String): Boolean {
         val m = msg.lowercase()
