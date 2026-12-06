@@ -7,8 +7,8 @@ import org.json.JSONObject
  *  build.sh must be kept in sync (aapt2 link --version-code/--version-name);
  *  ChatClient.USER_AGENT and the Settings About line read this constant. */
 object BuildInfo {
-    const val VERSION_NAME = "0.7.0"
-    const val VERSION_CODE = 16
+    const val VERSION_NAME = "0.8.0"
+    const val VERSION_CODE = 17
 }
 
 class Provider(
@@ -169,16 +169,20 @@ class Conversation(
 }
 
 class Settings(var systemPrompt: String, var defaultProviderId: String, var defaultModel: String,
-                var lastUsedModel: String = "") {
+                var lastUsedModel: String = "",
+                /** v0.8.0: auto-failover across providers on a retryable failure. */
+                var autoFailover: Boolean = true) {
     fun toJson(): JSONObject = JSONObject()
         .put("systemPrompt", systemPrompt)
         .put("defaultProviderId", defaultProviderId)
         .put("defaultModel", defaultModel)
         .put("lastUsedModel", lastUsedModel)
+        .put("autoFailover", autoFailover)
 
     companion object {
         fun from(j: JSONObject) = Settings(j.optString("systemPrompt", "You are a helpful assistant."),
             j.optString("defaultProviderId"), j.optString("defaultModel"),
-            j.optString("lastUsedModel", ""))
+            j.optString("lastUsedModel", ""),
+            j.optBoolean("autoFailover", true))
     }
 }

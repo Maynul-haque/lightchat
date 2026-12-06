@@ -68,6 +68,17 @@ class ProvidersActivity : Activity() {
         add.setOnClickListener { editProvider(null) }
         bar.addView(add, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        // v0.8.0: one-tap add from the free-provider catalog.
+        val cat = Button(this)
+        cat.text = "★ Free"
+        cat.textSize = 13f
+        cat.setTextColor(Ui.TEXT)
+        cat.background = Ui.round(0xFF2A2E38.toInt(), 10f)
+        cat.isAllCaps = false
+        cat.setPadding(Ui.dp(this, 12), Ui.dp(this, 4), Ui.dp(this, 12), Ui.dp(this, 4))
+        cat.setOnClickListener { showCatalog() }
+        bar.addView(cat, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         root.addView(bar, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 56)))
 
@@ -86,6 +97,31 @@ class ProvidersActivity : Activity() {
         root.addView(hint, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         refresh()
+    }
+
+    /** v0.8.0: free-provider catalog picker. Adding pre-fills name and base
+     *  URL with a blank key, then opens the edit form; the signup page is
+     *  named in the toast so the user knows where to get the key. */
+    private fun showCatalog() {
+        val names = FreeCatalog.ENTRIES.map { it.name + " (" + it.note + ")" }
+        AlertDialog.Builder(this)
+            .setTitle("Free provider catalog")
+            .setItems(names.toTypedArray()) { _, which ->
+                val e = FreeCatalog.ENTRIES[which]
+                val dup = Store.providers.any { it.name == e.name && normUrl(it.baseUrl) == normUrl(e.baseUrl) }
+                if (dup) {
+                    Ui.toast(this, e.name + " is already added")
+                    return@setItems
+                }
+                val p = Provider(UUID.randomUUID().toString(), e.name, e.baseUrl, "")
+                Store.providers.add(p)
+                Store.save()
+                refresh()
+                editProvider(p)
+                Ui.toast(this, "Get a free key at " + e.signup)
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     fun refresh() {
