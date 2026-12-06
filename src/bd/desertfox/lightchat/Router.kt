@@ -63,7 +63,9 @@ object Router {
         if (code == "401" || code == "403") return true  // skip this provider, try the next
         val kws = listOf("quota", "limit", "exhaust", "credit", "busy", "overload",
             "temporarily", "no response in", "rate", "capacity", "concurrency",
-            "cloudflare", "insufficient")
+            "cloudflare", "insufficient", "failed to connect", "unreachable",
+            "resolve", "timed out", "timeout", "name or service not known",
+            "unknown host", "unable to resolve", "connection refused", "network error")
         return kws.any { it in m }
     }
 }
