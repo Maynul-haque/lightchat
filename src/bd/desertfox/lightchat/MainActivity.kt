@@ -1229,18 +1229,25 @@ class MainActivity : Activity() {
             // without results and the note says so.
             var system = Store.settings.systemPrompt
             if (search && searchQuery.isNotBlank()) {
-                val results = try { WebSearch.search(searchQuery) } catch (e: Exception) { emptyList<WebResult>() }
+                // P1-1: the failure reason reaches the user — bot-blocked,
+                // no network and genuinely-no-results are different problems.
+                val out = try { WebSearch.searchOut(searchQuery) }
+                    catch (e: Exception) { WebSearch.Outcome(emptyList(), "network") }
                 val note = searchNote
-                if (results.isNotEmpty()) {
-                    system += WebSearch.contextBlock(searchQuery, results)
-                    pendingSources = results
+                if (out.results.isNotEmpty()) {
+                    system += WebSearch.contextBlock(searchQuery, out.results)
+                    pendingSources = out.results
                     if (note != null) uiHandler.post {
-                        note.content = "🔍 Searched the web — " + results.size + " results"
+                        note.content = "🔍 Searched the web — " + out.results.size + " results"
                         chatAdapter?.notifyDataSetChanged()
                     }
                 } else if (note != null) {
                     uiHandler.post {
-                        note.content = "🔍 Web search found nothing — answering without it"
+                        note.content = "🔍 " + when (out.fail) {
+                            "blocked" -> "Web search is blocked right now — answering without it"
+                            "network" -> "No network for web search — answering without it"
+                            else -> "Web search found nothing — answering without it"
+                        }
                         chatAdapter?.notifyDataSetChanged()
                     }
                 }

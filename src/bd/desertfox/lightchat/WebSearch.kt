@@ -23,7 +23,8 @@ class WebResult(val title: String, val snippet: String, val url: String)
  * the endpoints return real results.
  */
 object WebSearch {
-    private const val MAX_RESULTS = 8
+    /** P1-1: the doc promise and the code now agree — 5 results max. */
+    private const val MAX_RESULTS = 5
     private const val MAX_CHARS = 6000
     private const val TIMEOUT_MS = 10000L
 
@@ -38,33 +39,77 @@ object WebSearch {
     private val TAG = Pattern.compile("<[^>]+>")
     private val WS = Pattern.compile("\\s+")
 
-    /** Search DuckDuckGo for [query]. Returns up to 5 results, or an empty
-     *  list on any failure (no network, bot page, empty page, timeout). */
-    fun search(query: String): List<WebResult> {
+    /** Why a search produced nothing: "blocked" (bot challenge), "network"
+     *  (no connectivity / DNS / timeout) or "none" (a clean empty result page).
+     *  P1-1: the caller must be able to tell the user which one happened
+     *  instead of quietly answering without results. */
+    data class Outcome(val results: List<WebResult>, val fail: String?)
+
+    /** P1-1: identical queries within 10 minutes are served from memory. */
+    private val cache = HashMap<String, Pair<Long, List<WebResult>>>()
+    private const val CACHE_MS = 10 * 60 * 1000L
+
+    private fun cacheGet(q: String): List<WebResult>? = synchronized(cache) {
+        val hit = cache[q] ?: return null
+        if (System.currentTimeMillis() - hit.first > CACHE_MS) { cache.remove(q); return null }
+        return hit.second
+    }
+    private fun cachePut(q: String, r: List<WebResult>) = synchronized(cache) {
+        if (cache.size > 32) cache.clear()
+        cache[q] = System.currentTimeMillis() to r
+    }
+
+    /** Search DuckDuckGo for [query]. Never throws for ordinary failure;
+     *  [Outcome.fail] says why nothing came back. */
+    fun searchOut(query: String): Outcome {
         val q = query.trim()
-        if (q.isEmpty()) return emptyList()
+        if (q.isEmpty()) return Outcome(emptyList(), "none")
+        cacheGet(q)?.let {
+            TraceLog.log("search", "cache hit results=" + it.size)
+            return Outcome(it, null)
+        }
         TraceLog.log("search", "start query=" + q.take(80))
-        val encoded = try { URLEncoder.encode(q, "UTF-8") } catch (e: Exception) { return emptyList() }
+        val encoded = try { URLEncoder.encode(q, "UTF-8") }
+            catch (e: Exception) { return Outcome(emptyList(), "none") }
         val endpoints = arrayOf(
             "https://html.duckduckgo.com/html/?q=" + encoded,
             "https://lite.duckduckgo.com/lite/?q=" + encoded
         )
+        var kind = "network"
         for (url in endpoints) {
             try {
                 val html = fetch(url) ?: continue
+                // P1-1: DuckDuckGo serves a bot-challenge page to flagged IPs —
+                // a 200 with no results is not the same as "no matches".
                 val results = parse(html)
+                if (results.isEmpty()) {
+                    val lower = html.lowercase()
+                    if (lower.contains("anomaly") || lower.contains("challenge") ||
+                        lower.contains("captcha") || lower.contains("unusual traffic")) {
+                        kind = "blocked"
+                        TraceLog.log("search", "bot challenge from " + url.substring(8, 28))
+                        continue
+                    }
+                }
                 if (results.isNotEmpty()) {
                     TraceLog.log("search", "done results=" + results.size + " via " + url.substring(8, 28))
-                    return results
+                    cachePut(q, results)
+                    return Outcome(results, null)
                 }
+                kind = "none"
                 TraceLog.log("search", "no results from " + url.substring(8, 28))
             } catch (e: Exception) {
+                kind = "network"
                 TraceLog.log("search", "fail " + url.substring(8, 28) + ": " + e.javaClass.simpleName)
             }
         }
-        TraceLog.log("search", "fail — no usable results")
-        return emptyList()
+        TraceLog.log("search", "fail — " + kind)
+        return Outcome(emptyList(), kind)
     }
+
+    /** Compat wrapper for existing callers and tests. */
+    fun search(query: String): List<WebResult> = searchOut(query).results
+
 
     private fun fetch(url: String): String? {
         val req = okhttp3.Request.Builder()
@@ -105,11 +150,20 @@ object WebSearch {
             s = SNIP_LITE.matcher(html)
             while (s.find()) snippets.add(cleanText(s.group(1)))
         }
+        // P1-1: dedup by normalised URL (scheme/host-insensitive, no query),
+        // then enforce the context cap on the deduped list.
+        val seen = HashSet<String>()
         for (i in links.indices) {
             if (out.size >= MAX_RESULTS) break
             val title = links[i].second
             val url = links[i].first
             if (title.isEmpty() || url.isEmpty()) continue
+            val norm = url.lowercase()
+                .replaceFirst("^https?://".toRegex(), "")
+                .trimEnd('/')
+                .substringBefore('?')
+                .trimEnd('/')
+            if (!seen.add(norm)) continue
             var snippet = if (i < snippets.size) snippets[i] else ""
             if (snippet.length > 400) snippet = snippet.substring(0, 400)
             val len = title.length + snippet.length + url.length + 8
@@ -122,7 +176,7 @@ object WebSearch {
 
     /** DuckDuckGo wraps result links as //duckduckgo.com/l/?uddg=<urlencoded>.
      *  Unwrap to the real URL so sources are readable and tappable. */
-    private fun cleanUrl(raw: String): String {
+    fun cleanUrl(raw: String): String {
         var u = raw.trim()
         if (u.startsWith("//")) u = "https:" + u
         val marker = "uddg="
