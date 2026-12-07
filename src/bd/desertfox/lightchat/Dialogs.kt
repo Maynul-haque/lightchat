@@ -201,7 +201,7 @@ object Dialogs {
             fun chip(label: String, sel: Boolean, onClick: () -> Unit) {
                 val c = TextView(act)
                 c.text = label
-                c.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                c.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
                 c.setPadding(Ui.dp(act, 14), Ui.dp(act, 7), Ui.dp(act, 14), Ui.dp(act, 7))
                 c.background = Ui.round(if (sel) Ui.ACCENT else Ui.SURFACE, 20f)
                 c.setTextColor(if (sel) Ui.ACCENT_TEXT else Ui.TEXT)

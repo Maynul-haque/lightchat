@@ -247,17 +247,24 @@ object Attachments {
     /** Append a PDF/DOCX attachment's extracted text, or a failure note.
      *  v1.2.4 item 17: a PDF with no extractable text (a scan) renders its
      *  pages to images for a vision model, the way ChatGPT reads a PDF. */
-    private fun appendExtracted(sb: StringBuilder, a: Att, visionOk: Boolean = false) {
+    private fun appendExtracted(sb: StringBuilder, a: Att, pagesAllowed: Boolean = false) {
         val txt = extractCached(a)
+        // v1.2.8 item 27: broken-encoding PDFs extract GIBBERISH (subset fonts
+        // with no usable ToUnicode maps); the model then reads scrambled text
+        // and gives up ("the text is scrambled"). Unreadable text now takes the
+        // page-image path — the garbage is never sent.
+        val garbled = txt != null && DocText.looksGarbled(txt)
         if (sb.isNotEmpty()) sb.append("\n\n")
-        if (txt.isNullOrBlank()) {
-            if (a.kind == "pdf" && visionOk) {
+        if (txt.isNullOrBlank() || garbled) {
+            if (a.kind == "pdf" && pagesAllowed) {
                 val r = pagesFor(a)
                 if (r.second.isNotEmpty()) {
                     a.sentPages = true
                     sb.append("[Attached file: ").append(a.name).append(", ")
-                        .append(sizeLabel(a.size))
-                        .append(" — scanned PDF with no extractable text. ")
+                        .append(sizeLabel(a.size)).append(" — ")
+                    if (garbled) sb.append("the document's embedded text is unreadable (broken font encoding)")
+                    else sb.append("scanned PDF with no extractable text")
+                    sb.append(". ")
                     if (r.first > r.second.size)
                         sb.append("First ").append(r.second.size).append(" of ").append(r.first).append(" ")
                     else
@@ -265,6 +272,15 @@ object Attachments {
                     sb.append("page(s) attached below as image(s); read the text from them.]")
                     return
                 }
+            }
+            if (garbled) {
+                sb.append("[Attached file: ").append(a.name).append(", ")
+                    .append(sizeLabel(a.size))
+                    .append(" — the document's embedded text is unreadable (broken font encoding)")
+                if (a.kind == "pdf") sb.append("; page images could not be rendered")
+                sb.append("]")
+                Store.log("attach extract garbled: " + a.name)
+                return
             }
             sb.append("[Attached file: ").append(a.name).append(", ")
                 .append(sizeLabel(a.size)).append(" — text could not be extracted")
@@ -345,7 +361,7 @@ object Attachments {
                         .append(sizeLabel(a.size)).append(" — binary content not sent]")
                 }
             }
-            "pdf", "docx" -> appendExtracted(sb, a, vision && allowPages)
+            "pdf", "docx" -> appendExtracted(sb, a, allowPages)
         }
         val arr = JSONArray()
         arr.put(JSONObject().put("type", "text").put("text", sb.toString()))

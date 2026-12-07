@@ -24,7 +24,7 @@ class RoutingActivity : Activity() {
         super.onCreate(savedInstanceState)
         Store.load(this)
         Ui.applyTheme(Store.settings.theme, this)   // v1.2.6 item 21: open in the saved palette
-        Ui.builtTheme = Store.settings.theme
+        Ui.markBuilt(this)
         normalizePriorities()
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
@@ -63,7 +63,7 @@ class RoutingActivity : Activity() {
         super.onResume()
         // v1.2.6 item 21: the theme may have changed in Settings while we
         // were away — rebuild this screen in the new palette.
-        if (Store.settings.theme != Ui.builtTheme) {
+        if (Ui.stale(this)) {
             Ui.applyTheme(Store.settings.theme, this)
             recreate()
             return

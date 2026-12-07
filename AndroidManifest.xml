@@ -35,8 +35,6 @@
             android:configChanges="orientation|screenSize|keyboardHidden"/>
         <activity android:name=".ServerActivity" android:exported="false"
             android:configChanges="orientation|screenSize|keyboardHidden"/>
-                <activity android:name=".MenuActivity" android:exported="false"
-            android:configChanges="orientation|screenSize|keyboardHidden"/>
         <activity android:name=".ImageActivity" android:exported="false"
             android:configChanges="orientation|screenSize|keyboardHidden"/>
 <activity android:name=".OnboardingActivity" android:exported="false"

@@ -22,7 +22,7 @@ class LogsActivity : Activity() {
         TraceLog.log("activity", "LogsActivity onCreate")
         Store.load(this)
         Ui.applyTheme(Store.settings.theme, this)   // v1.2.6 item 21: open in the saved palette
-        Ui.builtTheme = Store.settings.theme
+        Ui.markBuilt(this)
         buildUi()
     }
 
@@ -130,7 +130,7 @@ class LogsActivity : Activity() {
         super.onResume()
         // v1.2.6 item 21: the theme may have changed in Settings while we
         // were away — rebuild this screen in the new palette.
-        if (Store.settings.theme != Ui.builtTheme) {
+        if (Ui.stale(this)) {
             Ui.applyTheme(Store.settings.theme, this)
             recreate()
             return

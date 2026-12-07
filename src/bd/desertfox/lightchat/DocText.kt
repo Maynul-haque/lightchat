@@ -88,7 +88,7 @@ object DocText {
             } else if (!isImage) {
                 val content: ByteArray? = if (dict.contains("/FlateDecode")) {
                     inflate(raw)
-                } else if (String(raw, Charsets.ISO_8859_1).contains("BT")) {
+                } else if (containsBytes(raw, "BT".toByteArray(Charsets.US_ASCII))) {
                     raw // uncompressed content stream
                 } else null
                 if (content != null) {
@@ -366,4 +366,8 @@ object DocText {
 
     private fun containsBytes(hay: ByteArray, needle: ByteArray): Boolean =
         indexOf(hay, needle, 0) >= 0
+
+    /** v1.2.8 item 27: gibberish detector; logic lives in the pure-JVM
+     *  GarbledText object so the JVM test suite can exercise it. */
+    fun looksGarbled(t: String): Boolean = GarbledText.looksGarbled(t)
 }

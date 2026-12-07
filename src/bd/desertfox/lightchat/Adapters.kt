@@ -44,11 +44,17 @@ object Ui {
     var INPUT_BG = 0xFF151718.toInt()
     var BORDER = 0xFF202425.toInt()
     var themeMode = "dark"
-    /** v1.2.6 item 21: the theme mode the palette on screen was last built
-     *  with. Every Activity records it at the end of its onCreate and checks
-     *  it in onResume — a mismatch means the theme changed in Settings while
-     *  this screen was away, and the screen rebuilds itself. */
-    var builtTheme = "dark"
+    /** v1.2.6 item 21, reworked in v1.2.8 item 28: the theme each Activity
+     *  was BUILT with, tracked per instance. The old single global flag broke:
+     *  Settings applying the new palette updated the global for every screen,
+     *  so screens still open saw "no change" and stayed on the old palette. */
+    private val builtWith = java.util.IdentityHashMap<Activity, String>()
+
+    /** Call at the end of onCreate, after the palette was applied. */
+    fun markBuilt(a: Activity) { builtWith[a] = Store.settings.theme }
+
+    /** onResume: true when the theme changed in Settings while this screen was away. */
+    fun stale(a: Activity): Boolean = builtWith[a] != Store.settings.theme
 
     fun applyTheme(mode: String, ctx: Context) {
         themeMode = mode

@@ -82,3 +82,24 @@ class ImportIcon(context: Context) : View(context) {
         canvas.drawLine(cx + r * 0.4f, tip - r * 0.4f, cx, tip, p)
     }
 }
+
+/** v1.2.8 item 26: drawn hamburger — the "☰" font glyph rendered with
+ *  uneven line lengths in the toolbar. Three equal rounded bars, centered. */
+class BurgerIcon(context: Context) : View(context) {
+    var tint: Int = Ui.TEXT
+        set(v) { field = v; invalidate() }
+
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    override fun onDraw(canvas: Canvas) {
+        val s = minOf(width, height).toFloat()
+        val cx = width / 2f; val cy = height / 2f
+        p.style = Paint.Style.STROKE
+        p.strokeWidth = s * 0.075f
+        p.strokeCap = Paint.Cap.ROUND
+        p.color = tint
+        val half = s * 0.21f
+        val gap = s * 0.15f
+        for (i in -1..1) canvas.drawLine(cx - half, cy + i * gap, cx + half, cy + i * gap, p)
+    }
+}

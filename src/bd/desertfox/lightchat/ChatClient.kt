@@ -35,6 +35,12 @@ object ChatClient {
     private const val CONNECT_MS = 15000L
     private const val FIRST_CHUNK_MS = 30000L
     private const val READ_MS = 60000L
+    // v1.2.8 item 25: heavy reasoning "sol" models on the Responses API send
+    // response.created fast, then go silent for minutes in the reasoning
+    // phase; codex mode gets much wider first-chunk and idle windows so the
+    // stream survives the think (the 30s/60s budgets killed them mid-think).
+    private const val RESP_FIRST_MS = 180000L
+    private const val RESP_IDLE_MS = 180000L
     /** Honest UA: a fake Chrome UA on top of OkHttp's TLS stack has the wrong
      *  fingerprint for Chrome, so Cloudflare-fronted gateways flag it as a bot
      *  (HTTP 403 "Just a moment..."). RikkaHub uses an honest app UA and its
@@ -171,7 +177,7 @@ object ChatClient {
         for (m in kept) {
             if (m.role == "user" && m.atts.isNotEmpty()) {
                 arr.put(JSONObject().put("role", m.role).put("content",
-                    Attachments.buildContent(m, vision && allowPages, allowPages)))
+                    Attachments.buildContent(m, allowPages, allowPages)))
             } else if (m.content.isNotBlank()) {
                 arr.put(JSONObject().put("role", m.role).put("content", m.content))
             }
@@ -230,7 +236,7 @@ object ChatClient {
         try {
             // P1-4: no temperature parameter — reasoning models reject a
             // non-default temperature with HTTP 400.
-            val vision = CatalogSync.isVision(model)
+            val vision = true   // v1.2.8 item 27: pages no longer gated on the vision catalog
             val msgs = historyJson(sys, history, tail, vision, allowPages, p.agentMode)
             val body = if (responses) ResponsesApi.buildBody(model, msgs)
             else JSONObject()
@@ -242,6 +248,7 @@ object ChatClient {
             // processed first; give those requests a wider first-chunk window.
             val lastUser = history.lastOrNull { it.role == "user" }
             firstMs = if (lastUser != null && lastUser.atts.isNotEmpty()) 90000L else FIRST_CHUNK_MS
+            if (responses) firstMs = RESP_FIRST_MS
             val call = http().newCall(
                 req(p, if (responses) "/responses" else "/chat/completions", "text/event-stream",
                     body.toString().toByteArray(Charsets.UTF_8), apiKey))
@@ -308,8 +315,8 @@ object ChatClient {
                     if (!sawFirstChunk) {
                         sawFirstChunk = true
                         TraceLog.log("net", "stream first chunk")
-                        try { source.timeout().timeout(READ_MS, TimeUnit.MILLISECONDS) } catch (e: Exception) {}
-                        try { call.timeout().timeout(READ_MS, TimeUnit.MILLISECONDS) } catch (e: Exception) {}
+                        try { source.timeout().timeout(if (responses) RESP_IDLE_MS else READ_MS, TimeUnit.MILLISECONDS) } catch (e: Exception) {}
+                        try { call.timeout().timeout(if (responses) RESP_IDLE_MS else READ_MS, TimeUnit.MILLISECONDS) } catch (e: Exception) {}
                     }
                     val j = try { JSONObject(payload) } catch (e: Exception) { continue }
                     val err = j.optJSONObject("error")
@@ -478,7 +485,7 @@ object ChatClient {
     private fun nonStreaming(p: Provider, model: String, system: String, history: List<Msg>,
                              tools: JSONArray? = null, tail: JSONArray? = null,
                              promptTools: Boolean = false, allowPages: Boolean = true): NSResult {
-        val vision = CatalogSync.isVision(model)
+        val vision = true   // v1.2.8 item 27: pages no longer gated on the vision catalog
         val body = JSONObject()
             .put("model", model)
             .put("messages", historyJson(system, history, tail, vision, allowPages, p.agentMode))

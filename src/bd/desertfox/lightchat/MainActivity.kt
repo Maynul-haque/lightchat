@@ -86,7 +86,7 @@ class MainActivity : Activity() {
             TraceLog.log("app", "Store.load start")
             Store.load(this)
         Ui.applyTheme(Store.settings.theme, this)   // v1.2.6 item 21: open in the saved palette
-        Ui.builtTheme = Store.settings.theme
+        Ui.markBuilt(this)
             TraceLog.log("app", "Store.load done providers=" + Store.providers.size +
                 " chats=" + Store.chats.size)
         } catch (e: Exception) {
@@ -212,22 +212,14 @@ class MainActivity : Activity() {
         content.addView(barHair, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 1)))
 
-        val burger = Ui.tv(this, "☰", 22f, Ui.TEXT)
-        burger.setPadding(Ui.dp(this, 14), 0, Ui.dp(this, 14), 0)
-        burger.setOnClickListener { openSidebar() }
-        bar.addView(burger, Toolbar.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT,
-            Gravity.START or Gravity.CENTER_VERTICAL))
-        // v1.1.0: FreeLLMAPI-style navigation menu button (their menu rows:
-        // New Chat, Models, Server, Keys, Analytics, Image, More).
-        // v1.2.3: drawn 3×3 grid, vertically centered — the ▦ glyph sat high
-        // and read as misplaced.
-        val menuBtn = GridIcon(this)
-        menuBtn.contentDescription = "Menu"
-        menuBtn.setOnClickListener { startActivity(Intent(this, MenuActivity::class.java)) }
-        bar.addView(menuBtn, Toolbar.LayoutParams(
+        // v1.2.8 item 26: drawn hamburger — the "☰" font glyph rendered with
+        // uneven line lengths and read as misplaced; three equal rounded bars now.
+        val burgerBtn = BurgerIcon(this)
+        burgerBtn.contentDescription = "Sidebar"
+        burgerBtn.setOnClickListener { openSidebar() }
+        bar.addView(burgerBtn, Toolbar.LayoutParams(
             Ui.dp(this, 44), ViewGroup.LayoutParams.MATCH_PARENT,
-            Gravity.END or Gravity.CENTER_VERTICAL))
+            Gravity.START or Gravity.CENTER_VERTICAL))
 
 
         modelBtn = Ui.tv(this, "", 15f, Ui.TEXT)
@@ -283,7 +275,9 @@ class MainActivity : Activity() {
         // Input bar
         val bar2 = LinearLayout(this)
         bar2.orientation = LinearLayout.HORIZONTAL
-        bar2.gravity = Gravity.BOTTOM
+        // v1.2.8 item 29: center the row — BOTTOM pinned the buttons to the
+        // bottom edge once the input went multiline and the row read broken.
+        bar2.gravity = Gravity.CENTER_VERTICAL
         bar2.setBackgroundColor(Ui.BG)
         bar2.setPadding(Ui.dp(this, 8), Ui.dp(this, 6), Ui.dp(this, 8), Ui.dp(this, 8))
 
@@ -375,6 +369,7 @@ class MainActivity : Activity() {
                 }.setNegativeButton("Cancel", null).show())
         }
         val plp = LinearLayout.LayoutParams(Ui.dp(this, 40), Ui.dp(this, 48))
+        plp.gravity = Gravity.CENTER_VERTICAL
         plp.marginEnd = Ui.dp(this, 6)
         bar2.addView(plus, plp)
 
@@ -392,6 +387,7 @@ class MainActivity : Activity() {
             if (searchEnabled) Ui.toast(this, "Web search on — stays on until you turn it off")
         }
         val wlp = LinearLayout.LayoutParams(Ui.dp(this, 40), Ui.dp(this, 48))
+        wlp.gravity = Gravity.CENTER_VERTICAL
         wlp.marginEnd = Ui.dp(this, 6)
         bar2.addView(searchBtn, wlp)
         refreshSearchBtn()
@@ -407,6 +403,7 @@ class MainActivity : Activity() {
         sendBtn.background = Ui.round(0xFFFFFFFF.toInt(), 26f)
         sendBtn.setOnClickListener { if (isStreaming()) stopStream() else onSend() }
         val slp = LinearLayout.LayoutParams(Ui.dp(this, 48), Ui.dp(this, 48))
+        slp.gravity = Gravity.CENTER_VERTICAL
         slp.marginStart = Ui.dp(this, 8)
         bar2.addView(sendBtn, slp)
 
@@ -1544,7 +1541,7 @@ class MainActivity : Activity() {
         super.onResume()
         // v1.2.6 item 21: the theme may have changed in Settings while we
         // were away — rebuild this screen in the new palette.
-        if (Store.settings.theme != Ui.builtTheme) {
+        if (Ui.stale(this)) {
             Ui.applyTheme(Store.settings.theme, this)
             recreate()
             return

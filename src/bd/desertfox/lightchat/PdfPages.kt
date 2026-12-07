@@ -12,7 +12,7 @@ import java.io.FileOutputStream
  *  text (a scan), its pages are rendered to JPEGs with the platform PdfRenderer
  *  and sent to a vision model as images, the way ChatGPT reads a PDF. */
 object PdfPages {
-    const val MAX_PAGES = 8
+    const val MAX_PAGES = 16
     const val MAX_DIM = 1568
 
     /** Renders up to MAX_PAGES pages into [outDir] as <attId>_p<n>.jpg.
@@ -26,15 +26,20 @@ object PdfPages {
                 PdfRenderer(pfd).use { r ->
                     total = r.pageCount
                     val n = Math.min(r.pageCount, MAX_PAGES)
+                    // v1.2.8 item 27: big PDFs render at 1216px to keep the
+                    // multi-page payload inside normal request limits.
+                    val dim = if (r.pageCount > 8) 1216f else MAX_DIM.toFloat()
                     for (i in 0 until n) {
                         r.openPage(i).use { pg ->
                             val w = pg.width
                             val h = pg.height
                             val m = Math.max(w, h)
-                            val scale = if (m <= MAX_DIM / 2) 2f else MAX_DIM.toFloat() / m
+                            val scale = if (m <= dim / 2) 2f else dim / m
                             val bw = Math.max(1, (w * scale).toInt())
                             val bh = Math.max(1, (h * scale).toInt())
-                            val bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+                            val bmp = // v1.2.8 efficiency: RGB_565 halves the page bitmap (an opaque page
+                            // needs no alpha); JPEG output is identical.
+                            Bitmap.createBitmap(bw, bh, Bitmap.Config.RGB_565)
                             Canvas(bmp).drawColor(Color.WHITE)
                             pg.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                             val f = File(outDir, attId + "_p" + (i + 1) + ".jpg")

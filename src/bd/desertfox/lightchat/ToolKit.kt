@@ -21,6 +21,8 @@ object ToolKit {
     const val MAX_ROUNDS = 5
     private const val LINK_CHARS = 6000
     private val WS = Pattern.compile("\\s+")
+    // v1.2.8 efficiency: compiled once instead of per read_link call
+    private val PRIV_172 = Regex("^172\\.(1[6-9]|2[0-9]|3[01])\\.")
     private val TAG = Pattern.compile("<[^>]+>")
 
     val KNOWN = listOf("web_search", "now", "calculator", "read_link")
@@ -188,7 +190,7 @@ object ToolKit {
         val host = try { java.net.URI(u).host?.lowercase() ?: "" } catch (e: Exception) { "" }
         if (host.isEmpty()) return "error: invalid url"
         val bad = host == "localhost" || host.startsWith("127.") || host.startsWith("10.") ||
-            host.startsWith("192.168.") || Regex("^172\\.(1[6-9]|2[0-9]|3[01])\\.").containsMatchIn(host)
+            host.startsWith("192.168.") || PRIV_172.containsMatchIn(host)
         if (bad) return "error: local addresses cannot be read"
         return try {
             val req = okhttp3.Request.Builder().url(u)
