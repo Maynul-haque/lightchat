@@ -145,13 +145,34 @@ object Store {
     }
 
     fun save() {
+        configDirty = true
+        chatsDirty = true
+        scheduleSave()
+    }
+
+    /** P2-1: chat-only save. Message appends during streaming are the hottest
+     *  write path; config.json (providers/folders/stats) is untouched by them,
+     *  so only chats.json gets rewritten. Both files still go out on the next
+     *  plain save(), and the tmp-file + rename atomicity is unchanged. */
+    fun saveChats() {
+        chatsDirty = true
+        scheduleSave()
+    }
+
+    private fun scheduleSave() {
         synchronized(lock) {
             if (saveScheduled) return
             val delay = (SAVE_DEBOUNCE_MS - (System.currentTimeMillis() - lastSaveMs)).coerceAtLeast(0L)
             saveScheduled = true
-            saveExecutor.schedule({ saveNow() }, delay, TimeUnit.MILLISECONDS)
+            saveExecutor.schedule({ flushNow() }, delay, TimeUnit.MILLISECONDS)
         }
     }
+
+    // P2-1: per-file dirty flags. Default true so the very first save writes
+    // both files; afterwards each file is rewritten only when something in it
+    // actually changed.
+    @Volatile private var configDirty = true
+    @Volatile private var chatsDirty = true
 
     /** Keep a copy of the last good file, so a corrupt file can be recovered. */
     private fun backupFile(f: File) {
@@ -174,6 +195,13 @@ object Store {
     }
 
     fun saveNow() {
+        configDirty = true
+        chatsDirty = true
+        flushNow()
+    }
+
+    /** Internal: writes only the files whose P2-1 dirty flag is set. */
+    private fun flushNow() {
         val ctx: Context
         var cfgText: String? = null
         var chatsText: String? = null
@@ -217,11 +245,17 @@ object Store {
                 return
             }
         }
+        // P2-1: the flags are consumed only after the snapshot succeeded, so
+        // a failed serialise still schedules a full rewrite next time.
+        val writeConfig = cfgText != null && configDirty
+        val writeChats = chatsText != null && chatsDirty
+        configDirty = false
+        chatsDirty = false
         try {
             // P0-2: never overwrite a file whose load failed.
-            if (cfgText != null) atomicWrite(File(ctx.filesDir, "config.json"), cfgText)
-            if (chatsText != null) atomicWrite(File(ctx.filesDir, "chats.json"), chatsText)
-            TraceLog.log("save", "saveNow done")
+            if (writeConfig) atomicWrite(File(ctx.filesDir, "config.json"), cfgText!!)
+            if (writeChats) atomicWrite(File(ctx.filesDir, "chats.json"), chatsText!!)
+            TraceLog.log("save", "saveNow done cfg=" + writeConfig + " chats=" + writeChats)
         } catch (e: Exception) { }
     }
 

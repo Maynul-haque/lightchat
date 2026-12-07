@@ -1077,7 +1077,7 @@ class MainActivity : Activity() {
         val idx = c.messages.indexOf(m)
         if (idx >= 0) {
             while (c.messages.size > idx) c.messages.removeAt(idx)
-            Store.touch(c); Store.save(); renderChat(); startStream()
+            Store.touch(c); Store.saveChats(); renderChat(); startStream()
         }
     }
 
@@ -1092,7 +1092,7 @@ class MainActivity : Activity() {
             pendingAtts.clear()
             pendingAtts.addAll(keep)
             refreshChips()
-            Store.touch(c); Store.save(); renderChat()
+            Store.touch(c); Store.saveChats(); renderChat()
             input.requestFocus()
         }
     }
@@ -1123,7 +1123,7 @@ class MainActivity : Activity() {
                         if (isStreaming()) { Ui.toast(this, "Stop the current reply first"); return@setItems }
                         Attachments.deleteAtts(m.atts)
                         c.messages.remove(m)
-                        Store.touch(c); Store.save(); renderChat()
+                        Store.touch(c); Store.saveChats(); renderChat()
                     }
                 }
             }.setNegativeButton("Cancel", null).show())

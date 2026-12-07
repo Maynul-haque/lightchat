@@ -48,11 +48,11 @@ object Backup {
         val chats = j.optJSONArray("chats")
         if (chats != null) for (i in 0 until chats.length())
             if (chats.optJSONObject(i) == null) return null
-        Store.saveNow()
+        Store.save()  // P2-1: marks both files dirty
         atomicWrite(ctx, "config.json", cfg.toString())
         atomicWrite(ctx, "chats.json", chats?.toString() ?: "[]")
         Store.reload(ctx)
-        Store.saveNow()
+        Store.save()  // P2-1: marks both files dirty
         val n = try { provs?.length() ?: 0 } catch (e: Exception) { 0 }
         val c = try { chats?.length() ?: 0 } catch (e: Exception) { 0 }
         return "Restored $n providers, $c chats"
