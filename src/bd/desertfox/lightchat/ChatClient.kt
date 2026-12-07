@@ -64,7 +64,7 @@ object ChatClient {
         return b
     }
 
-    private fun key(p: Provider): String = if (p.apiKey.isBlank()) "x" else p.apiKey
+    private fun key(p: Provider): String = p.validKeys().firstOrNull() ?: "x"
 
     private fun readBounded(ins: InputStream, cap: Int): ByteArray {
         val out = ByteArrayOutputStream()
@@ -101,10 +101,12 @@ object ChatClient {
         return b.contains("just a moment") || b.contains("cf-chl") || b.contains("cloudflare")
     }
 
-    private fun req(p: Provider, path: String, accept: String, bytes: ByteArray?): Request {
+    private fun req(p: Provider, path: String, accept: String, bytes: ByteArray?,
+                    keyOverride: String? = null): Request {
+        val k = keyOverride ?: key(p)
         val b = Request.Builder()
             .url(baseUrl(p) + path)
-            .header("Authorization", "Bearer " + key(p))
+            .header("Authorization", "Bearer " + k)
             .header("Accept", accept)
             .header("User-Agent", USER_AGENT)
         // Per-provider custom headers (e.g. HTTP-Referer / X-Title for OpenRouter).
@@ -172,7 +174,8 @@ object ChatClient {
      */
     fun streamChat(p: Provider, model: String, system: String, history: List<Msg>,
                    flag: StopFlag, onDelta: (String) -> Unit,
-                   onDone: (String, Int) -> Unit, onError: (String, String) -> Unit) {
+                   onDone: (String, Int) -> Unit, onError: (String, String) -> Unit,
+                   apiKey: String? = null) {
         TraceLog.log("net", "stream start provider=" + p.name + " model=" + model +
             " history=" + history.size)
         var sawFirstChunk = false
@@ -193,7 +196,7 @@ object ChatClient {
             firstMs = if (lastUser != null && lastUser.atts.isNotEmpty()) 90000L else FIRST_CHUNK_MS
             val call = http().newCall(
                 req(p, "/chat/completions", "text/event-stream",
-                    body.toString().toByteArray(Charsets.UTF_8)))
+                    body.toString().toByteArray(Charsets.UTF_8), apiKey))
             call.timeout().timeout(firstMs, TimeUnit.MILLISECONDS)
             flag.call = call
             val r = call.execute()
@@ -349,25 +352,52 @@ object ChatClient {
             if (flag.stop.get()) { onDone("", -1); return }
             val cand = cands[idx]
             if (Router.isCool(cand)) { idx++; continue }
-            Store.stat(cand.p.id).attempts++
-            val t0 = System.currentTimeMillis()
+            // v1.2.0: rotate through this provider's keys before the candidate
+            // is given up — one exhausted key must not skip a provider that
+            // still has quota on its other keys.
+            val triedKeys = HashSet<Int>()
             var outcome = ""
             var donePair: Pair<String, Int>? = null
             var errPair: Pair<String, String>? = null
-            streamChat(cand.p, cand.model, system, history, flag, onDelta = onDelta,
-                onDone = { full, tokens -> donePair = full to tokens; outcome = "done" },
-                onError = { msg, partial ->
-                    if (partial.isBlank() && !flag.stop.get() && Router.retryable(msg)) {
-                        if (msg.startsWith("401") || msg.startsWith("403")) authFail = cand.p.name
-                        Router.cool(cand, msg)
-                        Store.log("failover: cooling " + cand.p.name + " / " + cand.model +
-                            " (" + msg + ")")
-                        outcome = "next"
-                    } else {
-                        errPair = msg to partial
-                        outcome = "fail"
-                    }
-                })
+            var doneLat = 0L
+            var usedKeyIdx = -1
+            while (true) {
+                if (flag.stop.get()) { onDone("", -1); return }
+                val kIdx = if (cand.p.keys.isEmpty()) 0 else Router.pickKey(cand.p)
+                if (kIdx in triedKeys) break
+                triedKeys.add(kIdx)
+                usedKeyIdx = kIdx
+                val keyStr = cand.p.keys.getOrNull(kIdx)?.takeIf { it.isNotBlank() } ?: "x"
+                Store.stat(cand.p.id).attempts++
+                val t0 = System.currentTimeMillis()
+                outcome = ""
+                donePair = null
+                errPair = null
+                streamChat(cand.p, cand.model, system, history, flag, onDelta = onDelta,
+                    apiKey = keyStr,
+                    onDone = { full, tokens ->
+                        donePair = full to tokens; outcome = "done"
+                        doneLat = System.currentTimeMillis() - t0
+                    },
+                    onError = { msg, partial ->
+                        if (partial.isBlank() && !flag.stop.get() && Router.retryable(msg)) {
+                            if (msg.startsWith("401") || msg.startsWith("403")) authFail = cand.p.name
+                            Router.cool(cand, msg, kIdx)
+                            Store.log("failover: cooling " + cand.p.name + " / " + cand.model +
+                                (if (cand.p.keys.size > 1) " key " + (kIdx + 1) else "") +
+                                " (" + msg + ")")
+                            outcome = "next"
+                        } else {
+                            errPair = msg to partial
+                            outcome = "fail"
+                        }
+                    })
+                if (outcome != "next") break
+                // A refused key is not the end of this provider: another key
+                // may still have quota. Same model, next key.
+                if (!Router.keyAvailable(cand.p)) break
+                onSwitch(cand.p.name + ": key exhausted — trying its next key")
+            }
             when (outcome) {
                 "done" -> {
                     val d = donePair!!
@@ -375,9 +405,8 @@ object ChatClient {
                     st.successes++
                     // providers that omit usage in the stream: estimate from the text
                     st.tokens += if (d.second > 0) d.second else d.first.length / 4
-                    val el = System.currentTimeMillis() - t0
-                    st.latMs = if (st.latMs == 0L) el else (st.latMs + el) / 2
-                    cand.p.dailyUsed++
+                    st.latMs = if (st.latMs == 0L) doneLat else (st.latMs + doneLat) / 2
+                    Router.noteUse(cand, usedKeyIdx)
                     onDone(d.first, d.second)
                     return
                 }

@@ -71,8 +71,15 @@ object KeyImport {
                 if (s.isNotBlank()) models.add(s)
             }
             for (m in rosters[plat] ?: emptyList()) if (!models.contains(m)) models.add(m)
-            val dup = out.any { it.name == name && it.baseUrl == baseUrl }
-            if (dup) continue
+            // v1.2.0: the same provider twice in the export is a second
+            // account — the key joins the provider instead of the row being
+            // dropped, so quota stacks across the keys.
+            val dup = out.firstOrNull { it.name == name && it.baseUrl == baseUrl }
+            if (dup != null) {
+                if (!dup.keys.contains(key)) dup.keys.add(key)
+                dup.syncKeyUsage()
+                continue
+            }
             out.add(Provider(UUID.randomUUID().toString().substring(0, 12), name, baseUrl, key, models))
         }
         return out

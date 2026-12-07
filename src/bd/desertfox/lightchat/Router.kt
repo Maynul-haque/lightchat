@@ -14,6 +14,14 @@ object Router {
 
     private val modelCool = ConcurrentHashMap<String, Long>()    // "pid|model" -> until ms
     private val providerCool = ConcurrentHashMap<String, Long>() // "pid" -> until ms (bad key / bot wall)
+    // v1.2.0: multi-key rotation — every provider may hold several keys on the
+    // same base URL; quota stacks across them. keyCursor is the next key slot
+    // to try; keyCool parks one key without touching the others.
+    private val keyCursor = ConcurrentHashMap<String, Int>()
+    private val keyCool = ConcurrentHashMap<String, Long>()
+
+    /** v1.2.0: model-id sentinel for "Auto — the routing strategy picks". */
+    const val AUTO = "__auto__"
 
     private const val LIMIT_COOL_MS = 90_000L          // 429 / busy / overload
     private const val DAY_COOL_MS = 15 * 60_000L       // daily quota or credits exhausted
@@ -30,10 +38,24 @@ object Router {
         for (p in Store.providers) if (p.dailyDay != today) {
             p.dailyDay = today
             p.dailyUsed = 0
+            // v1.2.0: per-key counters reset with the day too.
+            for (i in p.keyDay.indices) p.keyDay[i] = today
+            for (i in p.keyUsed.indices) p.keyUsed[i] = 0
         }
     }
 
-    private fun quotaLeft(p: Provider) = !(p.dailyLimit > 0 && p.dailyUsed >= p.dailyLimit)
+    /** v1.2.0: per-key quota — key i still has room under the daily limit. */
+    fun keyQuotaLeft(p: Provider, idx: Int): Boolean {
+        if (p.dailyLimit <= 0) return true
+        return (p.keyUsed.getOrNull(idx) ?: 0) < p.dailyLimit
+    }
+
+    /** True when at least one key still has quota — per-key limits stack. */
+    private fun anyQuota(p: Provider): Boolean {
+        if (p.dailyLimit <= 0) return true
+        for (i in p.keys.indices) if (keyQuotaLeft(p, i)) return true
+        return false
+    }
 
     /** The auto chain: the conversation's pair first, then the primary's other
      *  models, then every other enabled keyed provider by strategy. Capped. */
@@ -42,7 +64,7 @@ object Router {
         val out = ArrayList<Candidate>()
         out.add(Candidate(primary, model))
         if (!auto) return out
-        if (quotaLeft(primary)) {
+        if (anyQuota(primary)) {
             for (m in primary.models) {
                 if (m == model) continue
                 if (out.size >= 12) return out
@@ -50,8 +72,8 @@ object Router {
             }
         }
         val pool = Store.providers.filter {
-            it.enabled && it.id != primary.id && it.apiKey.isNotBlank() &&
-                it.models.isNotEmpty() && quotaLeft(it)
+            it.enabled && it.id != primary.id && it.validKeys().isNotEmpty() &&
+                it.models.isNotEmpty() && anyQuota(it)
         }
         val ordered = when (Store.settings.routingStrategy) {
             "thompson" -> pool.map { p ->
@@ -104,6 +126,52 @@ object Router {
         return sum
     }
 
+    /** v1.2.0: the key index for this attempt — the cursor walks the key
+     *  list, skipping cooled and quota-exhausted keys. When every key is
+     *  parked it returns the cursor slot anyway; the attempt fails and the
+     *  candidate moves on. */
+    fun pickKey(p: Provider): Int {
+        val n = p.keys.size
+        if (n == 0) return 0
+        val start = (keyCursor[p.id] ?: 0).coerceIn(0, n - 1)
+        val now = System.currentTimeMillis()
+        for (off in 0 until n) {
+            val i = (start + off) % n
+            if ((keyCool[p.id + "|" + i] ?: 0L) > now) continue
+            if (!keyQuotaLeft(p, i)) continue
+            keyCursor[p.id] = i
+            return i
+        }
+        return start
+    }
+
+    /** v1.2.0: true when some key of p is neither cooled nor out of quota —
+     *  decides whether a failed attempt rotates to the next key or the next
+     *  provider. */
+    fun keyAvailable(p: Provider): Boolean {
+        val now = System.currentTimeMillis()
+        for (i in p.keys.indices) {
+            if ((keyCool[p.id + "|" + i] ?: 0L) > now) continue
+            if (!keyQuotaLeft(p, i)) continue
+            return true
+        }
+        return false
+    }
+
+    /** v1.2.0: count one successful request against the key that served it. */
+    fun noteUse(c: Candidate, keyIdx: Int) {
+        val today = todayUTC()
+        c.p.syncKeyUsage()
+        c.p.dailyUsed++
+        if (keyIdx in 0 until c.p.keys.size) {
+            if (c.p.keyDay[keyIdx] != today) {
+                c.p.keyDay[keyIdx] = today
+                c.p.keyUsed[keyIdx] = 0
+            }
+            c.p.keyUsed[keyIdx]++
+        }
+    }
+
     fun isCool(c: Candidate): Boolean {
         val now = System.currentTimeMillis()
         if ((providerCool[c.p.id] ?: 0L) > now) return true
@@ -113,15 +181,28 @@ object Router {
     /** Read the failure text and park the failed candidate for a while.
      *  Auth problems cool the whole provider; quota/credit problems cool the
      *  model for longer than a plain busy spike. */
-    fun cool(c: Candidate, err: String) {
+    /** v1.2.0: park the failed attempt. With several keys an auth or quota
+     *  failure parks only the offending key (keyIdx >= 0) and the cursor
+     *  advances; the provider itself parks only when every key is bad. */
+    fun cool(c: Candidate, err: String, keyIdx: Int = -1) {
         val now = System.currentTimeMillis()
         val m = err.lowercase()
         val code = err.substringBefore(" —").trim()
+        val multi = keyIdx >= 0 && c.p.keys.size > 1
         when {
-            code == "401" || code == "403" || m.contains("cloudflare") ->
-                providerCool[c.p.id] = now + AUTH_COOL_MS
-            code == "402" || m.contains("daily") || m.contains("month") || m.contains("exhaust") ->
-                modelCool[c.p.id + "|" + c.model] = now + DAY_COOL_MS
+            code == "401" || code == "403" || m.contains("cloudflare") -> {
+                if (multi) {
+                    keyCool[c.p.id + "|" + keyIdx] = now + AUTH_COOL_MS
+                    keyCursor[c.p.id] = (keyIdx + 1) % c.p.keys.size
+                    if (!keyAvailable(c.p)) providerCool[c.p.id] = now + AUTH_COOL_MS
+                } else providerCool[c.p.id] = now + AUTH_COOL_MS
+            }
+            code == "402" || m.contains("daily") || m.contains("month") || m.contains("exhaust") -> {
+                if (multi) {
+                    keyCool[c.p.id + "|" + keyIdx] = now + DAY_COOL_MS
+                    keyCursor[c.p.id] = (keyIdx + 1) % c.p.keys.size
+                } else modelCool[c.p.id + "|" + c.model] = now + DAY_COOL_MS
+            }
             else -> modelCool[c.p.id + "|" + c.model] = now + LIMIT_COOL_MS
         }
     }
@@ -154,5 +235,7 @@ object Router {
     fun reset() {
         modelCool.clear()
         providerCool.clear()
+        keyCool.clear()
+        keyCursor.clear()
     }
 }

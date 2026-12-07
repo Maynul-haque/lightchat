@@ -126,9 +126,11 @@ class MainActivity : Activity() {
         }
         if (savedInstanceState != null) {
             if (intent?.getBooleanExtra("new_chat", false) == true) newChat()
+            if (intent?.getBooleanExtra("new_folder", false) == true) newFolder()
             return
         }
         if (intent?.getBooleanExtra("new_chat", false) == true) newChat()
+        if (intent?.getBooleanExtra("new_folder", false) == true) newFolder()
         val pi = intent?.getStringExtra("bc_provider") ?: return
         val mi = intent?.getStringExtra("bc_model") ?: return
         if (pi.isBlank() || mi.isBlank()) return
@@ -151,6 +153,8 @@ class MainActivity : Activity() {
         super.onNewIntent(intent)
         setIntent(intent)
         if (intent.getBooleanExtra("new_chat", false)) newChat()
+        // v1.2.0: the tab bar's New Folder action lands here too.
+        if (intent.getBooleanExtra("new_folder", false)) newFolder()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -181,6 +185,11 @@ class MainActivity : Activity() {
         val barLp = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 56))
         content.addView(bar, barLp)
+        // v1.2.0: a hairline under the top bar separates it from the chat.
+        val barHair = android.view.View(this)
+        barHair.setBackgroundColor(Ui.BORDER)
+        content.addView(barHair, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 1)))
 
         val burger = Ui.tv(this, "☰", 22f, Ui.TEXT)
         burger.setPadding(Ui.dp(this, 14), 0, Ui.dp(this, 14), 0)
@@ -202,6 +211,9 @@ class MainActivity : Activity() {
         modelBtn.gravity = Gravity.CENTER
         modelBtn.maxLines = 1
         modelBtn.ellipsize = TextUtils.TruncateAt.MIDDLE
+        // v1.2.0: the model selector reads as a pill, not bare text.
+        modelBtn.background = Ui.round(Ui.SURFACE, 14f)
+        modelBtn.setPadding(Ui.dp(this, 12), Ui.dp(this, 5), Ui.dp(this, 12), Ui.dp(this, 5))
         modelBtn.setOnClickListener { openModelPicker() }
         bar.addView(modelBtn, Toolbar.LayoutParams(
             Ui.dp(this, 210), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER))
@@ -437,7 +449,17 @@ class MainActivity : Activity() {
         header.orientation = LinearLayout.HORIZONTAL
         header.gravity = Gravity.CENTER_VERTICAL
         header.setPadding(Ui.dp(this, 16), Ui.dp(this, 14), Ui.dp(this, 12), Ui.dp(this, 8))
-        header.addView(Ui.tv(this, "LightChat", 18f, Ui.TEXT))
+        val title = Ui.tv(this, "LightChat", 18f, Ui.TEXT)
+        header.addView(title, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        // v1.2.0: settings lives in the sidebar header as an icon now — the
+        // tab bar's Settings slot became New Folder / New Chat.
+        val gear = Ui.tv(this, "⚙", 22f, Ui.TEXT)
+        gear.setPadding(Ui.dp(this, 12), 0, Ui.dp(this, 4), 0)
+        gear.setOnClickListener {
+            closeSidebar()
+            startActivity(android.content.Intent(this, SettingsActivity::class.java))
+        }
+        header.addView(gear)
         sidebarPanel.addView(header, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
@@ -512,12 +534,6 @@ class MainActivity : Activity() {
             startActivity(android.content.Intent(this, ProvidersActivity::class.java))
         }
         sidebarPanel.addView(provBtn, bottomButtonLp())
-        val setBtn = sideButton("Settings")
-        setBtn.setOnClickListener {
-            closeSidebar()
-            startActivity(android.content.Intent(this, SettingsActivity::class.java))
-        }
-        sidebarPanel.addView(setBtn, bottomButtonLp())
         val logBtn = sideButton("Logs")
         logBtn.setOnClickListener {
             closeSidebar()
@@ -577,7 +593,9 @@ class MainActivity : Activity() {
         val p = if (c != null) Store.effectiveProvider(c) else Store.defaultProvider()
         val model = if (c != null && c.modelId.isNotBlank()) c.modelId
         else if (Store.settings.defaultModel.isNotBlank()) Store.settings.defaultModel else ""
-        modelBtn.text = (p?.name ?: "No provider") + (if (model.isNotBlank()) " / " + model else "")
+        // v1.2.0: Auto shows the routing strategy instead of provider/model.
+        modelBtn.text = if (model == Router.AUTO) "Auto (" + Store.settings.routingStrategy + ")"
+            else (p?.name ?: "No provider") + (if (model.isNotBlank()) " / " + model else "")
     }
 
     fun openConversation(c: Conversation) {
@@ -1165,8 +1183,18 @@ class MainActivity : Activity() {
     private fun startStream(search: Boolean = false, searchQuery: String = "") {
         val c = conv ?: return
         val p = Store.effectiveProvider(c)
-        val model = if (c.modelId.isNotBlank()) c.modelId else Store.settings.defaultModel
         if (p == null) { failStream("Add a provider first (Providers in the sidebar)"); return }
+        // v1.2.0: Auto — the routing strategy picks provider + model per message.
+        var model = if (c.modelId.isNotBlank()) c.modelId else Store.settings.defaultModel
+        if (model == Router.AUTO) {
+            model = p.models.firstOrNull {
+                it.isNotBlank() && (p.allowed.isEmpty() || p.allowed.contains(it))
+            } ?: ""
+            if (model.isBlank()) {
+                failStream("Auto needs a provider with fetched models — fetch models in Providers or pick one manually")
+                return
+            }
+        }
         // v0.8.2: a provider without a key fails with a confusing 401 from the
         // gateway; say exactly what is missing before any network call.
         val localHost = p.baseUrl.contains("127.0.0.1") || p.baseUrl.contains("localhost")
@@ -1360,7 +1388,33 @@ class MainActivity : Activity() {
         val c = conv
         val current = if (c != null && c.modelId.isNotBlank()) c.modelId
         else Store.settings.defaultModel
-        Dialogs.modelPicker(this, current) { p, model -> applyModel(p, model) }
+        Dialogs.modelPicker(this, current, { p, model -> applyModel(p, model) }) { applyAuto() }
+    }
+
+    /** v1.2.0: "Auto" — the default routing strategy picks provider + model
+     *  for every message. */
+    private fun applyAuto() {
+        Store.settings.lastUsedModel = Router.AUTO
+        val c = conv
+        if (c == null) {
+            Store.settings.defaultModel = Router.AUTO
+            Store.save()
+            updateToolbar()
+            return
+        }
+        val changed = c.modelId != Router.AUTO
+        c.modelId = Router.AUTO
+        if (c.messages.isNotEmpty() && changed) {
+            c.messages.add(Msg("note", "Switched to Auto — " + Store.settings.routingStrategy +
+                " routing", System.currentTimeMillis()))
+        }
+        if (c.messages.isEmpty()) {
+            Store.settings.defaultModel = Router.AUTO
+        }
+        Store.touch(c)
+        Store.save()
+        chatAdapter?.notifyDataSetChanged()
+        updateToolbar()
     }
 
     private fun applyModel(p: Provider, model: String) {

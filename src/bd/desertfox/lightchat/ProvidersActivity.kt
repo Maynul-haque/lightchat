@@ -210,6 +210,23 @@ class ProvidersActivity : Activity() {
         form.addView(keyRow, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
+        // v1.2.0: extra keys on the same base URL — quota stacks across them
+        // and the router rotates to the next key when one is refused.
+        val extraEt = EditText(this)
+        extraEt.hint = "Extra keys (optional), one per line — same base URL.\nRequests rotate across all keys."
+        extraEt.setHintTextColor(Ui.DIM)
+        extraEt.setText(existing?.keys?.drop(1)?.joinToString("\n") ?: "")
+        extraEt.setTextColor(Ui.TEXT)
+        extraEt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+        extraEt.background = Ui.round(Ui.INPUT_BG, 10f)
+        extraEt.setPadding(Ui.dp(this, 14), Ui.dp(this, 11), Ui.dp(this, 14), Ui.dp(this, 11))
+        extraEt.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        extraEt.minLines = 2
+        val xlp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        xlp.topMargin = Ui.dp(this, 8)
+        form.addView(extraEt, xlp)
+
         // P1-14: Provider.enabled existed in the model but had no UI — the
         // only way to stop using a provider was to delete it.
         val enabledCb = android.widget.CheckBox(this)
@@ -499,13 +516,40 @@ class ProvidersActivity : Activity() {
             fun doSave() {
                 val headers = parseHeaders(headersEt.text.toString())
                 if (existing == null) {
-                    Store.providers.add(Provider(UUID.randomUUID().toString(), name, url,
+                    val np = Provider(UUID.randomUUID().toString(), name, url,
                         keyEt.text.toString(), ArrayList(localModels), enabledCb.isChecked, HashSet(allowedSel),
-                        LinkedHashMap(headers)))
+                        LinkedHashMap(headers))
+                    for (line in extraEt.text.toString().split("\n")) {
+                        val k = line.trim()
+                        if (k.isNotEmpty() && !np.keys.contains(k)) np.keys.add(k)
+                    }
+                    np.syncKeyUsage()
+                    Store.providers.add(np)
                 } else {
                     existing.name = name
                     existing.baseUrl = url
-                    existing.apiKey = keyEt.text.toString()
+                    // v1.2.0: rebuild the key list — field 1 + the extra
+                    // lines. Per-key usage counters follow their key when a
+                    // key is added or removed, so quotas survive an edit.
+                    val oldUsage = HashMap<String, Pair<Int, String>>()
+                    for (i in existing.keys.indices)
+                        oldUsage[existing.keys[i]] = Pair(existing.keyUsed.getOrNull(i) ?: 0,
+                            existing.keyDay.getOrNull(i) ?: "")
+                    val newKeys = ArrayList<String>()
+                    val k1 = keyEt.text.toString()
+                    if (k1.isNotEmpty()) newKeys.add(k1)
+                    for (line in extraEt.text.toString().split("\n")) {
+                        val k = line.trim()
+                        if (k.isNotEmpty() && !newKeys.contains(k)) newKeys.add(k)
+                    }
+                    if (newKeys.isEmpty()) newKeys.add("")
+                    existing.keys.clear()
+                    existing.keys.addAll(newKeys)
+                    existing.syncKeyUsage()
+                    for (i in existing.keys.indices) {
+                        val u = oldUsage[existing.keys[i]]
+                        if (u != null) { existing.keyUsed[i] = u.first; existing.keyDay[i] = u.second }
+                    }
                     existing.enabled = enabledCb.isChecked
                     existing.models.clear()
                     existing.models.addAll(localModels)

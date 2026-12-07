@@ -104,7 +104,9 @@ object Store {
             val it = providers.iterator()
             while (it.hasNext()) {
                 val pr = it.next()
-                val key = pr.name + "|" + pr.baseUrl + "|" + pr.apiKey + "|" + pr.models.joinToString(",")
+                // v1.2.0: the dedupe key covers every key of the provider, so
+                // two accounts on one base URL are no longer collapsed.
+                val key = pr.name + "|" + pr.baseUrl + "|" + pr.keys.joinToString(",") + "|" + pr.models.joinToString(",")
                 if (!seenIds.add(pr.id) || !seenKeys.add(key)) it.remove()
             }
             val seenChats = HashSet<String>()

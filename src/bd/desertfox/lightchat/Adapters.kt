@@ -99,14 +99,24 @@ object Ui {
         act.window.navigationBarColor = BG
     }
 
-    /** FreeLLMAPI-style bottom tab bar: Chat / Models / Server / Keys / Settings. */
+    /** v1.2.0 FreeLLMAPI-style bottom tab bar: Chat / Models / Server / Keys /
+     *  Folder / New chat. Settings moved to the sidebar header as an icon; the
+     *  last two slots are quick actions, not screens. A hairline separates the
+     *  bar from the content above it. */
     fun tabBar(act: android.app.Activity, current: String): LinearLayout {
+        val wrap = LinearLayout(act)
+        wrap.orientation = LinearLayout.VERTICAL
+        val hair = View(act)
+        hair.setBackgroundColor(BORDER)
+        wrap.addView(hair, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, dp(act, 1)))
         val bar = LinearLayout(act)
         bar.orientation = LinearLayout.HORIZONTAL
         bar.setBackgroundColor(if (themeMode == "light") 0xFFFFFFFF.toInt() else 0xFF0D0D0D.toInt())
         val labels = linkedMapOf("chat" to "Chat", "models" to "Models", "server" to "Server",
-            "keys" to "Keys", "settings" to "Settings")
-        val glyphs = mapOf("chat" to "✳", "models" to "⊞", "server" to "⇄", "keys" to "⚿", "settings" to "⚙")
+            "keys" to "Keys", "folder" to "Folder", "newchat" to "New chat")
+        val glyphs = mapOf("chat" to "✳", "models" to "⊞", "server" to "⇄", "keys" to "⚿",
+            "folder" to "📁", "newchat" to "✚")
         for ((key, label) in labels) {
             val col = LinearLayout(act)
             col.orientation = LinearLayout.VERTICAL
@@ -121,21 +131,37 @@ object Ui {
             col.addView(l)
             col.setOnClickListener {
                 if (!active) {
-                    val target = when (key) {
-                        "chat" -> MainActivity::class.java
-                        "models" -> ModelsActivity::class.java
-                        "server" -> ServerActivity::class.java
-                        "keys" -> ProvidersActivity::class.java
-                        else -> SettingsActivity::class.java
+                    when (key) {
+                        "folder" -> {
+                            val i = Intent(act, MainActivity::class.java)
+                            i.putExtra("new_folder", true)
+                            i.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                            act.startActivity(i)
+                        }
+                        "newchat" -> {
+                            val i = Intent(act, MainActivity::class.java)
+                            i.putExtra("new_chat", true)
+                            i.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                            act.startActivity(i)
+                        }
+                        else -> {
+                            val target = when (key) {
+                                "chat" -> MainActivity::class.java
+                                "models" -> ModelsActivity::class.java
+                                "server" -> ServerActivity::class.java
+                                else -> ProvidersActivity::class.java
+                            }
+                            val i = Intent(act, target)
+                            i.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                            act.startActivity(i)
+                        }
                     }
-                    val i = Intent(act, target)
-                    i.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                    act.startActivity(i)
                 }
             }
             bar.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         }
-        return bar
+        wrap.addView(bar)
+        return wrap
     }
 
     fun card(ctx: Context): LinearLayout {

@@ -124,10 +124,15 @@ class SettingsActivity : Activity() {
         defaultBtn.gravity = Gravity.START or Gravity.CENTER_VERTICAL
         defaultBtn.setPadding(Ui.dp(this, 14), Ui.dp(this, 12), Ui.dp(this, 14), Ui.dp(this, 12))
         defaultBtn.setOnClickListener {
-            Dialogs.modelPicker(this, Store.settings.defaultModel) { p, m ->
+            Dialogs.modelPicker(this, Store.settings.defaultModel, { p, m ->
                 Store.settings.defaultProviderId = p.id
                 Store.settings.defaultModel = m
                 Store.settings.lastUsedModel = m
+                Store.save()
+                refreshDefault()
+            }) {
+                Store.settings.defaultModel = Router.AUTO
+                Store.settings.lastUsedModel = Router.AUTO
                 Store.save()
                 refreshDefault()
             }
@@ -262,6 +267,10 @@ class SettingsActivity : Activity() {
     private fun refreshDefault() {
         val p = Store.defaultProvider()
         val model = Store.settings.defaultModel
+        if (model == Router.AUTO) {
+            defaultBtn.text = "Auto (" + Store.settings.routingStrategy + " routing)"
+            return
+        }
         defaultBtn.text = (p?.name ?: "No default") +
             (if (model.isNotBlank()) " / " + model else " / (no model)")
     }

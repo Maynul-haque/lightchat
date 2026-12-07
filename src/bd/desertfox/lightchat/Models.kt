@@ -7,15 +7,15 @@ import org.json.JSONObject
  *  build.sh must be kept in sync (aapt2 link --version-code/--version-name);
  *  ChatClient.USER_AGENT and the Settings About line read this constant. */
 object BuildInfo {
-    const val VERSION_NAME = "1.0.0"
-    const val VERSION_CODE = 20
+    const val VERSION_NAME = "1.2.0"
+    const val VERSION_CODE = 23
 }
 
 class Provider(
     val id: String,
     var name: String,
     var baseUrl: String,
-    var apiKey: String,
+    apiKey: String,
     val models: MutableList<String> = ArrayList(),
     var enabled: Boolean = true,
     /** ids the user whitelisted; empty set = every model allowed */
@@ -29,12 +29,43 @@ class Provider(
     var dailyUsed: Int = 0,
     var dailyDay: String = ""
 ) {
+    /** v1.2.0: several keys on one provider (same base URL) — quota stacks
+     *  across keys and the router rotates to the next key when one is
+     *  refused (rate limit, daily quota or a dead key). */
+    val keys: MutableList<String> = ArrayList()
+    /** v1.2.0: per-key daily usage, parallel to keys (keyUsed[i] counts key i). */
+    val keyUsed: MutableList<Int> = ArrayList()
+    val keyDay: MutableList<String> = ArrayList()
+
+    /** First key — every existing caller keeps working unchanged. */
+    var apiKey: String
+        get() = keys.firstOrNull() ?: ""
+        set(v) { if (keys.isEmpty()) keys.add(v) else keys[0] = v }
+
+    init {
+        keys.add(apiKey)
+        keyUsed.add(0)
+        keyDay.add("")
+    }
+
+    /** Non-blank keys only; blank entries are never sent. */
+    fun validKeys(): List<String> = keys.filter { it.isNotBlank() }
+
+    /** Keep the parallel usage lists in step after keys are added or removed. */
+    fun syncKeyUsage() {
+        while (keyUsed.size < keys.size) keyUsed.add(0)
+        while (keyDay.size < keys.size) keyDay.add("")
+        while (keyUsed.size > keys.size) keyUsed.removeAt(keyUsed.size - 1)
+        while (keyDay.size > keys.size) keyDay.removeAt(keyDay.size - 1)
+    }
+
     fun toJson(): JSONObject {
         val o = JSONObject()
         o.put("id", id)
         o.put("name", name)
         o.put("baseUrl", baseUrl)
         o.put("apiKey", apiKey)
+        o.put("keys", JSONArray(keys))
         o.put("enabled", enabled)
         o.put("models", JSONArray(models))
         o.put("allowed", JSONArray(allowed.toList()))
@@ -70,8 +101,31 @@ class Provider(
                     headers[k] = ch.optString(k)
                 }
             }
-            return Provider(j.optString("id"), j.optString("name"), j.optString("baseUrl"),
-                j.optString("apiKey"), l, j.optBoolean("enabled", true), allowed, headers, j.optInt("priority", 0), j.optInt("dailyLimit", 0), j.optInt("dailyUsed", 0), j.optString("dailyDay", ""))
+            // v1.2.0: the key list loads from "keys"; old configs fall back
+            // to the single "apiKey" field. Blank rows are dropped.
+            val keys = ArrayList<String>()
+            val ka = j.optJSONArray("keys")
+            if (ka != null) for (i in 0 until ka.length()) {
+                val s = ka.optString(i)
+                if (s.isNotBlank() && !keys.contains(s)) keys.add(s)
+            }
+            val legacy = j.optString("apiKey")
+            if (keys.isEmpty() && legacy.isNotBlank()) keys.add(legacy)
+            val used = ArrayList<Int>()
+            val ua = j.optJSONArray("keyUsed")
+            if (ua != null) for (i in 0 until ua.length()) used.add(ua.optInt(i, 0))
+            val day = ArrayList<String>()
+            val da = j.optJSONArray("keyDay")
+            if (da != null) for (i in 0 until da.length()) day.add(da.optString(i))
+            val p = Provider(j.optString("id"), j.optString("name"), j.optString("baseUrl"),
+                if (keys.isEmpty()) legacy else keys[0], l, j.optBoolean("enabled", true), allowed, headers, j.optInt("priority", 0), j.optInt("dailyLimit", 0), j.optInt("dailyUsed", 0), j.optString("dailyDay", ""))
+            for (i in 1 until keys.size) if (!p.keys.contains(keys[i])) p.keys.add(keys[i])
+            for (i in p.keys.indices) {
+                if (i < used.size) p.keyUsed[i] = used[i]
+                if (i < day.size) p.keyDay[i] = day[i]
+            }
+            p.syncKeyUsage()
+            return p
         }
     }
 }

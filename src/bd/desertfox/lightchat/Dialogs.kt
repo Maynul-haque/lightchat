@@ -59,7 +59,8 @@ object Dialogs {
     /** Model picker grouped by provider. Model tap -> onPick. "Fetch models first" opens Providers.
      *  v0.6.0: the current model gets a ✓, and the last-used model is
      *  sorted first within its provider's list. */
-    fun modelPicker(act: Activity, currentModel: String = "", onPick: (Provider, String) -> Unit) {
+    fun modelPicker(act: Activity, currentModel: String = "", onPick: (Provider, String) -> Unit,
+                    onAuto: (() -> Unit)? = null) {
         var dlgRef: AlertDialog? = null
         // rows: provider header (0) / model (1) / fetch-hint (2)
         class Row(val type: Int, val text: String, val provider: Provider?, val model: String?)
@@ -71,6 +72,10 @@ object Dialogs {
         fun buildRows() {
             rows.clear()
             val t = query.trim().lowercase()
+            // v1.2.0: "Auto" sits at the very top — the routing strategy picks
+            // the provider and model for every message.
+            if (onAuto != null && (t.isEmpty() || "auto".contains(t)))
+                rows.add(Row(3, "Auto — " + Store.settings.routingStrategy + " routing", null, null))
             val lastUsed = Store.settings.lastUsedModel
             val targets = if (selProv != null) listOf<Provider>(selProv!!)
             else Store.providers.filter { it.enabled }
@@ -128,7 +133,8 @@ object Dialogs {
                         dlgRef?.dismiss()
                     }
                 } else {
-                    val isCurrent = r.type == 1 && r.model != null && r.model == currentModel
+                    val isCurrent = (r.type == 1 && r.model != null && r.model == currentModel) ||
+                        (r.type == 3 && currentModel == Router.AUTO)
                     val label = if (isCurrent) "✓ " + r.text else r.text
                     val tv = Ui.tv(act, label, 15f, Ui.TEXT)
                     if (isCurrent) tv.typeface = android.graphics.Typeface.DEFAULT_BOLD
@@ -136,6 +142,9 @@ object Dialogs {
                     box.setOnClickListener {
                         if (r.type == 1 && r.provider != null && r.model != null) {
                             onPick(r.provider, r.model)
+                            dlgRef?.dismiss()
+                        } else if (r.type == 3) {
+                            onAuto?.invoke()
                             dlgRef?.dismiss()
                         } else if (r.type == 2) {
                             act.startActivity(Intent(act, ProvidersActivity::class.java))

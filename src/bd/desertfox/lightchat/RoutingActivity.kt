@@ -154,7 +154,9 @@ class RoutingActivity : Activity() {
         }
         row.addView(name)
         val quota = Ui.tv(this,
-            if (p.dailyLimit > 0) "today " + p.dailyUsed + "/" + p.dailyLimit else "quota off",
+            // v1.2.0: per-key limits stack — show the pooled total.
+            if (p.dailyLimit > 0) "today " + p.dailyUsed + "/" + (p.dailyLimit * Math.max(1, p.keys.size)) +
+                (if (p.keys.size > 1) " · " + p.keys.size + " keys" else "") else "quota off",
             12f, Ui.DIM)
         quota.setPadding(Ui.dp(this, 8), 0, Ui.dp(this, 8), 0)
         quota.setOnClickListener { editQuota(p) }
