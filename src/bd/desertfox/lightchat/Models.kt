@@ -309,6 +309,29 @@ class Stats(var attempts: Int = 0, var successes: Int = 0, var tokens: Int = 0,
     }
 }
 
+/** Wishlist item 8 (v1.3.0): a per-client LAN-server access key. Every
+ *  device or app that calls the phone's LAN API gets its own key, so one
+ *  leaky client can be revoked without touching the rest. Stored with the
+ *  same KeyVault encryption as provider keys; the key value itself is never
+ *  logged. */
+class ClientKey(val id: String, var name: String, var key: String,
+                var created: Long, var enabled: Boolean = true) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("id", id)
+        .put("name", name)
+        .put("key", KeyVault.encrypt(key))
+        .put("created", created)
+        .put("enabled", enabled)
+    companion object {
+        fun from(j: JSONObject) = ClientKey(
+            j.optString("id"),
+            j.optString("name"),
+            KeyVault.decrypt(j.optString("key", "")),
+            j.optLong("created", 0L),
+            j.optBoolean("enabled", true))
+    }
+}
+
 class Settings(var systemPrompt: String, var defaultProviderId: String, var defaultModel: String,
                 var lastUsedModel: String = "",
                 /** v0.8.0: auto-failover across providers on a retryable failure. */
@@ -350,7 +373,12 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
                 /** v1.3.0 wishlist item 7: image compression before send —
                  *  "original", "high", "balanced" (default, the old behaviour)
                  *  or "small". */
-                var imageQuality: String = "balanced") {
+                    var imageQuality: String = "balanced") {
+    /** Wishlist item 8: HTTPS on the LAN server (self-signed cert). */
+    var serverTls: Boolean = false
+    /** Wishlist item 8: per-client LAN-server keys; the unified key stays
+     *  valid too, so nothing breaks on upgrade. */
+    var clientKeys: MutableList<ClientKey> = ArrayList()
     fun toJson(): JSONObject = JSONObject()
         .put("systemPrompt", systemPrompt)
         .put("defaultProviderId", defaultProviderId)
@@ -375,6 +403,10 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
         .put("searchSearxKey", searchSearxKey)
         .put("searchDateFilter", searchDateFilter)
         .put("imageQuality", imageQuality)
+        .put("serverTls", serverTls)
+        .put("clientKeys", JSONArray().apply {
+            for (k in clientKeys) put(k.toJson())
+        })
 
     companion object {
         /** Wishlist item 7: the compression choice maps to (maxDim, jpeg
@@ -409,7 +441,14 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
             j.optString("searchSearxUrl", ""),
             j.optString("searchSearxKey", ""),
             j.optString("searchDateFilter", ""),
-            j.optString("imageQuality", "balanced"))
+            j.optString("imageQuality", "balanced")).apply {
+            serverTls = j.optBoolean("serverTls", false)
+            clientKeys = ArrayList()
+            val ka = j.optJSONArray("clientKeys")
+            if (ka != null) for (i in 0 until ka.length()) {
+                try { clientKeys.add(ClientKey.from(ka.getJSONObject(i))) } catch (e: Exception) {}
+            }
+        }
     }
 }
 

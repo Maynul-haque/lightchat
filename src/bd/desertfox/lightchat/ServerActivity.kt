@@ -32,6 +32,9 @@ class ServerActivity : Activity() {
     private lateinit var portVal: TextView
     private lateinit var autoVal: TextView
     private lateinit var guardVal: TextView
+    private lateinit var httpsVal: TextView
+    private lateinit var fpLine: TextView
+    private lateinit var keysHost: LinearLayout
     private val handler = Handler(Looper.getMainLooper())
     private val tick = object : Runnable {
         override fun run() {
@@ -117,6 +120,14 @@ class ServerActivity : Activity() {
         urlLine.setPadding(0, Ui.dp(this, 6), 0, Ui.dp(this, 4))
         st.addView(urlLine)
         st.addView(pill("Copy base URL") { Ui.copy(this, urlLine.text.toString()) })
+        fpLine = Ui.tv(this, "", 12f, Ui.DIM)
+        fpLine.setPadding(0, Ui.dp(this, 4), 0, 0)
+        st.addView(fpLine)
+        st.addView(pill("Copy cert fingerprint") {
+            val f = TlsKit.fingerprint()
+            if (f.isEmpty()) Ui.toast(this, "TLS is off \u2014 no cert yet")
+            else Ui.copy(this, f)
+        })
         host.addView(st)
 
         // unified key card
@@ -147,6 +158,37 @@ class ServerActivity : Activity() {
         kc.addView(Ui.tv(this, "Created on this phone. Never emailed.", 11f, Ui.DIM))
         host.addView(spaced(kc))
 
+        // Wishlist item 8: per-client keys — one key per device or app, so a
+        // leaky client can be revoked without touching the rest. The unified
+        // key keeps working; nothing breaks on upgrade.
+        val ck = Ui.card(this)
+        val ckt = Ui.tv(this, "Client keys", 13f, Ui.TEXT)
+        ckt.typeface = Typeface.DEFAULT_BOLD
+        ck.addView(ckt)
+        ck.addView(Ui.tv(this, "One key per device or app. Revoke any without touching the rest.", 12f, Ui.DIM))
+        keysHost = LinearLayout(this)
+        keysHost.orientation = LinearLayout.VERTICAL
+        ck.addView(keysHost)
+        ck.addView(pill("New client key") {
+            val input = EditText(this)
+            input.hint = "Name, e.g. My laptop"
+            AlertDialog.Builder(this)
+                .setTitle("New client key")
+                .setView(input)
+                .setPositiveButton("Create") { _, _ ->
+                    Store.settings.clientKeys.add(ClientKey(
+                        UUID.randomUUID().toString(), input.text.toString().trim(),
+                        "lc-" + UUID.randomUUID().toString().replace("-", "").substring(0, 24),
+                        System.currentTimeMillis()))
+                    Store.save()
+                    refresh()
+                    Ui.toast(this, "Key created \u2014 tap Copy on its row")
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        })
+        host.addView(spaced(ck))
+
         // options card
         val oc = Ui.card(this)
         val ot = Ui.tv(this, "Options", 13f, Ui.TEXT)
@@ -163,6 +205,14 @@ class ServerActivity : Activity() {
             Store.save()
             refresh()
         }.second
+        // Wishlist item 8: HTTPS with the self-signed cert (TlsKit). Off keeps
+        // the plain-HTTP LAN server; on, the port speaks TLS.
+        httpsVal = toggleRow(oc, "HTTPS (self-signed cert)") {
+            Store.settings.serverTls = !Store.settings.serverTls
+            Store.save()
+            refresh()
+        }.second
+        oc.addView(Ui.tv(this, "Stop and start the server to apply. Clients must trust the self-signed cert \u2014 copy its fingerprint to pin it.", 11f, Ui.DIM))
         host.addView(spaced(oc))
 
         batteryLine = Ui.tv(this, "", 12f, Ui.DIM)
@@ -306,8 +356,15 @@ class ServerActivity : Activity() {
         }
         statusText.text = if (running) "Serving on your Wi-Fi" else "Stopped"
         statusText.setTextColor(if (running) Ui.TEXT else Ui.DIM)
-        val url = "http://" + ip + ":" + Store.settings.serverPort + "/v1"
+        val tls = if (running) LanServer.activeTls() else Store.settings.serverTls
+        val url = (if (tls) "https" else "http") + "://" + ip + ":" + Store.settings.serverPort + "/v1"
         urlLine.text = url
+        if (::httpsVal.isInitialized) {
+            httpsVal.text = if (Store.settings.serverTls) "On" else "Off"
+            val fp = if (Store.settings.serverTls) TlsKit.fingerprint() else ""
+            fpLine.text = if (fp.isEmpty()) "TLS off \u2014 plain HTTP on your Wi-Fi"
+            else "Cert SHA-256: " + fp.take(35) + "…"
+        }
         val k = Store.settings.unifiedKey
         keyLine.text = if (k.length > 10) k.substring(0, 10) + "…" else k
         portVal.text = Store.settings.serverPort.toString()
@@ -325,6 +382,41 @@ class ServerActivity : Activity() {
             goBtn.text = "Start server"
             goBtn.setTextColor(Ui.ACCENT_TEXT)
             goBtn.background = Ui.round(Ui.ACCENT, 24f)
+        }
+        if (::keysHost.isInitialized) {
+            keysHost.removeAllViews()
+            val keys = Store.settings.clientKeys
+            if (keys.isEmpty()) {
+                keysHost.addView(Ui.tv(this, "None yet \u2014 the unified key still works everywhere", 12f, Ui.DIM))
+            } else for (k in keys) {
+                val row = LinearLayout(this)
+                row.orientation = LinearLayout.HORIZONTAL
+                row.gravity = android.view.Gravity.CENTER_VERTICAL
+                row.setPadding(0, Ui.dp(this, 6), 0, 0)
+                val label = Ui.tv(this,
+                    (if (k.name.isBlank()) "Key" else k.name) + "  ·  …" + k.key.takeLast(4),
+                    13f, if (k.enabled) Ui.TEXT else Ui.DIM)
+                row.addView(label, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                row.addView(pill("Copy") { Ui.copy(this, k.key) })
+                row.addView(pill(if (k.enabled) "Revoke" else "Restore") {
+                    k.enabled = !k.enabled
+                    Store.save()
+                    refresh()
+                })
+                row.addView(pill("Delete") {
+                    AlertDialog.Builder(this)
+                        .setTitle("Delete key?")
+                        .setMessage("Apps using it stop working.")
+                        .setPositiveButton("Delete") { _, _ ->
+                            Store.settings.clientKeys.removeAll { it.id == k.id }
+                            Store.save()
+                            refresh()
+                        }
+                        .setNegativeButton("Cancel", null)
+                        .show()
+                })
+                keysHost.addView(row)
+            }
         }
         recentHost.removeAllViews()
         val recent = LanServer.recent()

@@ -115,7 +115,9 @@ class MainActivity : Activity() {
         // while it is open, no polling, no battery cost).
         try {
             val cm = getSystemService(ConnectivityManager::class.java)
-            if (cm != null) {
+            // registerDefaultNetworkCallback needs API 24; older devices
+            // fall back to send-time + resume-time checks only.
+            if (cm != null && android.os.Build.VERSION.SDK_INT >= 24) {
                 val cb = object : ConnectivityManager.NetworkCallback() {
                     override fun onAvailable(n: Network) { postFlush() }
                     override fun onLost(n: Network) { postFlush() }
@@ -1580,6 +1582,7 @@ class MainActivity : Activity() {
         for (m in c.messages) if (m.role == "user") m.queued = false
         Store.save()
         renderChat()
+        Ui.toast(this, "Back online \u2014 sending queued messages")
         startStream()
         TraceLog.log("queue", "flushed chat " + c.id)
     }

@@ -31,6 +31,8 @@ object Store {
     val logLines = ArrayList<String>()
 
     private var appCtx: Context? = null
+    /** Wishlist item 8: read-only app context for TlsKit's cert storage. */
+    fun appContext(): Context? = appCtx
     private val saveExecutor = Executors.newSingleThreadScheduledExecutor()
     private val lock = Any()
     private var saveScheduled = false
