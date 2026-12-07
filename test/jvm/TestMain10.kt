@@ -21,7 +21,7 @@ fun main() {
     ck("rt-3 expired key cooldown gone", !keys.containsKey("a|0"))
     // Real flow still works: cool then isCool, then sweep clears it later.
     Router.reset()
-    val p = Provider(id = "tp", name = "T", baseUrl = "https://t.io", keys = mutableListOf("k"))
+    val p = Provider(id = "tp", name = "T", baseUrl = "https://t.io", apiKey = "k")
     val c = Router.Candidate(p, "m")
     Router.cool(c, "429 — busy")
     ck("rt-4 cool parks candidate", Router.isCool(c))
