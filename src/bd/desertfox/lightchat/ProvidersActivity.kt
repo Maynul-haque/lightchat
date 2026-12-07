@@ -354,10 +354,19 @@ class ProvidersActivity : Activity() {
             })
         }
         paintAgentRow()
-        val agentTitle = Ui.tv(this, "Agent client (identity some relays require)", 12f, Ui.DIM)
+        // P1-7: the label says plainly that this is a spoofed identity, and the
+        // warning names the real risk (a relay can ban the key for it).
+        val agentTitle = Ui.tv(this, "Relay compatibility (spoofed client identity)", 12f, Ui.DIM)
         agentTitle.setPadding(0, Ui.dp(this, 10), 0, Ui.dp(this, 4))
         form.addView(agentTitle)
         form.addView(agentRow)
+        val agentWarn = Ui.tv(this,
+            "Pretending to be a coding-agent client can satisfy relays that " +
+            "reject generic API clients, but it may violate a relay's terms of " +
+            "use and get the key banned. Leave it off unless you accept that " +
+            "risk for this provider.", 11f, Ui.DIM)
+        agentWarn.setPadding(0, Ui.dp(this, 6), 0, 0)
+        form.addView(agentWarn)
 
         val status = Ui.tv(this, "", 13f, Ui.DIM)
         status.setPadding(0, Ui.dp(this, 10), 0, 0)
