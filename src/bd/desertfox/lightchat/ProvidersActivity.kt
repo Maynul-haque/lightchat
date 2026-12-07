@@ -32,6 +32,17 @@ class ProvidersActivity : Activity() {
         } catch (e: Exception) { false }
     }
 
+    /** P0-3: plain http is only allowed for the local loopback (LLM Router on
+     *  127.0.0.1, the app's own LAN server). Remote providers must be https —
+     *  the manifest's network security config blocks cleartext otherwise. */
+    private fun isCleartextBlocked(u: String): Boolean {
+        return try {
+            val url = java.net.URL(u)
+            url.protocol == "http" &&
+                url.host !in setOf("127.0.0.1", "localhost", "::1", "[::1]")
+        } catch (e: Exception) { false }
+    }
+
     private fun normUrl(u: String): String =
         u.trim().lowercase().trimEnd('/')
 
@@ -431,6 +442,7 @@ class ProvidersActivity : Activity() {
         fetchBtn.setOnClickListener {
             val url = urlEt.text.toString().trim()
             if (!isValidBaseUrl(url)) { status.text = "Enter a valid base URL (http:// or https://…)"; status.setTextColor(Ui.ERROR); return@setOnClickListener }
+            if (isCleartextBlocked(url)) { status.text = "HTTP is only allowed for 127.0.0.1 / localhost — remote providers need https://"; status.setTextColor(Ui.ERROR); return@setOnClickListener }
             status.text = "Fetching…"; status.setTextColor(Ui.DIM)
             val probe = tempProvider()
             Thread {
@@ -580,6 +592,7 @@ class ProvidersActivity : Activity() {
                 status.setTextColor(Ui.ERROR)
                 return@setOnClickListener
             }
+            if (isCleartextBlocked(url)) { status.text = "HTTP is only allowed for 127.0.0.1 / localhost — remote providers need https://"; status.setTextColor(Ui.ERROR); return@setOnClickListener }
             // v0.6.0: duplicate base URLs are rejected (same provider added
             // twice used to be silently allowed).
             val dupe = Store.providers.any { it !== existing && normUrl(it.baseUrl) == normUrl(url) }
