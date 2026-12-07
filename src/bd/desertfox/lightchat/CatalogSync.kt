@@ -20,6 +20,14 @@ object CatalogSync {
 
     fun parse(text: String) = CatalogCore.parse(text)
 
+    /** P2-2: the synced catalog's context window for a model id, 0 when the
+     *  model is not in the catalog (history then falls back to the 32k cap). */
+    fun contextWindowOf(modelId: String): Long {
+        val c = catCache ?: return 0L
+        val e = c.entries.firstOrNull { it.modelId == modelId } ?: return 0L
+        return e.contextWindow
+    }
+
     fun file(ctx: Context) = File(ctx.filesDir, "catalog.json")
 
     fun load(ctx: Context): CatalogCore.Catalog? {

@@ -42,4 +42,15 @@ object CatalogCore {
         return Catalog(j.optString("version"), System.currentTimeMillis(),
             pa.length(), c?.optInt("models", out.size) ?: out.size, out)
     }
+
+    /** P2-2: how many characters of history a model with this context window
+     *  may carry. Keeps ~75% of the window for history, reserving the rest for
+     *  the reply; ~3 characters per token (conservative for Bangla, which
+     *  spends more tokens per character than English). Windows under 4k tokens
+     *  are treated as unknown. */
+    fun historyChars(contextWindowTokens: Long): Long {
+        if (contextWindowTokens < 4096) return 32_000L
+        val budgetTokens = contextWindowTokens * 3 / 4
+        return budgetTokens.coerceAtLeast(2_000L) * 3
+    }
 }

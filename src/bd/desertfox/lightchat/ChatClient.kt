@@ -157,7 +157,7 @@ object ChatClient {
 
     private fun historyJson(system: String, history: List<Msg>, tail: JSONArray? = null,
                             vision: Boolean = true, allowPages: Boolean = true,
-                            identity: String = ""): JSONArray {
+                            identity: String = "", modelId: String = ""): JSONArray {
         val arr = JSONArray()
         if (system.isNotBlank()) {
             // v1.2.6 item 23: the agent client's system signature leads.
@@ -169,7 +169,13 @@ object ChatClient {
         var trimmed = false
         while (kept.size > MAX_HISTORY_MSGS) { kept.removeAt(0); trimmed = true }
         var chars = kept.sumOf { it.content.length }
-        while (kept.size > 1 && chars > MAX_HISTORY_CHARS) {
+        // P2-2: per-model char budget from the synced catalog's context window
+        // (75% of the window for history), falling back to the blunt 32k cap
+        // when the model is not in the catalog.
+        val cap = CatalogSync.contextWindowOf(modelId).let {
+            if (it > 0) CatalogCore.historyChars(it) else MAX_HISTORY_CHARS.toLong()
+        }
+        while (kept.size > 1 && chars > cap) {
             chars -= kept.removeAt(0).content.length
             trimmed = true
         }
@@ -237,7 +243,7 @@ object ChatClient {
             // P1-4: no temperature parameter — reasoning models reject a
             // non-default temperature with HTTP 400.
             val vision = true   // v1.2.8 item 27: pages no longer gated on the vision catalog
-            val msgs = historyJson(sys, history, tail, vision, allowPages, p.agentMode)
+            val msgs = historyJson(sys, history, tail, vision, allowPages, p.agentMode, model)
             val body = if (responses) ResponsesApi.buildBody(model, msgs)
             else JSONObject()
                 .put("model", model)
@@ -511,7 +517,7 @@ object ChatClient {
         val vision = true   // v1.2.8 item 27: pages no longer gated on the vision catalog
         val body = JSONObject()
             .put("model", model)
-            .put("messages", historyJson(system, history, tail, vision, allowPages, p.agentMode))
+            .put("messages", historyJson(system, history, tail, vision, allowPages, p.agentMode, model))
             .put("stream", false)
         if (tools != null) { body.put("tools", tools); body.put("tool_choice", "auto") }
         val r = http().newCall(
