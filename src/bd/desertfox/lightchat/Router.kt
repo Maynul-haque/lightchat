@@ -121,9 +121,13 @@ object Router {
         return x / (x + y)
     }
 
+    /** P2-6: a single injected RNG instead of Math.random(), so the draw is
+     *  testable. */
+    @Volatile var rng: java.util.random.RandomGenerator = java.util.concurrent.ThreadLocalRandom.current()
+
     private fun gammaErlang(k: Int): Double {
         var sum = 0.0
-        for (i in 0 until k) sum += -Math.log(Math.random().coerceIn(1e-12, 1.0))
+        for (i in 0 until k) sum += -Math.log(rng.nextDouble().coerceIn(1e-12, 1.0))
         return sum
     }
 

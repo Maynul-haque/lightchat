@@ -37,13 +37,19 @@ object PdfPages {
                             val scale = if (m <= dim / 2) 2f else dim / m
                             val bw = Math.max(1, (w * scale).toInt())
                             val bh = Math.max(1, (h * scale).toInt())
+                            // P2-6: the bitmap is recycled in a finally so a
+                            // render/compress failure mid-list cannot leak one
+                            // ARGB_8888 page per failed attempt.
                             val bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
-                            Canvas(bmp).drawColor(Color.WHITE)
-                            pg.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                            val f = File(outDir, attId + "_p" + (i + 1) + ".jpg")
-                            FileOutputStream(f).use { bmp.compress(Bitmap.CompressFormat.JPEG, 80, it) }
-                            bmp.recycle()
-                            out.add(f.name)
+                            try {
+                                Canvas(bmp).drawColor(Color.WHITE)
+                                pg.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                val f = File(outDir, attId + "_p" + (i + 1) + ".jpg")
+                                FileOutputStream(f).use { bmp.compress(Bitmap.CompressFormat.JPEG, 80, it) }
+                                out.add(f.name)
+                            } finally {
+                                bmp.recycle()
+                            }
                         }
                     }
                 }
