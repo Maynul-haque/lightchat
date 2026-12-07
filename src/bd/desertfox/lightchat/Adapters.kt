@@ -38,6 +38,9 @@ object Ui {
     var TEXT = 0xFFF3F4F6.toInt()
     var DIM = 0xFF8A8A8A.toInt()
     var BUBBLE = 0xFF1F2428.toInt()
+    // Wishlist item 6: Messenger-style distinct bubbles — sender gets a
+    // faint emerald tint so user and reply read apart at a glance.
+    var BUBBLE_MINE = 0xFF1C3B33.toInt()
     var ERROR = 0xFFDC2626.toInt()
     var CODE_BG = 0xFF0D0D0D.toInt()
     var INLINE_CODE_BG = 0xFF202425.toInt()
@@ -68,11 +71,13 @@ object Ui {
         if (dark) {
             BG = 0xFF0A0A0A.toInt(); SURFACE = 0xFF151718.toInt(); SIDEBAR = 0xFF121415.toInt()
             TEXT = 0xFFF3F4F6.toInt(); DIM = 0xFF8A8A8A.toInt(); BUBBLE = 0xFF1F2428.toInt()
+            BUBBLE_MINE = 0xFF1C3B33.toInt()
             CODE_BG = 0xFF0D0D0D.toInt(); INLINE_CODE_BG = 0xFF202425.toInt()
             INPUT_BG = 0xFF151718.toInt(); BORDER = 0xFF202425.toInt()
         } else {
             BG = 0xFFF5F5F5.toInt(); SURFACE = 0xFFFFFFFF.toInt(); SIDEBAR = 0xFFFFFFFF.toInt()
             TEXT = 0xFF111827.toInt(); DIM = 0xFF6B7280.toInt(); BUBBLE = 0xFFE5E7EB.toInt()
+            BUBBLE_MINE = 0xFFB0DBD0.toInt()
             CODE_BG = 0xFF1F2937.toInt(); INLINE_CODE_BG = 0xFFE5E7EB.toInt()
             INPUT_BG = 0xFFFFFFFF.toInt(); BORDER = 0xFFE5E7EB.toInt()
         }
@@ -246,7 +251,7 @@ class ChatAdapter(private val act: MainActivity, private val conv: Conversation)
         root.removeAllViews()
         val bubble = LinearLayout(act)
         bubble.orientation = LinearLayout.VERTICAL
-        bubble.background = Ui.round(Ui.BUBBLE, 16f)
+        bubble.background = Ui.round(Ui.BUBBLE_MINE, 16f)
         if (m.atts.isEmpty()) bubble.setPadding(Ui.dp(act, 14), Ui.dp(act, 9), Ui.dp(act, 14), Ui.dp(act, 9))
         else bubble.setPadding(Ui.dp(act, 6), Ui.dp(act, 6), Ui.dp(act, 6), Ui.dp(act, 6))
         for ((idx, a) in m.atts.withIndex()) {
@@ -341,6 +346,15 @@ class ChatAdapter(private val act: MainActivity, private val conv: Conversation)
         }
         root.removeAllViews()
 
+        // Wishlist item 6: Messenger-style bubbles — the reply now sits in
+        // its own rounded bubble, left-aligned with a right margin mirroring
+        // the sender bubble's 56 dp; the sender side took the faint emerald
+        // tint (Ui.BUBBLE_MINE) so the two read apart at a glance.
+        val bubble = LinearLayout(act)
+        bubble.orientation = LinearLayout.VERTICAL
+        bubble.background = Ui.round(Ui.BUBBLE, 16f)
+        bubble.setPadding(Ui.dp(act, 14), Ui.dp(act, 9), Ui.dp(act, 14), Ui.dp(act, 9))
+
         val blocks = blockCache[m]?.takeIf { it.first == m.content }?.second
             ?: Markdown.split(m.content).also {
                 if (blockCache.size > 200) blockCache.clear()
@@ -348,13 +362,20 @@ class ChatAdapter(private val act: MainActivity, private val conv: Conversation)
             }
         for (block in blocks) {
             if (block.code != null) {
-                root.addView(codeView(block.code))
+                // MATCH_PARENT keeps the box bounded to the row width inside
+                // the wrap-content bubble; the bubble then fills when a wide
+                // block needs the room.
+                val lp = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                bubble.addView(codeView(block.code), lp)
             } else if (block.table != null) {
-                root.addView(tableView(block.table))
+                val lp = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                bubble.addView(tableView(block.table), lp)
             } else if (block.img != null) {
-                root.addView(imgView(block.img))
+                bubble.addView(imgView(block.img))
             } else if (block.fileUrl != null) {
-                root.addView(fileChipView(block.fileUrl.first, block.fileUrl.second))
+                bubble.addView(fileChipView(block.fileUrl.first, block.fileUrl.second))
             } else if (!block.text.isNullOrBlank()) {
                 val tv = TextView(act)
                 tv.text = Markdown.render(block.text, act, Ui.ACCENT, Ui.INLINE_CODE_BG)
@@ -365,11 +386,32 @@ class ChatAdapter(private val act: MainActivity, private val conv: Conversation)
                 tv.setLineSpacing(0f, 1.15f)
                 // v1.2.1: [1] citations open their web-search source.
                 linkifyCitations(tv, m)
+                // WRAP_CONTENT so a short reply hugs its text, like a real
+                // chat bubble; long text still wraps at the row width.
                 val lp = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                 lp.topMargin = Ui.dp(act, 2)
-                root.addView(tv, lp)
+                bubble.addView(tv, lp)
             }
+        }
+
+        // P0-1: thinking indicator while the placeholder is still blank, and
+        // a streaming cursor while text is arriving (last message only) —
+        // both live inside the bubble now, so it visibly grows while streaming.
+        if (act.isStreaming() && position == getCount() - 1) {
+            if (m.content.isBlank()) {
+                bubble.addView(Ui.tv(act, "\u2026", 14f, Ui.DIM))
+            } else {
+                bubble.addView(Ui.tv(act, "\u258D", 15f, Ui.ACCENT))
+            }
+        }
+
+        if (bubble.childCount > 0) {
+            val blp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            blp.marginEnd = Ui.dp(act, 56)
+            root.addView(bubble, blp)
+            bubble.setOnLongClickListener { act.messageMenu(m); true }
         }
 
         if (m.tokens > 0) {
@@ -380,20 +422,10 @@ class ChatAdapter(private val act: MainActivity, private val conv: Conversation)
             root.addView(tk, lp)
         }
 
-        // P0-1: thinking indicator while the placeholder is still blank, and
-        // a streaming cursor while text is arriving (last message only).
-        if (act.isStreaming() && position == getCount() - 1) {
-            if (m.content.isBlank()) {
-                root.addView(Ui.tv(act, "Thinking…", 14f, Ui.DIM))
-            } else {
-                root.addView(Ui.tv(act, "▍", 15f, Ui.ACCENT))
-            }
-        }
-
         if (!act.isStreaming() && m.content.isNotBlank()) {
             // v0.6.0: flat icon action row (ChatGPT-like) — plain TextView
-            // glyphs, no Button pills. Copy is ⧉ (U+29C9, two joined
-            // squares); the old ⬉ (U+2B09) is an arrow, not a copy icon.
+            // glyphs, no Button pills. Copy is \u29C9 (two joined
+            // squares); the old \u2B09 is an arrow, not a copy icon.
             val row = LinearLayout(act)
             row.orientation = LinearLayout.HORIZONTAL
             row.gravity = Gravity.CENTER_VERTICAL
