@@ -272,6 +272,27 @@ class SettingsActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         root.addView(Ui.tv(this, "Providers run in order until one returns results. Auto = every provider with a key, then DuckDuckGo. Get a free Brave key at brave.com/search/api.", 12f, Ui.DIM))
 
+        // v1.3.0 wishlist item 7: image compression choice.
+        section("Images")
+        val qualities = arrayOf("original", "high", "balanced", "small")
+        fun qualityLabel(v: String) = when (v) {
+            "original" -> "Image quality: Original (no re-encode)"
+            "high" -> "Image quality: High (2048px, 90%)"
+            "balanced" -> "Image quality: Balanced (1568px, 85%)"
+            else -> "Image quality: Small (1024px, 70%)"
+        }
+        val qBtn = rowBtnLike()
+        qBtn.text = qualityLabel(Store.settings.imageQuality)
+        qBtn.setOnClickListener {
+            val i = (qualities.indexOf(Store.settings.imageQuality) + 1) % qualities.size
+            Store.settings.imageQuality = qualities[i]
+            Store.save()
+            qBtn.text = qualityLabel(qualities[i])
+        }
+        root.addView(qBtn, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        root.addView(Ui.tv(this, "Applies to images picked or photographed from now on. Balanced keeps uploads light for vision models.", 12f, Ui.DIM))
+
         section("Backup")
         root.addView(rowBtn("Export everything to a file") {
             val name = "lightchat-backup-" +

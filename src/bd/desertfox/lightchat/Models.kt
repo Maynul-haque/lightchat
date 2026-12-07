@@ -341,7 +341,11 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
                 /** Optional SearXNG auth (Bearer) for instances behind a login. */
                 var searchSearxKey: String = "",
                 /** Freshness filter: "" (any), "day", "week", "month" or "year". */
-                var searchDateFilter: String = "") {
+                var searchDateFilter: String = "",
+                /** v1.3.0 wishlist item 7: image compression before send —
+                 *  "original", "high", "balanced" (default, the old behaviour)
+                 *  or "small". */
+                var imageQuality: String = "balanced") {
     fun toJson(): JSONObject = JSONObject()
         .put("systemPrompt", systemPrompt)
         .put("defaultProviderId", defaultProviderId)
@@ -365,8 +369,20 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
         .put("searchSearxUrl", searchSearxUrl)
         .put("searchSearxKey", searchSearxKey)
         .put("searchDateFilter", searchDateFilter)
+        .put("imageQuality", imageQuality)
 
     companion object {
+        /** Wishlist item 7: the compression choice maps to (maxDim, jpeg
+         *  quality); null = original, keep the picked file's bytes untouched.
+         *  Pure data here (not in Attachments) so JVM tests can check the
+         *  mapping without touching android.util classes. */
+        fun imageQualityParams(setting: String): Pair<Int, Int>? = when (setting) {
+            "original" -> null
+            "high" -> 2048 to 90
+            "small" -> 1024 to 70
+            else -> 1568 to 85 // "balanced" and anything unknown
+        }
+
         fun from(j: JSONObject) = Settings(j.optString("systemPrompt", "You are a helpful assistant."),
             j.optString("defaultProviderId"), j.optString("defaultModel"),
             j.optString("lastUsedModel", ""),
@@ -387,6 +403,7 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
             j.optString("searchTavilyKey", ""),
             j.optString("searchSearxUrl", ""),
             j.optString("searchSearxKey", ""),
-            j.optString("searchDateFilter", ""))
+            j.optString("searchDateFilter", ""),
+            j.optString("imageQuality", "balanced"))
     }
 }

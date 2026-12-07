@@ -134,10 +134,20 @@ object Attachments {
             if (size < 0) size = bytes.size.toLong()
             val id = UUID.randomUUID().toString()
             if (mime.startsWith("image/")) {
+                val q = Settings.imageQualityParams(Store.settings.imageQuality)
+                if (q == null) {
+                    // Original: bytes stay exactly as picked (still inside the
+                    // 50 MB import cap), name and mime untouched.
+                    val f = File(dir(ctx), id + extOf(name))
+                    f.writeBytes(bytes)
+                    val m = if (mime.isNotBlank()) mime else "image/*"
+                    Store.log("attach ok: " + name + " " + sizeLabel(f.length()) + " [image/original]")
+                    return Att(id, name, m, f.name, f.length(), "image")
+                }
                 val isJpeg = mime == "image/jpeg" || mime == "image/jpg"
                 if (isJpeg || bytes.size > 3_000_000) {
                     val f = File(dir(ctx), id + ".jpg")
-                    if (!downscaleBytesToJpeg(bytes, f)) {
+                    if (!downscaleBytesToJpeg(bytes, f, q.first, q.second)) {
                         Store.log("attach decode failed: " + name)
                         return null
                     }
@@ -175,8 +185,11 @@ object Attachments {
 
     fun registerCamera(ctx: Context, id: String, f: File): Att {
         try {
-            val bytes = f.readBytes()
-            downscaleBytesToJpeg(bytes, f)
+            val q = Settings.imageQualityParams(Store.settings.imageQuality)
+            if (q != null) {
+                val bytes = f.readBytes()
+                downscaleBytesToJpeg(bytes, f, q.first, q.second)
+            }
         } catch (e: Exception) {
             Store.log("camera normalize failed: " + e.message)
         }

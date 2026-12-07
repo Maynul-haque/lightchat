@@ -233,6 +233,23 @@ Final paragraph with <tag> & "quotes"."""
         check("docx-esc", DocxWriter.esc("<a>&\"b\"") == "&lt;a&gt;&amp;&quot;b&quot;")
     }
 
+    // 15. image quality setting (wishlist item 7)
+    run {
+        check("iq-original", Settings.imageQualityParams("original") == null)
+        check("iq-high", Settings.imageQualityParams("high") == 2048 to 90)
+        check("iq-small", Settings.imageQualityParams("small") == 1024 to 70)
+        check("iq-balanced", Settings.imageQualityParams("balanced") == 1568 to 85)
+        check("iq-unknown", Settings.imageQualityParams("zzz") == 1568 to 85)
+        val st = Settings("sp", "dp", "dm")
+        st.imageQuality = "small"
+        check("iq-roundtrip", Settings.from(st.toJson()).imageQuality == "small")
+        check("iq-default", Settings.from(org.json.JSONObject()).imageQuality == "balanced")
+    }
+
     println("TestMain13 TOTAL: $n PASS, ${n - ok} FAIL")
     if (ok < n) throw RuntimeException("test failures")
+    // Store.save()'s debounce schedules a single-thread executor whose
+    // non-daemon core thread would keep this JVM alive forever; exit cleanly
+    // once everything passed (matches the other TestMain exit semantics).
+    kotlin.system.exitProcess(0)
 }
