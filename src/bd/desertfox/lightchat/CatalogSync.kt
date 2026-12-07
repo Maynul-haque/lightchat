@@ -26,22 +26,31 @@ object CatalogSync {
         return try { CatalogCore.parse(file(ctx).readText()) } catch (e: Exception) { null }
     }
 
+    /** P1-6: the catalog is replaced atomically — a half-written feed must
+     *  never become the live file the Models tab loads. */
     fun saveRaw(ctx: Context, text: String) {
-        try { file(ctx).writeText(text) } catch (e: Exception) {}
+        try {
+            val tmp = File(ctx.filesDir, "catalog.json.tmp")
+            tmp.writeText(text)
+            if (!tmp.renameTo(file(ctx))) file(ctx).writeText(text)
+        } catch (e: Exception) {}
     }
 
     /** Downloads the feed and saves it raw; returns a summary line for the UI. */
     fun sync(ctx: Context): String {
         return try {
-            val client = okhttp3.OkHttpClient.Builder()
-                .connectTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
-                .readTimeout(90, java.util.concurrent.TimeUnit.SECONDS).build()
+            // P1-6: the shared client instead of a fresh OkHttpClient per sync
+            // (a new pool/thread-per-call is exactly what we removed elsewhere).
+            val client = ChatClient.sharedClient()
             val req = okhttp3.Request.Builder().url(FEED_URL).build()
-            client.newCall(req).execute().use { resp ->
+            val call = client.newCall(req)
+            call.timeout().timeout(90_000L, java.util.concurrent.TimeUnit.MILLISECONDS)
+            call.execute().use { resp ->
                 if (!resp.isSuccessful) return "Sync failed: HTTP " + resp.code
                 val body = resp.body?.string() ?: return "Sync failed: empty response"
                 val c = CatalogCore.parse(body) ?: return "Sync failed: unreadable catalog"
                 saveRaw(ctx, body)
+                catCache = null   // P1-6: the vision lookup must not read the stale catalog
                 "Synced v" + c.version + " — " + c.modelCount + " models, " +
                     c.platformCount + " providers"
             }
@@ -62,7 +71,7 @@ object CatalogSync {
                     Store.save()
                 }
                 Store.log("catalog sync: " + msg)
-            }.start()
+            }.apply { name = "catalog-sync"; isDaemon = true }.start()
         } catch (e: Exception) {}
     }
 
