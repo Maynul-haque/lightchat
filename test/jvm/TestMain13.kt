@@ -246,10 +246,19 @@ Final paragraph with <tag> & "quotes"."""
         check("iq-default", Settings.from(org.json.JSONObject()).imageQuality == "balanced")
     }
 
+    // 16. Wishlist item 5: voice input joins speech into the message box.
+    run {
+        check("vi-empty-base", voiceInsert("", "hello") == "hello")
+        check("vi-trailing-space", voiceInsert("Hi. ", "hello") == "Hi. hello")
+        check("vi-adds-space", voiceInsert("Hi.", "hello") == "Hi. hello")
+        check("vi-newline", voiceInsert("Hi.\n", "hello") == "Hi.\nhello")
+        check("vi-blank-spoken", voiceInsert("Hi.", "   ") == "Hi.")
+        check("vi-collapses-space", voiceInsert("Hi.  ", "hello") == "Hi.  hello")
+    }
+
     println("TestMain13 TOTAL: $n PASS, ${n - ok} FAIL")
-    if (ok < n) throw RuntimeException("test failures")
     // Store.save()'s debounce schedules a single-thread executor whose
-    // non-daemon core thread would keep this JVM alive forever; exit cleanly
-    // once everything passed (matches the other TestMain exit semantics).
-    kotlin.system.exitProcess(0)
+    // non-daemon core thread keeps this JVM alive forever, so never fall out
+    // of main: exit explicitly on both paths (nonzero = failures).
+    kotlin.system.exitProcess(if (ok < n) 1 else 0)
 }

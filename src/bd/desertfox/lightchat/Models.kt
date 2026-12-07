@@ -407,3 +407,15 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
             j.optString("imageQuality", "balanced"))
     }
 }
+
+/** Wishlist item 5: join dictated speech into the message box. Keeps the
+ * pre-cursor text as-is and adds one separator space when needed; empty or
+ * blank recognitions leave the base untouched. */
+fun voiceInsert(base: String, spoken: String): String {
+    val sp = spoken.trim()
+    if (sp.isEmpty()) return base
+    if (base.isEmpty()) return sp
+    val last = base.takeLast(1)
+    val sep = if (last == " " || last == "\n") "" else " "
+    return base + sep + sp
+}
