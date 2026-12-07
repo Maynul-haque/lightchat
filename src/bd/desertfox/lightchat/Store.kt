@@ -20,6 +20,8 @@ object Store {
     val providers = ArrayList<Provider>()
     val chats = ArrayList<Conversation>() // newest first
     val folders = ArrayList<Folder>()
+    // Wishlist item 10: persistent memory. Newest last; rides in config.json.
+    val memories = ArrayList<MemKit.Entry>()
     var settings = Settings("You are a helpful assistant.", "", "")
     /** v0.9.0: per-provider routing stats, keyed by provider id. */
     val stats = ConcurrentHashMap<String, Stats>()
@@ -75,6 +77,12 @@ object Store {
                     try { folders.add(Folder.from(fa.getJSONObject(i))) }
                     catch (e: Exception) { Store.log("skip corrupt folder entry " + i) }
                 }
+                // Wishlist item 10: persistent memory (one bad entry must not kill the list).
+                val ma = j.optJSONArray("memories")
+                if (ma != null) for (i in 0 until ma.length()) {
+                    try { memories.add(MemKit.Entry.from(ma.getJSONObject(i))) }
+                    catch (e: Exception) { Store.log("skip corrupt memory entry " + i) }
+                }
                 backupFile(cf)
             } catch (e: Exception) {
                 // Whole file unreadable: keep providers empty in memory, but
@@ -120,6 +128,11 @@ object Store {
                 val f = itf.next()
                 if (f.id.isEmpty() || !seenFolders.add(f.id)) itf.remove()
             }
+            // Wishlist item 10: dedupe + cap memories (same hygiene as folders).
+            val seenMem = HashSet<String>()
+            val itm = memories.iterator()
+            while (itm.hasNext()) if (!seenMem.add(itm.next().text)) itm.remove()
+            while (memories.size > MemKit.MAX_ENTRIES) memories.removeAt(0)
             // Chats pointing at a folder that no longer exists become unfiled.
             val folderIds = folders.map { it.id }.toSet()
             for (c in chats) if (c.folderId.isNotEmpty() && c.folderId !in folderIds) c.folderId = ""
@@ -159,6 +172,42 @@ object Store {
         scheduleSave()
     }
 
+    /** Wishlist item 10: memory-only save. Memory writes are rare (a few per
+     *  reply at most), so marking config.json dirty and debouncing is enough. */
+    fun saveMemory() {
+        configDirty = true
+        scheduleSave()
+    }
+
+    /** Wishlist item 10: add a memory (trim, cap length, dedupe by exact
+     *  text). Returns the new entry, or null when it was blank or a duplicate
+     *  (a duplicate is touched instead, so the caller stays quiet). */
+    fun addMemory(text0: String): MemKit.Entry? {
+        val text = text0.trim().take(MemKit.MAX_ENTRY_CHARS)
+        if (text.isEmpty()) return null
+        val now = System.currentTimeMillis()
+        for (m in memories) if (m.text == text) { m.updatedAt = now; saveMemory(); return null }
+        if (memories.size >= MemKit.MAX_ENTRIES) memories.removeAt(0)
+        val e = MemKit.Entry(UUID.randomUUID().toString(), text, now, now)
+        memories.add(e)
+        saveMemory()
+        return e
+    }
+
+    /** Wishlist item 10: edit a memory from MemoryActivity; an empty edit deletes it. */
+    fun updateMemory(id: String, text: String) {
+        val t = text.trim().take(MemKit.MAX_ENTRY_CHARS)
+        val m = memories.firstOrNull { it.id == id } ?: return
+        if (t.isEmpty()) { memories.remove(m) } else { m.text = t; m.updatedAt = System.currentTimeMillis() }
+        saveMemory()
+    }
+
+    /** Wishlist item 10: delete a memory from MemoryActivity. */
+    fun deleteMemory(id: String) {
+        memories.removeAll { it.id == id }
+        saveMemory()
+    }
+
     private fun scheduleSave() {
         synchronized(lock) {
             if (saveScheduled) return
@@ -190,6 +239,7 @@ object Store {
         chats.clear()
         providers.clear()
         folders.clear()
+        memories.clear()
         stats.clear()
         load(ctx)
     }
@@ -220,6 +270,7 @@ object Store {
             try {
                 val provSnap = ArrayList(providers)
                 val folderSnap = ArrayList(folders)
+                val memSnap = ArrayList(memories)
                 val chatSnap = chats.map { c ->
                     Conversation(c.id, c.title, c.providerId, c.modelId, c.createdAt, c.updatedAt,
                         c.messages.map { m -> Msg(m.role, m.content, m.ts, m.tokens, ArrayList(m.atts)) }.toMutableList(),
@@ -229,6 +280,7 @@ object Store {
                     val cj = JSONObject()
                     cj.put("providers", JSONArray(provSnap.map { it.toJson() }))
                     cj.put("folders", JSONArray(folderSnap.map { it.toJson() }))
+                    cj.put("memories", JSONArray(memSnap.map { it.toJson() }))
                     cj.put("settings", settings.toJson())
                     val sj = JSONObject()
                     for ((k, v) in stats) sj.put(k, v.toJson())

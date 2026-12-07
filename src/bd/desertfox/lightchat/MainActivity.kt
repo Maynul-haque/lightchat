@@ -532,6 +532,13 @@ class MainActivity : Activity() {
             startActivity(android.content.Intent(this, ModelsActivity::class.java))
         }
         sidebarPanel.addView(modelsBtn, bottomButtonLp())
+        // Wishlist item 10: the persistent-memory screen.
+        val memBtn = sideButton("Memory")
+        memBtn.setOnClickListener {
+            closeSidebar()
+            startActivity(android.content.Intent(this, MemoryActivity::class.java))
+        }
+        sidebarPanel.addView(memBtn, bottomButtonLp())
         val logRow = LinearLayout(this)
         logRow.orientation = LinearLayout.HORIZONTAL
         logRow.gravity = Gravity.CENTER_VERTICAL
@@ -1230,6 +1237,9 @@ class MainActivity : Activity() {
             // empty search never blocks the message — the chat continues
             // without results and the note says so.
             var system = Store.settings.systemPrompt
+            // Wishlist item 10: saved memories ride into every chat's prompt.
+            val memBlock = MemKit.memoryBlock(Store.memories)
+            if (memBlock.isNotEmpty()) system += memBlock
             if (search && searchQuery.isNotBlank()) {
                 // P1-1: the failure reason reaches the user — bot-blocked,
                 // no network and genuinely-no-results are different problems.
@@ -1271,6 +1281,13 @@ class MainActivity : Activity() {
             var onTC: ((JSONArray) -> Unit)? = null
             if (defs != null) onTC = { cs -> calls = cs }
             var rounds = 0
+            // Wishlist item 10: the raw stream accumulates here so [[memory:]]
+            // markers can be parsed out of the whole text each delta (they may
+            // split across chunks); the visible bubble only ever sees the
+            // cleaned text. memSeen dedupes markers within one send and caps
+            // them at MemKit.MAX_PER_REPLY.
+            val rawSb = StringBuilder()
+            val memSeen = HashSet<String>()
             while (true) {
                 rounds++
                 calls = null
@@ -1286,8 +1303,14 @@ class MainActivity : Activity() {
                     tools = if (lastRound) null else defs, tail = tail,
                     promptTools = promptMode, allowPages = allowPages,
                     onDelta = { piece ->
+                        rawSb.append(piece)
+                        val ex = MemKit.extract(rawSb.toString(), memSeen)
                         uiHandler.post {
-                            placeholder.content += piece
+                            placeholder.content = ex.first
+                            for (mem in ex.second) {
+                                Store.addMemory(mem)
+                                Ui.toast(this@MainActivity, "\uD83E\uDDE0 Saved to memory")
+                            }
                             scheduleUi()
                         }
                     },
@@ -1301,7 +1324,14 @@ class MainActivity : Activity() {
                 val e2 = err
                 val cc = calls
                 if (d != null) {
-                    runOnUiThread { doneStream(d.first, d.second, placeholder) }
+                    runOnUiThread {
+                        val ex = MemKit.extract(d.first, memSeen, final = true)
+                        for (mem in ex.second) {
+                            Store.addMemory(mem)
+                            Ui.toast(this@MainActivity, "\uD83E\uDDE0 Saved to memory")
+                        }
+                        doneStream(ex.first, d.second, placeholder)
+                    }
                     break
                 } else if (cc != null && cc.length() > 0 && rounds <= ToolKit.MAX_ROUNDS) {
                     val r = ToolKit.runCalls(cc, memo)
@@ -1310,6 +1340,7 @@ class MainActivity : Activity() {
                     Store.log("tools: " + r.second)
                     runOnUiThread {
                         placeholder.content = ""
+                        rawSb.setLength(0)
                         c.messages.add(Msg("note", "🛠 " + r.second, System.currentTimeMillis()))
                         chatAdapter?.notifyDataSetChanged()
                         scrollToBottom()
