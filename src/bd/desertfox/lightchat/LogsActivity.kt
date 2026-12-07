@@ -21,6 +21,8 @@ class LogsActivity : Activity() {
         TraceLog.init(this)
         TraceLog.log("activity", "LogsActivity onCreate")
         Store.load(this)
+        Ui.applyTheme(Store.settings.theme, this)   // v1.2.6 item 21: open in the saved palette
+        Ui.builtTheme = Store.settings.theme
         buildUi()
     }
 
@@ -126,6 +128,13 @@ class LogsActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        // v1.2.6 item 21: the theme may have changed in Settings while we
+        // were away — rebuild this screen in the new palette.
+        if (Store.settings.theme != Ui.builtTheme) {
+            Ui.applyTheme(Store.settings.theme, this)
+            recreate()
+            return
+        }
         TraceLog.log("activity", "LogsActivity onResume")
         refresh()
     }

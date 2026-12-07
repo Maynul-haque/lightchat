@@ -16,6 +16,8 @@ class OnboardingActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Store.load(this)
+        Ui.applyTheme(Store.settings.theme, this)   // v1.2.6 item 21: open in the saved palette
+        Ui.builtTheme = Store.settings.theme
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
         root.setBackgroundColor(Ui.BG)
@@ -68,4 +70,15 @@ class OnboardingActivity : Activity() {
     private fun spacer(h: Int) = View(this).also {
         it.layoutParams = LinearLayout.LayoutParams(1, h)
     }
+    override fun onResume() {
+        super.onResume()
+        // v1.2.6 item 21: the theme may have changed in Settings while we
+        // were away — rebuild this screen in the new palette.
+        if (Store.settings.theme != Ui.builtTheme) {
+            Ui.applyTheme(Store.settings.theme, this)
+            recreate()
+            return
+        }
+    }
+
 }

@@ -50,6 +50,9 @@ object PdfPages {
             for (name in out) try { File(outDir, name).delete() } catch (e2: Exception) {}
             return Pair(0, emptyList())
         }
+        // v1.2.6 item 20: the log now shows whether page images were made —
+        // "attach extract failed" alone said nothing about the page fallback.
+        Store.log("pdf pages: rendered " + out.size + "/" + total + " pages for " + pdfFile.name)
         return Pair(total, out)
     }
 }

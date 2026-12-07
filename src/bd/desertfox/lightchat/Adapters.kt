@@ -44,6 +44,11 @@ object Ui {
     var INPUT_BG = 0xFF151718.toInt()
     var BORDER = 0xFF202425.toInt()
     var themeMode = "dark"
+    /** v1.2.6 item 21: the theme mode the palette on screen was last built
+     *  with. Every Activity records it at the end of its onCreate and checks
+     *  it in onResume — a mismatch means the theme changed in Settings while
+     *  this screen was away, and the screen rebuilds itself. */
+    var builtTheme = "dark"
 
     fun applyTheme(mode: String, ctx: Context) {
         themeMode = mode
@@ -675,7 +680,9 @@ class ProvidersAdapter(private val act: ProvidersActivity) : BaseAdapter() {
             h.setPadding(0, Ui.dp(act, 8), 0, Ui.dp(act, 2))
             root.addView(h)
         }
-        val name = Ui.tv(act, p.name.ifBlank { "(unnamed)" }, 15f, if (p.enabled) Ui.TEXT else Ui.DIM)
+        // v1.2.6 item 23: the provider's agent identity shows on its row.
+        val tag = if (p.agentMode.isNotBlank()) "  ·  " + AgentKit.label(p.agentMode) else ""
+        val name = Ui.tv(act, p.name.ifBlank { "(unnamed)" } + tag, 15f, if (p.enabled) Ui.TEXT else Ui.DIM)
         name.typeface = Typeface.DEFAULT_BOLD
         root.addView(name)
         val url = Ui.tv(act, p.baseUrl, 12f, Ui.DIM)

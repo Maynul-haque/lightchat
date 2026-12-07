@@ -58,6 +58,8 @@ class ProvidersActivity : Activity() {
         TraceLog.init(this)
         TraceLog.log("activity", "ProvidersActivity onCreate")
         Store.load(this)
+        Ui.applyTheme(Store.settings.theme, this)   // v1.2.6 item 21: open in the saved palette
+        Ui.builtTheme = Store.settings.theme
         buildUi()
     }
 
@@ -310,6 +312,42 @@ class ProvidersActivity : Activity() {
             return out
         }
 
+
+        // v1.2.6 item 23: which coding-agent client this provider should look
+        // like — relays such as AgentRouter / xingchiapi refuse generic API
+        // clients ("unauthorized client detected"). Tap a chip to pick it;
+        // tap the active chip again for none.
+        var agentSel = existing?.agentMode ?: ""
+        val agentBtns = LinkedHashMap<String, Button>()
+        val agentRow = LinearLayout(this)
+        agentRow.orientation = LinearLayout.HORIZONTAL
+        fun paintAgentRow() {
+            for ((id, b) in agentBtns) {
+                val on = agentSel == id
+                b.setTextColor(if (on) Ui.ACCENT_TEXT else Ui.TEXT)
+                b.background = Ui.round(if (on) Ui.ACCENT else Ui.SURFACE, 20f)
+            }
+        }
+        for (preset in AgentKit.PRESETS) {
+            val b = Button(this)
+            b.text = preset.label
+            b.textSize = 12f
+            b.isAllCaps = false
+            b.setOnClickListener {
+                agentSel = if (agentSel == preset.id) "" else preset.id
+                paintAgentRow()
+            }
+            agentBtns[preset.id] = b
+            agentRow.addView(b, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).also {
+                it.setMargins(Ui.dp(this, 3), 0, Ui.dp(this, 3), 0)
+            })
+        }
+        paintAgentRow()
+        val agentTitle = Ui.tv(this, "Agent client (identity some relays require)", 12f, Ui.DIM)
+        agentTitle.setPadding(0, Ui.dp(this, 10), 0, Ui.dp(this, 4))
+        form.addView(agentTitle)
+        form.addView(agentRow)
+
         val status = Ui.tv(this, "", 13f, Ui.DIM)
         status.setPadding(0, Ui.dp(this, 10), 0, 0)
 
@@ -387,7 +425,8 @@ class ProvidersActivity : Activity() {
             existing?.id ?: "tmp", nameEt.text.toString().trim(),
             urlEt.text.toString().trim(), keyEt.text.toString(), ArrayList(localModels),
             enabledCb.isChecked,
-            customHeaders = parseHeaders(headersEt.text.toString()))
+            customHeaders = parseHeaders(headersEt.text.toString()),
+            agentMode = agentSel)
 
         fetchBtn.setOnClickListener {
             val url = urlEt.text.toString().trim()
@@ -554,7 +593,7 @@ class ProvidersActivity : Activity() {
                 if (existing == null) {
                     val np = Provider(UUID.randomUUID().toString(), name, url,
                         keyEt.text.toString(), ArrayList(localModels), enabledCb.isChecked, HashSet(allowedSel),
-                        LinkedHashMap(headers))
+                        LinkedHashMap(headers), agentSel)
                     val labels = HashMap<String, String?>()
                     for (line in extraEt.text.toString().split("\n")) {
                         val (k, l) = parseKeyLine(line)
@@ -604,6 +643,7 @@ class ProvidersActivity : Activity() {
                     existing.allowed.addAll(allowedSel)
                     existing.customHeaders.clear()
                     existing.customHeaders.putAll(headers)
+                    existing.agentMode = agentSel
                 }
                 Store.save()
                 refresh()
@@ -684,6 +724,13 @@ class ProvidersActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        // v1.2.6 item 21: the theme may have changed in Settings while we
+        // were away — rebuild this screen in the new palette.
+        if (Store.settings.theme != Ui.builtTheme) {
+            Ui.applyTheme(Store.settings.theme, this)
+            recreate()
+            return
+        }
         TraceLog.log("activity", "ProvidersActivity onResume")
         refresh()
     }

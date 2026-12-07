@@ -7,8 +7,8 @@ import org.json.JSONObject
  *  build.sh must be kept in sync (aapt2 link --version-code/--version-name);
  *  ChatClient.USER_AGENT and the Settings About line read this constant. */
 object BuildInfo {
-    const val VERSION_NAME = "1.2.5"
-    const val VERSION_CODE = 28
+    const val VERSION_NAME = "1.2.6"
+    const val VERSION_CODE = 29
 }
 
 class Provider(
@@ -22,6 +22,10 @@ class Provider(
     val allowed: MutableSet<String> = HashSet(),
     /** extra headers sent on every request for this provider, e.g. HTTP-Referer / X-Title */
     val customHeaders: MutableMap<String, String> = LinkedHashMap(),
+    /** v1.2.6 item 23: agent client identity preset for this provider
+     *  ("", "opencode", "codex", "claude-code") — relays that refuse generic
+     *  API clients get the chosen client's headers and prompt signature. */
+    var agentMode: String = "",
     /** v0.9.0: lower = earlier in the auto-routing chain (FreeLLMAPI-style priority). */
     var priority: Int = 0,
     /** v0.9.0: free-tier daily request quota; 0 = untracked. Reset each UTC day. */
@@ -76,6 +80,7 @@ class Provider(
         o.put("models", JSONArray(models))
         o.put("allowed", JSONArray(allowed.toList()))
         o.put("customHeaders", JSONObject(customHeaders))
+        o.put("agentMode", agentMode)
         o.put("priority", priority)
         o.put("dailyLimit", dailyLimit)
         o.put("dailyUsed", dailyUsed)
@@ -129,7 +134,7 @@ class Provider(
             if (la != null) for (i in 0 until la.length())
                 labels.add(if (la.isNull(i)) null else la.optString(i))
             val p = Provider(j.optString("id"), j.optString("name"), j.optString("baseUrl"),
-                if (keys.isEmpty()) legacy else keys[0], l, j.optBoolean("enabled", true), allowed, headers, j.optInt("priority", 0), j.optInt("dailyLimit", 0), j.optInt("dailyUsed", 0), j.optString("dailyDay", ""))
+                if (keys.isEmpty()) legacy else keys[0], l, j.optBoolean("enabled", true), allowed, headers, j.optString("agentMode", ""), j.optInt("priority", 0), j.optInt("dailyLimit", 0), j.optInt("dailyUsed", 0), j.optString("dailyDay", ""))
             for (i in 1 until keys.size) if (!p.keys.contains(keys[i])) p.keys.add(keys[i])
             for (i in p.keys.indices) {
                 if (i < used.size) p.keyUsed[i] = used[i]

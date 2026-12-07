@@ -35,6 +35,8 @@ class SettingsActivity : Activity() {
         TraceLog.init(this)
         TraceLog.log("activity", "SettingsActivity onCreate")
         Store.load(this)
+        Ui.applyTheme(Store.settings.theme, this)   // v1.2.6 item 21: open in the saved palette
+        Ui.builtTheme = Store.settings.theme
         buildUi()
     }
 
@@ -157,10 +159,6 @@ class SettingsActivity : Activity() {
                 }
             }.start()
         })
-        root.addView(Ui.tv(this,
-            "Auto-syncs monthly from api.freellmapi.co (the signed feed the " +
-                "FreeLLMAPI router itself uses).", 12f, Ui.DIM))
-
         // v1.2.4 item 18: tool calling on/off.
         section("Tools")
         val toolsBtn = Button(this)
@@ -176,18 +174,12 @@ class SettingsActivity : Activity() {
             Store.settings.toolsOn = !Store.settings.toolsOn
             Store.save()
             toolsBtn.text = toolsLabel()
-            Ui.toast(this, if (Store.settings.toolsOn)
-                "Tools on — the model can search the web, check the time, calculate and read links"
-                else "Tools off")
+            Ui.toast(this, if (Store.settings.toolsOn) "Tools on" else "Tools off")
         }
         val tlp = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         tlp.topMargin = Ui.dp(this, 6)
         root.addView(toolsBtn, tlp)
-        root.addView(Ui.tv(this,
-            "The model can call web search, date/time, calculator and link reading on its own. " +
-                "Providers that refuse native tool calling fall back to a prompt-based mode.",
-            12f, Ui.DIM))
 
         section("Backup")
         root.addView(rowBtn("Export everything to a file") {
@@ -205,19 +197,10 @@ class SettingsActivity : Activity() {
             i.type = "*/*"
             startActivityForResult(i, reqImport)
         })
-        root.addView(Ui.tv(this,
-            "One file holds providers, keys, settings and chats. Keys stay on " +
-                "this device and in the backup file.", 12f, Ui.DIM))
 
         section("About")
         root.addView(Ui.tv(this, "LightChat " + BuildInfo.VERSION_NAME, 14f, Ui.TEXT))
         root.addView(Ui.tv(this, "bd.desertfox.lightchat", 12f, Ui.DIM))
-        val note = Ui.tv(this,
-            "No data leaves the phone except to your providers. Provider keys " +
-                "stay in local storage; requests go straight to the providers.",
-            12f, Ui.DIM)
-        note.setPadding(0, Ui.dp(this, 6), 0, 0)
-        root.addView(note)
 
         section("Danger zone")
         val dz = Button(this)
@@ -331,6 +314,17 @@ class SettingsActivity : Activity() {
             } catch (e: Exception) {
                 Ui.toast(this, "Import failed: " + (e.message ?: e.javaClass.simpleName))
             }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        // v1.2.6 item 21: the theme may have changed in Settings while we
+        // were away — rebuild this screen in the new palette.
+        if (Store.settings.theme != Ui.builtTheme) {
+            Ui.applyTheme(Store.settings.theme, this)
+            recreate()
+            return
         }
     }
 

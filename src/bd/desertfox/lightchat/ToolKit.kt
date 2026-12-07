@@ -18,7 +18,7 @@ import java.util.regex.Pattern
  *  on any provider that ignores "tools"). No android.* imports so the pure
  *  parts compile and test on the JVM. */
 object ToolKit {
-    const val MAX_ROUNDS = 3
+    const val MAX_ROUNDS = 5
     private const val LINK_CHARS = 6000
     private val WS = Pattern.compile("\\s+")
     private val TAG = Pattern.compile("<[^>]+>")
@@ -80,7 +80,7 @@ object ToolKit {
 
     /** Runs a native tool_calls array (OpenAI format); returns the result
      *  texts, one per call, plus a short human label for the chat note. */
-    fun runCalls(calls: JSONArray): Pair<List<String>, String> {
+    fun runCalls(calls: JSONArray, memo: MutableMap<String, String> = HashMap()): Pair<List<String>, String> {
         val results = ArrayList<String>()
         val labels = ArrayList<String>()
         for (i in 0 until calls.length()) {
@@ -88,7 +88,7 @@ object ToolKit {
             val fn = c.optJSONObject("function") ?: continue
             val name = fn.optString("name")
             val args = try { JSONObject(fn.optString("arguments")) } catch (e: Exception) { JSONObject() }
-            results.add(execOne(name, args))
+            results.add(execOne(name, args, memo))
             val shown = when (name) {
                 "web_search" -> args.optString("query")
                 "calculator" -> args.optString("expression")
@@ -119,13 +119,27 @@ object ToolKit {
         return t
     }
 
-    private fun execOne(name: String, args: JSONObject): String {
+    /** v1.2.6 item 20: appended on the LAST round. The tools are dropped
+     *  from that request, so the model must answer from the results it has
+     *  instead of looping until the round cap. */
+    fun finalNudge(): String {
+        return ("\n\n[You have used all your tool rounds. The tool results above are all you " +
+            "will get. Answer the user's question now in your own words — do NOT call any " +
+            "more tools. If the results are thin, say so briefly and answer with what you have.]")
+    }
+
+    private fun execOne(name: String, args: JSONObject, memo: MutableMap<String, String>): String {
         return try {
             when (name) {
                 "web_search" -> {
                     val q = args.optString("query").trim()
                     if (q.isEmpty()) "error: empty query"
                     else {
+                        // v1.2.6 item 20: the same query twice in one turn runs
+                        // the search once; repeats get the cached results.
+                        val key = "search:" + q.lowercase()
+                        val hit = memo[key]
+                        if (hit != null) return hit + "\n(cached — same query already searched this turn)"
                         val rs = WebSearch.search(q)
                         if (rs.isEmpty()) "No results found for this query."
                         else {
@@ -135,7 +149,9 @@ object ToolKit {
                                 if (r.snippet.isNotEmpty()) sb.append(r.snippet).append("\n")
                                 sb.append("URL: ").append(r.url).append("\n")
                             }
-                            sb.toString()
+                            val out = sb.toString()
+                            memo[key] = out
+                            out
                         }
                     }
                 }

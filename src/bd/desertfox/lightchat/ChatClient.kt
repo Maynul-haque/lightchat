@@ -126,6 +126,19 @@ object ChatClient {
                 // Invalid header name/value — skip it, never fail the request.
             }
         }
+        // v1.2.6 item 23: agent client identity — relays that refuse generic
+        // API clients (AgentRouter, xingchiapi, ...) get the preset's
+        // User-Agent and its characteristic headers; the preset wins over
+        // both the LightChat UA and the custom-headers list.
+        val agent = AgentKit.byId(p.agentMode)
+        if (agent != null) {
+            b.header("User-Agent", agent.ua)
+            for ((n, v) in agent.headers) {
+                if (n.equals("authorization", true)) continue
+                try { b.header(n, v) } catch (e: Exception) {}
+            }
+            names.add("agent=" + agent.id)
+        }
         if (names.isNotEmpty()) Store.log("custom headers (" + p.name + "): " + names.joinToString(", "))
         if (bytes != null) b.post(bytes.toRequestBody(JSON_TYPE)) else b.get()
         return b.build()
@@ -137,9 +150,14 @@ object ChatClient {
     private const val MAX_HISTORY_CHARS = 32_000
 
     private fun historyJson(system: String, history: List<Msg>, tail: JSONArray? = null,
-                            vision: Boolean = true, allowPages: Boolean = true): JSONArray {
+                            vision: Boolean = true, allowPages: Boolean = true,
+                            identity: String = ""): JSONArray {
         val arr = JSONArray()
-        if (system.isNotBlank()) arr.put(JSONObject().put("role", "system").put("content", system))
+        if (system.isNotBlank()) {
+            // v1.2.6 item 23: the agent client's system signature leads.
+            val idBlock = AgentKit.byId(identity)?.system ?: ""
+            arr.put(JSONObject().put("role", "system").put("content", idBlock + system))
+        }
         val kept = ArrayList<Msg>()
         for (m in history) if (m.role == "user" || m.role == "assistant") kept.add(m)
         var trimmed = false
@@ -205,7 +223,7 @@ object ChatClient {
             val vision = CatalogSync.isVision(model)
             val body = JSONObject()
                 .put("model", model)
-                .put("messages", historyJson(system, history, tail, vision, allowPages))
+                .put("messages", historyJson(system, history, tail, vision, allowPages, p.agentMode))
                 .put("stream", true)
             if (tools != null) { body.put("tools", tools); body.put("tool_choice", "auto") }
             // Providers often take longer to start replying when a file must be
@@ -407,7 +425,7 @@ object ChatClient {
         val vision = CatalogSync.isVision(model)
         val body = JSONObject()
             .put("model", model)
-            .put("messages", historyJson(system, history, tail, vision, allowPages))
+            .put("messages", historyJson(system, history, tail, vision, allowPages, p.agentMode))
             .put("stream", false)
         if (tools != null) { body.put("tools", tools); body.put("tool_choice", "auto") }
         val r = http().newCall(

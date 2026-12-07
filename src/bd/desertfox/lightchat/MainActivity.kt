@@ -85,6 +85,8 @@ class MainActivity : Activity() {
         try {
             TraceLog.log("app", "Store.load start")
             Store.load(this)
+        Ui.applyTheme(Store.settings.theme, this)   // v1.2.6 item 21: open in the saved palette
+        Ui.builtTheme = Store.settings.theme
             TraceLog.log("app", "Store.load done providers=" + Store.providers.size +
                 " chats=" + Store.chats.size)
         } catch (e: Exception) {
@@ -1253,6 +1255,9 @@ class MainActivity : Activity() {
             // tools being refused falls back to prompt mode once; a 4xx that
             // rejects the scanned-PDF page images retries once without them.
             val defs = if (Store.settings.toolsOn) ToolKit.defs() else null
+            // v1.2.6 item 20: identical searches within one send run once;
+            // the repeats get the cached result.
+            val memo = HashMap<String, String>()
             var promptMode = false
             var allowPages = true
             var tail: JSONArray? = null
@@ -1265,9 +1270,15 @@ class MainActivity : Activity() {
                 calls = null
                 var done: Pair<String, Int>? = null
                 var err: Pair<String, String>? = null
-                val sys = if (promptMode) system + ToolKit.promptBlock() else system
+                // v1.2.6 item 20: the LAST round drops the tools and tells
+                // the model to answer from the results it already has, so the
+                // loop always ends in an answer, not in a round-cap error.
+                val lastRound = defs != null && rounds >= ToolKit.MAX_ROUNDS
+                val sys = system + (if (promptMode) ToolKit.promptBlock() else "") +
+                    (if (lastRound) ToolKit.finalNudge() else "")
                 ChatClient.streamAuto(p, model, Store.settings.autoFailover, sys, history, f,
-                    tools = defs, tail = tail, promptTools = promptMode, allowPages = allowPages,
+                    tools = if (lastRound) null else defs, tail = tail,
+                    promptTools = promptMode, allowPages = allowPages,
                     onDelta = { piece ->
                         uiHandler.post {
                             placeholder.content += piece
@@ -1287,7 +1298,7 @@ class MainActivity : Activity() {
                     runOnUiThread { doneStream(d.first, d.second, placeholder) }
                     break
                 } else if (cc != null && cc.length() > 0 && rounds <= ToolKit.MAX_ROUNDS) {
-                    val r = ToolKit.runCalls(cc)
+                    val r = ToolKit.runCalls(cc, memo)
                     val interim = placeholder.content
                     tail = ToolKit.tailFor(cc, r.first, interim)
                     Store.log("tools: " + r.second)
@@ -1531,6 +1542,13 @@ class MainActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        // v1.2.6 item 21: the theme may have changed in Settings while we
+        // were away — rebuild this screen in the new palette.
+        if (Store.settings.theme != Ui.builtTheme) {
+            Ui.applyTheme(Store.settings.theme, this)
+            recreate()
+            return
+        }
         TraceLog.log("app", "onResume")
         refreshSidebar()
         chatAdapter?.notifyDataSetChanged()
