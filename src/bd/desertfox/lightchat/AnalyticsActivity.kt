@@ -1,6 +1,8 @@
 package bd.desertfox.lightchat
 
 import android.app.Activity
+import android.app.AlertDialog
+import android.widget.EditText
 import android.graphics.Typeface
 import android.os.Bundle
 import android.view.View
@@ -110,6 +112,77 @@ class AnalyticsActivity : Activity() {
                 pct(s.successes, s.attempts) + " success · " + s.attempts + " attempts · " +
                     s.tokens + " tokens" + lat + quotaLine(p)))
         }
+
+        // Wishlist item 4: per-chat token count and estimated cost. The price
+        // is one flat number the user sets here; 0 hides the estimate.
+        addChatUsage()
+    }
+
+    /** Wishlist item 4: the per-chat usage card. */
+    private fun addChatUsage() {
+        val price = Store.settings.estPricePerM
+        data class Row(val title: String, val msgs: Int, val tokens: Int)
+        val rows = Store.chats.map { c ->
+            Row(c.title.ifBlank { "Untitled" }, c.messages.size,
+                c.messages.sumOf { if (it.role == "assistant") it.tokens else 0 })
+        }
+        val total = rows.sumOf { it.tokens }
+        val body = StringBuilder()
+        body.append(if (total > 0) total.toString() + " tokens across " +
+            rows.count { it.tokens > 0 } + " chats" else "No replies yet")
+        if (total > 0 && price > 0)
+            body.append(" · est. $" + cost(total, price))
+        body.append("\n")
+        for (r in rows.filter { it.tokens > 0 }.sortedByDescending { it.tokens }.take(12))
+            body.append("\n").append(r.title).append(" — ").append(r.msgs)
+                .append(" msgs · ").append(r.tokens).append(" tokens")
+        if (price > 0) body.append("\n\nEstimates use a flat $").append(price)
+            .append(" per 1M tokens — not a bill.")
+        val c = card("Per-chat usage", body.toString())
+        // Tap the card to set or clear the estimate price.
+        c.setOnClickListener { askPrice() }
+        c.isClickable = true
+        listHost.addView(c)
+        val hint = Ui.tv(this, "Tap this card to set a $ per 1M tokens estimate", 11f, Ui.DIM)
+        hint.setPadding(0, Ui.dp(this, 2), 0, 0)
+        listHost.addView(hint)
+    }
+
+    /** Wishlist item 4: the flat price the estimates use. */
+    private fun askPrice() {
+        val box = EditText(this)
+        box.hint = "e.g. 2.00 — blank = no estimate"
+        box.setText(if (Store.settings.estPricePerM > 0.0)
+            Store.settings.estPricePerM.toString() else "")
+        box.setTextColor(Ui.TEXT)
+        box.setHintTextColor(Ui.DIM)
+        box.isSingleLine = true
+        val pad = Ui.dp(this, 20)
+        val host = LinearLayout(this)
+        host.orientation = LinearLayout.VERTICAL
+        host.setPadding(pad, pad / 2, pad, 0)
+        host.addView(box)
+        val dlg = AlertDialog.Builder(this)
+            .setTitle("Est. price per 1M tokens ($)")
+            .setView(host)
+            .setPositiveButton("Save") { _, _ ->
+                val v = box.text.toString().trim().toDoubleOrNull()
+                Store.settings.estPricePerM = if (v != null && v >= 0.0) v else 0.0
+                Store.save()
+                Ui.toast(this, if (Store.settings.estPricePerM > 0.0)
+                    "Estimate price set" else "Estimate off")
+                rebuild()
+            }
+            .setNegativeButton("Cancel", null)
+            .create()
+        Dialogs.beautify(dlg).show()
+    }
+
+    /** Wishlist item 4: cost of n tokens at price per 1M, as a short string. */
+    private fun cost(n: Int, price: Double): String {
+        val d = n / 1_000_000.0 * price
+        return if (d > 0.0 && d < 1.0) String.format(Locale.US, "%.4f", d)
+        else String.format(Locale.US, "%.2f", d)
     }
 
     private fun pct(n: Int, d: Int): String =

@@ -317,7 +317,12 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
                  *  until the user taps it off, across messages and restarts. */
                 var searchOn: Boolean = false,
                 /** v1.2.4 item 18: tool calling on/off (Settings > Tools). */
-                var toolsOn: Boolean = false) {
+                var toolsOn: Boolean = false,
+                /** v1.2.10 item 4: usage insight — a flat estimated price per
+                 *  1M tokens (USD) the user sets on the Analytics screen; 0
+                 *  = no cost estimate shown. Free relays make this an
+                 *  estimate only, never a bill. */
+                var estPricePerM: Double = 0.0) {
     fun toJson(): JSONObject = JSONObject()
         .put("systemPrompt", systemPrompt)
         .put("defaultProviderId", defaultProviderId)
@@ -334,6 +339,7 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
         .put("catalogSyncedAt", catalogSyncedAt)
         .put("searchOn", searchOn)
         .put("toolsOn", toolsOn)
+        .put("estPricePerM", estPricePerM)
 
     companion object {
         fun from(j: JSONObject) = Settings(j.optString("systemPrompt", "You are a helpful assistant."),
@@ -349,6 +355,7 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
             KeyVault.decrypt(j.optString("unifiedKey", "")),
             j.optLong("catalogSyncedAt", 0),
             j.optBoolean("searchOn", false),
-            j.optBoolean("toolsOn", false))
+            j.optBoolean("toolsOn", false),
+            j.optDouble("estPricePerM", 0.0))
     }
 }

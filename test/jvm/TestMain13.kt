@@ -76,6 +76,17 @@ fun main() {
         check("store-persist-cleared", Store.params("p9", "m9") == null)
     }
 
+    // 10. Settings: estPricePerM round-trip (wishlist item 4)
+    run {
+        val st = Settings("s", "p", "m").apply { estPricePerM = 2.5 }
+        val back = Settings.from(st.toJson())
+        check("price-roundtrip", back.estPricePerM == 2.5)
+        // old config without the field reads as 0 (estimate off)
+        val j = st.toJson(); j.remove("estPricePerM")
+        val old = Settings.from(j)
+        check("price-default", old.estPricePerM == 0.0)
+    }
+
     println("TestMain13 TOTAL: $n PASS, ${n - ok} FAIL")
     if (ok < n) throw RuntimeException("test failures")
 }
