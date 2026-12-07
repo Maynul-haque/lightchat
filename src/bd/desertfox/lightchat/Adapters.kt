@@ -400,9 +400,15 @@ class ChatAdapter(private val act: MainActivity, private val conv: Conversation)
         // both live inside the bubble now, so it visibly grows while streaming.
         if (act.isStreaming() && position == getCount() - 1) {
             if (m.content.isBlank()) {
-                bubble.addView(Ui.tv(act, "\u2026", 14f, Ui.DIM))
+                // Wishlist item 8: pulsing dots while the model thinks.
+                bubble.addView(thinkingDots())
             } else {
-                bubble.addView(Ui.tv(act, "\u258D", 15f, Ui.ACCENT))
+                val c = Ui.tv(act, "\u258D", 15f, Ui.ACCENT)
+                // Wishlist item 8: the cursor blinks — alpha follows the wall
+                // clock, so every streaming repaint animates it with no extra
+                // timer running.
+                c.alpha = 0.35f + 0.65f * ((System.currentTimeMillis() % 600) / 600f)
+                bubble.addView(c)
             }
         }
 
@@ -445,6 +451,39 @@ class ChatAdapter(private val act: MainActivity, private val conv: Conversation)
         root.setOnLongClickListener { act.messageMenu(m); true }
         root.isLongClickable = true
         return root
+    }
+
+    /** Wishlist item 8: ChatGPT-style pulsing dots for the thinking state —
+     *  one ValueAnimator drives all three dots' alpha with a phase offset.
+     *  The animator cancels itself when the row leaves the screen: views are
+     *  rebuilt on every repaint, so an uncanceled one would pile up. */
+    private fun thinkingDots(): View {
+        val row = LinearLayout(act)
+        row.orientation = LinearLayout.HORIZONTAL
+        val dots = Array(3) { Ui.tv(act, "\u25CF", 13f, Ui.DIM) }
+        for (i in dots.indices) {
+            val lp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            lp.rightMargin = Ui.dp(act, if (i == dots.size - 1) 0 else 4)
+            row.addView(dots[i], lp)
+        }
+        val anim = android.animation.ValueAnimator.ofFloat(0f, 1f)
+        anim.repeatCount = android.animation.ValueAnimator.INFINITE
+        anim.duration = 1350
+        anim.interpolator = android.view.animation.LinearInterpolator()
+        anim.addUpdateListener { a ->
+            val t = (a.animatedValue as Float) * Math.PI * 2.0
+            for (i in dots.indices) {
+                val s2 = 0.5 + 0.5 * Math.sin(t - i * (2.0 * Math.PI / 3.0))
+                dots[i].alpha = (0.25f + 0.75f * s2).toFloat()
+            }
+        }
+        row.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {}
+            override fun onViewDetachedFromWindow(v: View) { anim.cancel() }
+        })
+        anim.start()
+        return row
     }
 
     private fun tableView(rows: List<List<String>>): View {
