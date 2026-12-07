@@ -7,8 +7,8 @@ import org.json.JSONObject
  *  build.sh must be kept in sync (aapt2 link --version-code/--version-name);
  *  ChatClient.USER_AGENT and the Settings About line read this constant. */
 object BuildInfo {
-    const val VERSION_NAME = "1.2.0"
-    const val VERSION_CODE = 23
+    const val VERSION_NAME = "1.2.1"
+    const val VERSION_CODE = 24
 }
 
 class Provider(
@@ -147,12 +147,20 @@ class Att(val id: String, val name: String, val mime: String, val path: String,
 /** role: user / assistant in history; note / error are UI-only and never persisted or sent. */
 class Msg(val role: String, var content: String, val ts: Long, var tokens: Int = 0,
           val atts: MutableList<Att> = ArrayList()) {
+    /** v1.2.1: web-search sources for this message, one "title<US>url" per
+     *  entry — makes the [1]-style citations in the text tappable. */
+    val srcs: MutableList<String> = ArrayList()
     fun toJson(): JSONObject {
         val o = JSONObject()
         o.put("role", role)
         o.put("content", content)
         o.put("ts", ts)
         if (tokens > 0) o.put("tokens", tokens)
+        if (srcs.isNotEmpty()) {
+            val s = JSONArray()
+            for (x in srcs) s.put(x)
+            o.put("srcs", s)
+        }
         if (atts.isNotEmpty()) {
             val a = JSONArray()
             for (at in atts) a.put(at.toJson())
@@ -169,6 +177,11 @@ class Msg(val role: String, var content: String, val ts: Long, var tokens: Int =
             // P0-2: one bad attachment entry must not kill the whole message.
             if (aa != null) for (i in 0 until aa.length()) {
                 try { m.atts.add(Att.from(aa.getJSONObject(i))) } catch (e: Exception) {}
+            }
+            val sa = j.optJSONArray("srcs")
+            if (sa != null) for (i in 0 until sa.length()) {
+                val x = sa.optString(i)
+                if (x.isNotEmpty()) m.srcs.add(x)
             }
             return m
         }
@@ -256,7 +269,10 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
                 var serverAutoStart: Boolean = false,
                 var serverBatteryGuard: Boolean = true,
                 var unifiedKey: String = "",
-                var catalogSyncedAt: Long = 0) {
+                var catalogSyncedAt: Long = 0,
+                /** v1.2.1: the 🌐 web-search toggle is sticky — on stays on
+                 *  until the user taps it off, across messages and restarts. */
+                var searchOn: Boolean = false) {
     fun toJson(): JSONObject = JSONObject()
         .put("systemPrompt", systemPrompt)
         .put("defaultProviderId", defaultProviderId)
@@ -271,6 +287,7 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
         .put("serverBatteryGuard", serverBatteryGuard)
         .put("unifiedKey", unifiedKey)
         .put("catalogSyncedAt", catalogSyncedAt)
+        .put("searchOn", searchOn)
 
     companion object {
         fun from(j: JSONObject) = Settings(j.optString("systemPrompt", "You are a helpful assistant."),
@@ -284,6 +301,7 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
             j.optBoolean("serverAutoStart", false),
             j.optBoolean("serverBatteryGuard", true),
             j.optString("unifiedKey", ""),
-            j.optLong("catalogSyncedAt", 0))
+            j.optLong("catalogSyncedAt", 0),
+            j.optBoolean("searchOn", false))
     }
 }

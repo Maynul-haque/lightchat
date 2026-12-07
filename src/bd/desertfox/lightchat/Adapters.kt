@@ -99,10 +99,10 @@ object Ui {
         act.window.navigationBarColor = BG
     }
 
-    /** v1.2.0 FreeLLMAPI-style bottom tab bar: Chat / Models / Server / Keys /
-     *  Folder / New chat. Settings moved to the sidebar header as an icon; the
-     *  last two slots are quick actions, not screens. A hairline separates the
-     *  bar from the content above it. */
+    /** v1.2.1 FreeLLMAPI-style bottom tab bar: Chat / Server / Keys. Models
+     *  moved to the sidebar, Settings lives in the sidebar header as an icon,
+     *  and New chat / New folder are sidebar icons now. A hairline separates
+     *  the bar from the content above it. */
     fun tabBar(act: android.app.Activity, current: String): LinearLayout {
         val wrap = LinearLayout(act)
         wrap.orientation = LinearLayout.VERTICAL
@@ -113,10 +113,8 @@ object Ui {
         val bar = LinearLayout(act)
         bar.orientation = LinearLayout.HORIZONTAL
         bar.setBackgroundColor(if (themeMode == "light") 0xFFFFFFFF.toInt() else 0xFF0D0D0D.toInt())
-        val labels = linkedMapOf("chat" to "Chat", "models" to "Models", "server" to "Server",
-            "keys" to "Keys", "folder" to "Folder", "newchat" to "New chat")
-        val glyphs = mapOf("chat" to "✳", "models" to "⊞", "server" to "⇄", "keys" to "⚿",
-            "folder" to "📁", "newchat" to "✚")
+        val labels = linkedMapOf("chat" to "Chat", "server" to "Server", "keys" to "Keys")
+        val glyphs = mapOf("chat" to "✳", "server" to "⇄", "keys" to "⚿")
         for ((key, label) in labels) {
             val col = LinearLayout(act)
             col.orientation = LinearLayout.VERTICAL
@@ -131,31 +129,14 @@ object Ui {
             col.addView(l)
             col.setOnClickListener {
                 if (!active) {
-                    when (key) {
-                        "folder" -> {
-                            val i = Intent(act, MainActivity::class.java)
-                            i.putExtra("new_folder", true)
-                            i.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                            act.startActivity(i)
-                        }
-                        "newchat" -> {
-                            val i = Intent(act, MainActivity::class.java)
-                            i.putExtra("new_chat", true)
-                            i.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                            act.startActivity(i)
-                        }
-                        else -> {
-                            val target = when (key) {
-                                "chat" -> MainActivity::class.java
-                                "models" -> ModelsActivity::class.java
-                                "server" -> ServerActivity::class.java
-                                else -> ProvidersActivity::class.java
-                            }
-                            val i = Intent(act, target)
-                            i.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                            act.startActivity(i)
-                        }
+                    val target = when (key) {
+                        "chat" -> MainActivity::class.java
+                        "server" -> ServerActivity::class.java
+                        else -> ProvidersActivity::class.java
                     }
+                    val i = Intent(act, target)
+                    i.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    act.startActivity(i)
                 }
             }
             bar.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -207,6 +188,41 @@ class ChatAdapter(private val act: MainActivity, private val conv: Conversation)
             "assistant" -> assistantView(m, position, convertView)
             "note" -> noteView(m, convertView)
             else -> errorView(m, convertView)
+        }
+    }
+
+    /** v1.2.1: make [1]-style citations tappable — each number opens its
+     *  web-search source URL. Sources ride on the message as
+     *  "title<US>url" pairs so they survive a restart. */
+    private fun linkifyCitations(tv: TextView, m: Msg) {
+        if (m.srcs.isEmpty()) return
+        val srcs = m.srcs.mapNotNull { s ->
+            val i = s.indexOf('\u0001')
+            if (i > 0) s.substring(0, i) to s.substring(i + 1) else null
+        }
+        if (srcs.isEmpty()) return
+        val base = tv.text ?: return
+        val sp = android.text.SpannableStringBuilder(base)
+        var changed = false
+        for (mm in Regex("\\[(\\d{1,2})\\]").findAll(base)) {
+            val n = mm.groupValues[1].toIntOrNull() ?: continue
+            if (n < 1 || n > srcs.size) continue
+            val url = srcs[n - 1].second
+            sp.setSpan(object : android.text.style.ClickableSpan() {
+                override fun onClick(widget: View) {
+                    try { act.startActivity(Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))) } catch (e: Exception) {}
+                }
+                override fun updateDrawState(ds: android.text.TextPaint) {
+                    ds.color = Ui.ACCENT
+                    ds.isUnderlineText = true
+                }
+            }, mm.range.first, mm.range.last + 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            changed = true
+        }
+        if (changed) {
+            tv.text = sp
+            tv.movementMethod = LinkMovementMethod.getInstance()
+            tv.highlightColor = Color.TRANSPARENT
         }
     }
 
@@ -336,6 +352,8 @@ class ChatAdapter(private val act: MainActivity, private val conv: Conversation)
                 tv.setTextIsSelectable(true)
                 tv.movementMethod = LinkMovementMethod.getInstance()
                 tv.setLineSpacing(0f, 1.15f)
+                // v1.2.1: [1] citations open their web-search source.
+                linkifyCitations(tv, m)
                 val lp = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                 lp.topMargin = Ui.dp(act, 2)

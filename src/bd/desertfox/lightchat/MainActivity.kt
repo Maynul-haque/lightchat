@@ -32,6 +32,9 @@ class MainActivity : Activity() {
     // The user turns it on when they want that message searched; it resets
     // after sending, so ordinary messages never search.
     private var searchEnabled = false
+    /** v1.2.1: web results for the message being streamed, kept so the
+     *  finished reply can carry a numbered, tappable Sources footer. */
+    private var pendingSources: List<WebResult> = emptyList()
     private lateinit var modelBtn: TextView
     private lateinit var scrim: View
     private lateinit var sidebarPanel: LinearLayout
@@ -119,6 +122,11 @@ class MainActivity : Activity() {
      *  auto-sync and the LAN server auto-start. */
     private fun onFirstReady(savedInstanceState: Bundle?) {
         Ui.statusBar(this)
+        // v1.2.1: restore the sticky web-search toggle from settings.
+        if (savedInstanceState == null && Store.settings.searchOn) {
+            searchEnabled = true
+            refreshSearchBtn()
+        }
         CatalogSync.maybeAuto(this)
         if (Store.settings.serverAutoStart && !LanServer.isRunning()) {
             LanServer.port = Store.settings.serverPort
@@ -131,6 +139,14 @@ class MainActivity : Activity() {
         }
         if (intent?.getBooleanExtra("new_chat", false) == true) newChat()
         if (intent?.getBooleanExtra("new_folder", false) == true) newFolder()
+        // v1.2.1: shared with onNewIntent — this is what made the Models
+        // screen's tap-to-chat dead when MainActivity was already alive.
+        handleModelsHandoff()
+    }
+
+    /** v1.2.1: the Models screen hands a provider+model over; runs on both a
+     *  fresh create and onNewIntent when the activity is reused. */
+    private fun handleModelsHandoff() {
         val pi = intent?.getStringExtra("bc_provider") ?: return
         val mi = intent?.getStringExtra("bc_model") ?: return
         if (pi.isBlank() || mi.isBlank()) return
@@ -153,8 +169,10 @@ class MainActivity : Activity() {
         super.onNewIntent(intent)
         setIntent(intent)
         if (intent.getBooleanExtra("new_chat", false)) newChat()
-        // v1.2.0: the tab bar's New Folder action lands here too.
+        // v1.2.0: the sidebar's New Folder icon lands here too.
         if (intent.getBooleanExtra("new_folder", false)) newFolder()
+        // v1.2.1: the Models screen's provider+model handoff lands here too.
+        handleModelsHandoff()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -383,8 +401,9 @@ class MainActivity : Activity() {
         plp.marginEnd = Ui.dp(this, 6)
         bar2.addView(plus, plp)
 
-        // Batch C: manual web-search toggle — off by default, on for one
-        // message only. White when on (like the send button), dim when off.
+        // v1.2.1: manual web-search toggle — sticky now: it stays on across
+        // messages and restarts until you tap it off. White when on (like
+        // the send button), dim when off.
         searchBtn = TextView(this)
         searchBtn.text = "🌐"
         searchBtn.textSize = 18f
@@ -392,7 +411,9 @@ class MainActivity : Activity() {
         searchBtn.setOnClickListener {
             searchEnabled = !searchEnabled
             refreshSearchBtn()
-            if (searchEnabled) Ui.toast(this, "Web search on for the next message")
+            Store.settings.searchOn = searchEnabled
+            Store.save()
+            if (searchEnabled) Ui.toast(this, "Web search on — stays on until you turn it off")
         }
         val wlp = LinearLayout.LayoutParams(Ui.dp(this, 40), Ui.dp(this, 48))
         wlp.marginEnd = Ui.dp(this, 6)
@@ -463,30 +484,34 @@ class MainActivity : Activity() {
         sidebarPanel.addView(header, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
-        val newChat = Button(this)
-        newChat.text = "＋ New chat"
-        newChat.textSize = 14f
-        newChat.setTextColor(Ui.TEXT)
-        newChat.background = Ui.round(Ui.SURFACE, 10f)
-        newChat.isAllCaps = false
-        newChat.setOnClickListener { newChat() }
-        val nlp = LinearLayout.LayoutParams(
+        // v1.2.1: New chat / New folder are the two icons that used to sit
+        // on the bottom bar — moved here as an icon row (their text buttons
+        // are gone), and the bottom bar keeps only screens.
+        val quickRow = LinearLayout(this)
+        quickRow.orientation = LinearLayout.HORIZONTAL
+        fun quickIcon(glyph: String, label: String, onClick: () -> Unit) {
+            val col = LinearLayout(this)
+            col.orientation = LinearLayout.VERTICAL
+            col.gravity = Gravity.CENTER
+            col.background = Ui.round(Ui.SURFACE, 10f)
+            col.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 8))
+            val g = Ui.tv(this, glyph, 20f, Ui.TEXT)
+            g.gravity = Gravity.CENTER
+            col.addView(g)
+            val l = Ui.tv(this, label, 11f, Ui.DIM)
+            l.gravity = Gravity.CENTER
+            col.addView(l)
+            col.setOnClickListener { onClick() }
+            val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            if (quickRow.childCount == 1) lp.marginStart = Ui.dp(this, 6)
+            quickRow.addView(col, lp)
+        }
+        quickIcon("✚", "New chat") { newChat() }
+        quickIcon("📁", "New folder") { newFolder() }
+        val qlp = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        nlp.setMargins(Ui.dp(this, 12), Ui.dp(this, 4), Ui.dp(this, 12), Ui.dp(this, 4))
-        sidebarPanel.addView(newChat, nlp)
-
-        // v0.6.0: create a folder (project) for grouping chats.
-        val newFolderBtn = Button(this)
-        newFolderBtn.text = "＋ New folder"
-        newFolderBtn.textSize = 14f
-        newFolderBtn.setTextColor(Ui.TEXT)
-        newFolderBtn.background = Ui.round(Ui.SURFACE, 10f)
-        newFolderBtn.isAllCaps = false
-        newFolderBtn.setOnClickListener { newFolder() }
-        val nflp = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        nflp.setMargins(Ui.dp(this, 12), 0, Ui.dp(this, 12), Ui.dp(this, 8))
-        sidebarPanel.addView(newFolderBtn, nflp)
+        qlp.setMargins(Ui.dp(this, 12), Ui.dp(this, 4), Ui.dp(this, 12), Ui.dp(this, 4))
+        sidebarPanel.addView(quickRow, qlp)
 
         // v0.6.0: sidebar search — filters chats by title as you type.
         val searchEt = EditText(this)
@@ -534,6 +559,13 @@ class MainActivity : Activity() {
             startActivity(android.content.Intent(this, ProvidersActivity::class.java))
         }
         sidebarPanel.addView(provBtn, bottomButtonLp())
+        // v1.2.1: the model catalog moved here from the bottom bar.
+        val modelsBtn = sideButton("Models")
+        modelsBtn.setOnClickListener {
+            closeSidebar()
+            startActivity(android.content.Intent(this, ModelsActivity::class.java))
+        }
+        sidebarPanel.addView(modelsBtn, bottomButtonLp())
         val logBtn = sideButton("Logs")
         logBtn.setOnClickListener {
             closeSidebar()
@@ -1149,13 +1181,9 @@ class MainActivity : Activity() {
     private fun onSend() {
         val t = input.text.toString().trim()
         if ((t.isEmpty() && pendingAtts.isEmpty()) || isStreaming()) return
-        // Batch C: capture the search flag for this message, then reset —
-        // the toggle is per-message, so the next message is a plain chat.
+        // v1.2.1: the search toggle is sticky — no per-message reset; only
+        // tapping 🌐 again turns it off.
         val doSearch = searchEnabled
-        if (doSearch) {
-            searchEnabled = false
-            refreshSearchBtn()
-        }
         input.setText("")
         hideKeyboard()
         if (conv == null) {
@@ -1229,6 +1257,7 @@ class MainActivity : Activity() {
                 val note = searchNote
                 if (results.isNotEmpty()) {
                     system += WebSearch.contextBlock(searchQuery, results)
+                    pendingSources = results
                     if (note != null) uiHandler.post {
                         note.content = "🔍 Searched the web — " + results.size + " results"
                         chatAdapter?.notifyDataSetChanged()
@@ -1278,7 +1307,20 @@ class MainActivity : Activity() {
         if (full.isBlank() && tokens < 0) {
             c.messages.remove(placeholder)
         } else {
-            placeholder.content = full
+            // v1.2.1: with web search, keep the sources on the message and
+            // add a numbered Sources footer, so the [1] citations in the
+            // answer resolve to tappable links.
+            var text = full
+            val srcs = pendingSources
+            pendingSources = emptyList()
+            if (srcs.isNotEmpty()) {
+                val sb = StringBuilder(text).append("\n\nSources:")
+                for ((i, r) in srcs.withIndex()) sb.append("\n[").append(i + 1).append("] ").append(r.title)
+                text = sb.toString()
+                placeholder.srcs.clear()
+                for (r in srcs) placeholder.srcs.add(r.title + "\u0001" + r.url)
+            }
+            placeholder.content = text
             if (tokens > 0) placeholder.tokens = tokens
         }
         Store.touch(c)

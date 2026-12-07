@@ -62,7 +62,7 @@ object Dialogs {
     fun modelPicker(act: Activity, currentModel: String = "", onPick: (Provider, String) -> Unit,
                     onAuto: (() -> Unit)? = null) {
         var dlgRef: AlertDialog? = null
-        // rows: provider header (0) / model (1) / fetch-hint (2)
+        // rows: model (1, provider name under it) / fetch-hint (2) / Auto (3)
         class Row(val type: Int, val text: String, val provider: Provider?, val model: String?)
 
         val rows = ArrayList<Row>()
@@ -90,7 +90,6 @@ object Dialogs {
                 // the user actually chats with is always at the top.
                 if (lastUsed.isNotEmpty() && visible.remove(lastUsed)) visible.add(0, lastUsed)
                 if (selProv == null && t.isNotEmpty() && visible.isEmpty()) continue
-                rows.add(Row(0, p.name, p, null))
                 if (p.models.isEmpty()) rows.add(Row(2, "Fetch models first", p, null))
                 else if (visible.isEmpty()) rows.add(Row(2, "No allowed models — pick them in Providers", p, null))
                 else for (m in visible) rows.add(Row(1, m, p, m))
@@ -139,6 +138,12 @@ object Dialogs {
                     val tv = Ui.tv(act, label, 15f, Ui.TEXT)
                     if (isCurrent) tv.typeface = android.graphics.Typeface.DEFAULT_BOLD
                     box.addView(tv)
+                    // v1.2.1: the provider name sits UNDER the model — the
+                    // separate header row above each group is gone.
+                    if (r.type == 1 && r.provider != null) {
+                        val sub = Ui.tv(act, r.provider.name, 12f, Ui.DIM)
+                        box.addView(sub)
+                    }
                     box.setOnClickListener {
                         if (r.type == 1 && r.provider != null && r.model != null) {
                             onPick(r.provider, r.model)
@@ -160,7 +165,13 @@ object Dialogs {
         fun refresh() {
             buildRows()
             adapter.notifyDataSetChanged()
-            if (rows.isNotEmpty()) list.setSelection(0)
+            // v1.2.1: reopening the picker lands on the current selection —
+            // the ✓ row — instead of the top of the list.
+            val idx = rows.indexOfFirst {
+                (it.type == 1 && it.model != null && it.model == currentModel) ||
+                    (it.type == 3 && currentModel == Router.AUTO)
+            }
+            list.setSelection(if (idx >= 0) idx else 0)
         }
 
         search.addTextChangedListener(object : android.text.TextWatcher {
@@ -168,6 +179,7 @@ object Dialogs {
             override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {
                 query = s?.toString() ?: ""
                 refresh()
+                list.setSelection(0)
             }
             override fun afterTextChanged(s: android.text.Editable?) {}
         })

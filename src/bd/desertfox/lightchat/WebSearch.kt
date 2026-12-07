@@ -23,8 +23,8 @@ class WebResult(val title: String, val snippet: String, val url: String)
  * the endpoints return real results.
  */
 object WebSearch {
-    private const val MAX_RESULTS = 5
-    private const val MAX_CHARS = 4000
+    private const val MAX_RESULTS = 8
+    private const val MAX_CHARS = 6000
     private const val TIMEOUT_MS = 10000L
 
     private val A_TAG = Pattern.compile(
@@ -150,12 +150,14 @@ object WebSearch {
     fun contextBlock(query: String, results: List<WebResult>): String {
         val sb = StringBuilder()
         sb.append("\n\n[Web search results for \"").append(query.take(120)).append("\" — ")
-        sb.append("answer using these results and cite the source URLs. ")
-        sb.append("If they do not cover the question, say so plainly.]\n")
+        sb.append("use these results and give a thorough, detailed answer in complete sentences. ")
+        sb.append("Cite sources inline with bracketed numbers like [1] or [2] that match the numbered results below; ")
+        sb.append("never paste raw URLs in the answer text. ")
+        sb.append("If the results do not cover the question, say so plainly.]\n")
         for ((i, r) in results.withIndex()) {
-            sb.append(i + 1).append(". ").append(r.title).append("\n")
-            if (r.snippet.isNotEmpty()) sb.append("   ").append(r.snippet).append("\n")
-            sb.append("   Source: ").append(r.url).append("\n")
+            sb.append("[").append(i + 1).append("] ").append(r.title).append("\n")
+            if (r.snippet.isNotEmpty()) sb.append("    ").append(r.snippet).append("\n")
+            sb.append("    URL: ").append(r.url).append("\n")
         }
         return sb.toString()
     }
