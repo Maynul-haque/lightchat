@@ -73,8 +73,8 @@ class Provider(
         o.put("id", id)
         o.put("name", name)
         o.put("baseUrl", baseUrl)
-        o.put("apiKey", apiKey)
-        o.put("keys", JSONArray(keys))
+        o.put("apiKey", KeyVault.encrypt(apiKey))
+        o.put("keys", JSONArray(keys.map { KeyVault.encrypt(it) }))
         o.put("keyLabels", JSONArray(keyLabels))
         o.put("enabled", enabled)
         o.put("models", JSONArray(models))
@@ -117,10 +117,10 @@ class Provider(
             val keys = ArrayList<String>()
             val ka = j.optJSONArray("keys")
             if (ka != null) for (i in 0 until ka.length()) {
-                val s = ka.optString(i)
+                val s = KeyVault.decrypt(ka.optString(i))
                 if (s.isNotBlank() && !keys.contains(s)) keys.add(s)
             }
-            val legacy = j.optString("apiKey")
+            val legacy = KeyVault.decrypt(j.optString("apiKey"))
             if (keys.isEmpty() && legacy.isNotBlank()) keys.add(legacy)
             val used = ArrayList<Int>()
             val ua = j.optJSONArray("keyUsed")
@@ -330,7 +330,7 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
         .put("serverPort", serverPort)
         .put("serverAutoStart", serverAutoStart)
         .put("serverBatteryGuard", serverBatteryGuard)
-        .put("unifiedKey", unifiedKey)
+        .put("unifiedKey", KeyVault.encrypt(unifiedKey))
         .put("catalogSyncedAt", catalogSyncedAt)
         .put("searchOn", searchOn)
         .put("toolsOn", toolsOn)
@@ -346,7 +346,7 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
             j.optInt("serverPort", 3001),
             j.optBoolean("serverAutoStart", false),
             j.optBoolean("serverBatteryGuard", true),
-            j.optString("unifiedKey", ""),
+            KeyVault.decrypt(j.optString("unifiedKey", "")),
             j.optLong("catalogSyncedAt", 0),
             j.optBoolean("searchOn", false),
             j.optBoolean("toolsOn", false))

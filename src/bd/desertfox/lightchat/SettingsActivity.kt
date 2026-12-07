@@ -291,14 +291,24 @@ class SettingsActivity : Activity() {
         if (resultCode != RESULT_OK || data?.data == null) return
         val uri = data.data!!
         if (requestCode == reqExport) {
-            try {
-                contentResolver.openOutputStream(uri)!!.use {
-                    it.write(Backup.build(this).toByteArray(Charsets.UTF_8))
+            // P0-2: the backup file carries every provider API key in plain form.
+            // Never write it without an explicit confirmation tap.
+            android.app.AlertDialog.Builder(this)
+                .setTitle("Export backup")
+                .setMessage("The backup file contains your provider API keys in plain text. " +
+                    "Anyone who gets the file can use your keys. Export anyway?")
+                .setPositiveButton("Export") { _, _ ->
+                    try {
+                        contentResolver.openOutputStream(uri)!!.use {
+                            it.write(Backup.build(this).toByteArray(Charsets.UTF_8))
+                        }
+                        Ui.toast(this, "Backup saved")
+                    } catch (e: Exception) {
+                        Ui.toast(this, "Export failed: " + (e.message ?: e.javaClass.simpleName))
+                    }
                 }
-                Ui.toast(this, "Backup saved")
-            } catch (e: Exception) {
-                Ui.toast(this, "Export failed: " + (e.message ?: e.javaClass.simpleName))
-            }
+                .setNegativeButton("Cancel", null)
+                .show()
         } else if (requestCode == reqImport) {
             try {
                 val text = contentResolver.openInputStream(uri)!!

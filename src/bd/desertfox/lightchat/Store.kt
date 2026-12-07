@@ -43,6 +43,7 @@ object Store {
         if (loaded) return
         loaded = true
         appCtx = ctx.applicationContext
+        KeyVault.init() // P0-2: vault must exist before Settings/Provider keys load
         TraceLog.init(ctx)
         TraceLog.log("store", "load start")
         Attachments.init(ctx)
