@@ -327,7 +327,21 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
                  *  1M tokens (USD) the user sets on the Analytics screen; 0
                  *  = no cost estimate shown. Free relays make this an
                  *  estimate only, never a bill. */
-                var estPricePerM: Double = 0.0) {
+                var estPricePerM: Double = 0.0,
+                /** v1.3.0 wishlist item 1: which web-search provider runs first.
+                 *  "auto" tries every provider that has its credential, then
+                 *  DuckDuckGo; a fixed choice keeps DuckDuckGo as fallback. */
+                var searchProvider: String = "auto",
+                /** Brave Search API subscription token (api.search.brave.com). */
+                var searchBraveKey: String = "",
+                /** Tavily API key (api.tavily.com). */
+                var searchTavilyKey: String = "",
+                /** Self-hosted SearXNG base URL, e.g. https://search.home.lan. */
+                var searchSearxUrl: String = "",
+                /** Optional SearXNG auth (Bearer) for instances behind a login. */
+                var searchSearxKey: String = "",
+                /** Freshness filter: "" (any), "day", "week", "month" or "year". */
+                var searchDateFilter: String = "") {
     fun toJson(): JSONObject = JSONObject()
         .put("systemPrompt", systemPrompt)
         .put("defaultProviderId", defaultProviderId)
@@ -345,6 +359,12 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
         .put("searchOn", searchOn)
         .put("toolsOn", toolsOn)
         .put("estPricePerM", estPricePerM)
+        .put("searchProvider", searchProvider)
+        .put("searchBraveKey", searchBraveKey)
+        .put("searchTavilyKey", searchTavilyKey)
+        .put("searchSearxUrl", searchSearxUrl)
+        .put("searchSearxKey", searchSearxKey)
+        .put("searchDateFilter", searchDateFilter)
 
     companion object {
         fun from(j: JSONObject) = Settings(j.optString("systemPrompt", "You are a helpful assistant."),

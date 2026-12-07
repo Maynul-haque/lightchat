@@ -142,7 +142,7 @@ object ToolKit {
                         val key = "search:" + q.lowercase()
                         val hit = memo[key]
                         if (hit != null) return hit + "\n(cached — same query already searched this turn)"
-                        val rs = WebSearch.search(q)
+                        val rs = WebSearch.searchOut(q, WebSearch.cfgFrom(Store.settings)).results
                         if (rs.isEmpty()) "No results found for this query."
                         else {
                             val sb = StringBuilder()

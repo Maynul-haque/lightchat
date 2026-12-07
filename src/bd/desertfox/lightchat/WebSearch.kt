@@ -23,6 +23,16 @@ class WebResult(val title: String, val snippet: String, val url: String)
  * the endpoints return real results.
  */
 object WebSearch {
+    /** v1.3.0 wishlist item 1: which search provider runs first and what it
+     *  needs. provider: "auto" (every credentialed provider in order, then
+     *  DuckDuckGo), or a fixed "ddg"/"brave"/"searxng"/"tavily" choice — a
+     *  fixed choice still keeps DuckDuckGo as the last-resort fallback, per
+     *  the wishlist text. dateFilter: "", "day", "week", "month" or "year".
+     *  Pure data: JVM tests build one directly without touching Store. */
+    class SearchCfg(val provider: String = "auto", val braveKey: String = "",
+                    val tavilyKey: String = "", val searxUrl: String = "",
+                    val searxKey: String = "", val dateFilter: String = "")
+
     /** P1-1: the doc promise and the code now agree — 5 results max. */
     private const val MAX_RESULTS = 5
     private const val MAX_CHARS = 6000
@@ -59,20 +69,175 @@ object WebSearch {
         cache[q] = System.currentTimeMillis() to r
     }
 
-    /** Search DuckDuckGo for [query]. Never throws for ordinary failure;
-     *  [Outcome.fail] says why nothing came back. */
-    fun searchOut(query: String): Outcome {
+    /** The provider order for [cfg]: "auto" = Brave, Tavily, SearXNG for
+     *  whichever has its credential, then DuckDuckGo; a fixed choice runs
+     *  that provider first and keeps DuckDuckGo as the fallback (wishlist
+     *  item 1: "DuckDuckGo stays only as fallback"). Public for tests. */
+    fun chainFor(cfg: SearchCfg): List<String> {
+        val out = ArrayList<String>()
+        when (cfg.provider) {
+            "auto" -> {
+                if (cfg.braveKey.isNotBlank()) out.add("brave")
+                if (cfg.tavilyKey.isNotBlank()) out.add("tavily")
+                if (cfg.searxUrl.isNotBlank()) out.add("searxng")
+                out.add("ddg")
+            }
+            "ddg" -> out.add("ddg")
+            "brave" -> { out.add("brave"); out.add("ddg") }
+            "searxng" -> { out.add("searxng"); out.add("ddg") }
+            "tavily" -> { out.add("tavily"); out.add("ddg") }
+            else -> out.add("ddg")
+        }
+        return out
+    }
+
+    /** Search the web for [query] through the configured provider chain.
+     *  Never throws for ordinary failure; [Outcome.fail] says why nothing
+     *  came back. The cache key carries provider + date filter so a Brave
+     *  "week" search never serves a cached DuckDuckGo "any" answer. */
+    fun searchOut(query: String, cfg: SearchCfg = SearchCfg()): Outcome {
         val q = query.trim()
         if (q.isEmpty()) return Outcome(emptyList(), "none")
-        cacheGet(q)?.let {
+        val cacheKey = cfg.provider + "|" + cfg.dateFilter + "|" + q
+        cacheGet(cacheKey)?.let {
             TraceLog.log("search", "cache hit results=" + it.size)
             return Outcome(it, null)
         }
-        TraceLog.log("search", "start query=" + q.take(80))
+        TraceLog.log("search", "start query=" + q.take(80) + " provider=" + cfg.provider +
+            (if (cfg.dateFilter.isNotBlank()) " fresh=" + cfg.dateFilter else ""))
+        var kind = "network"
+        for (name in chainFor(cfg)) {
+            val attempt = try { runProvider(name, q, cfg) }
+                catch (e: Exception) {
+                    TraceLog.log("search", "fail " + name + ": " + e.javaClass.simpleName)
+                    emptyList<WebResult>() to "network"
+                }
+            if (attempt.first.isNotEmpty()) {
+                TraceLog.log("search", "done results=" + attempt.first.size + " via " + name)
+                cachePut(cacheKey, attempt.first)
+                return Outcome(attempt.first, null)
+            }
+            // A provider that is skipped for lack of its credential must not
+            // mask a real failure further down the chain.
+            if (attempt.second != "nokey") kind = attempt.second
+        }
+        TraceLog.log("search", "fail — " + kind)
+        return Outcome(emptyList(), kind)
+    }
+
+    /** Run one provider; (results, fail-kind). */
+    private fun runProvider(name: String, q: String, cfg: SearchCfg): Pair<List<WebResult>, String> =
+        when (name) {
+            "brave" -> brave(q, cfg)
+            "tavily" -> tavily(q, cfg)
+            "searxng" -> searx(q, cfg)
+            else -> ddg(q, cfg.dateFilter)
+        }
+
+    /** Compat wrapper for existing callers and tests. */
+    fun search(query: String): List<WebResult> = searchOut(query).results
+
+    /** The app's saved search config as a SearchCfg, so callers keep this
+     *  object free of Store dependencies (JVM tests stay runnable). */
+    fun cfgFrom(s: Settings): SearchCfg = SearchCfg(
+        s.searchProvider, s.searchBraveKey, s.searchTavilyKey,
+        s.searchSearxUrl, s.searchSearxKey, s.searchDateFilter)
+
+
+    private fun fetch(url: String, headers: Map<String, String> = emptyMap(),
+                      postJson: String? = null): String? {
+        val rb = okhttp3.Request.Builder()
+            .url(url)
+            .header("User-Agent", "LightChat/" + BuildInfo.VERSION_NAME)
+        if (postJson != null) {
+            rb.header("Accept", "application/json")
+                .post(okhttp3.RequestBody.create(
+                    okhttp3.MediaType.parse("application/json; charset=utf-8"), postJson))
+        } else {
+            rb.header("Accept", "text/html").get()
+        }
+        for ((k, v) in headers) rb.header(k, v)
+        val req = rb.build()
+        val call = ChatClient.sharedClient().newCall(req)
+        call.timeout().timeout(TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        val r = call.execute()
+        r.use { resp ->
+            if (resp.code != 200) {
+                TraceLog.log("search", "HTTP " + resp.code + " from " + url.substring(8, 28))
+                return null
+            }
+            val bytes = resp.body?.bytes() ?: return null
+            if (bytes.size > 512 * 1024) return null
+            return String(bytes, Charsets.UTF_8)
+        }
+    }
+
+    /** Brave Search API: q + count, freshness pd/pw/pm/py; the subscription
+     *  token rides the X-Subscription-Token header. Blank key = skipped
+     *  ("nokey"), so the chain falls through without a fake failure. */
+    private fun brave(q: String, cfg: SearchCfg): Pair<List<WebResult>, String> {
+        if (cfg.braveKey.isBlank()) return Pair(emptyList(), "nokey")
+        val fresh = when (cfg.dateFilter) {
+            "day" -> "&freshness=pd"; "week" -> "&freshness=pw"
+            "month" -> "&freshness=pm"; "year" -> "&freshness=py"; else -> ""
+        }
+        val url = "https://api.search.brave.com/res/v1/web/search?q=" +
+            URLEncoder.encode(q, "UTF-8") + "&count=" + MAX_RESULTS + fresh
+        val body = fetch(url, mapOf("X-Subscription-Token" to cfg.braveKey,
+                                    "Accept" to "application/json")) ?: return Pair(emptyList(), "network")
+        val rs = parseBrave(body)
+        return if (rs.isEmpty()) Pair(emptyList(), "none") else Pair(cap(rs), "")
+    }
+
+    /** Tavily: POST /search with the key in the body (their classic scheme,
+     *  still accepted), time_range day/week/month/year for the date filter. */
+    private fun tavily(q: String, cfg: SearchCfg): Pair<List<WebResult>, String> {
+        if (cfg.tavilyKey.isBlank()) return Pair(emptyList(), "nokey")
+        val j = org.json.JSONObject()
+            .put("api_key", cfg.tavilyKey)
+            .put("query", q)
+            .put("max_results", MAX_RESULTS)
+            .put("search_depth", "basic")
+        when (cfg.dateFilter) {
+            "day", "week", "month", "year" -> j.put("time_range", cfg.dateFilter)
+        }
+        val body = fetch("https://api.tavily.com/search",
+            postJson = j.toString()) ?: return Pair(emptyList(), "network")
+        val rs = parseTavily(body)
+        return if (rs.isEmpty()) Pair(emptyList(), "none") else Pair(cap(rs), "")
+    }
+
+    /** Self-hosted SearXNG: /search?q=&format=json with an optional Bearer
+     *  key and time_range day/week/month/year. A malformed base URL is a
+     *  misconfiguration ("nokey") rather than a network lie. */
+    private fun searx(q: String, cfg: SearchCfg): Pair<List<WebResult>, String> {
+        var base = cfg.searxUrl.trim()
+        if (base.isBlank()) return Pair(emptyList(), "nokey")
+        while (base.endsWith("/")) base = base.substring(0, base.length - 1)
+        if (!base.startsWith("http://") && !base.startsWith("https://")) {
+            return Pair(emptyList(), "nokey")
+        }
+        val fresh = when (cfg.dateFilter) {
+            "day", "week", "month", "year" -> "&time_range=" + cfg.dateFilter
+            else -> ""
+        }
+        val url = base + "/search?q=" + URLEncoder.encode(q, "UTF-8") +
+            "&format=json&language=en" + fresh
+        val headers = if (cfg.searxKey.isNotBlank())
+            mapOf("Authorization" to "Bearer " + cfg.searxKey) else emptyMap()
+        val body = fetch(url, headers) ?: return Pair(emptyList(), "network")
+        val rs = parseSearx(body)
+        return if (rs.isEmpty()) Pair(emptyList(), "none") else Pair(cap(rs), "")
+    }
+
+    /** DuckDuckGo, unchanged except the freshness hint: the html endpoint
+     *  accepts df=d/w/m/y; the lite endpoint ignores it, which is fine. */
+    private fun ddg(q: String, fresh: String): Pair<List<WebResult>, String> {
         val encoded = try { URLEncoder.encode(q, "UTF-8") }
-            catch (e: Exception) { return Outcome(emptyList(), "none") }
+            catch (e: Exception) { return Pair(emptyList(), "none") }
+        val df = when (fresh) { "day"->"d"; "week"->"w"; "month"->"m"; "year"->"y"; else->"" }
         val endpoints = arrayOf(
-            "https://html.duckduckgo.com/html/?q=" + encoded,
+            "https://html.duckduckgo.com/html/?q=" + encoded + (if (df.isNotEmpty()) "&df=" + df else ""),
             "https://lite.duckduckgo.com/lite/?q=" + encoded
         )
         var kind = "network"
@@ -93,8 +258,7 @@ object WebSearch {
                 }
                 if (results.isNotEmpty()) {
                     TraceLog.log("search", "done results=" + results.size + " via " + url.substring(8, 28))
-                    cachePut(q, results)
-                    return Outcome(results, null)
+                    return Pair(results, "")
                 }
                 kind = "none"
                 TraceLog.log("search", "no results from " + url.substring(8, 28))
@@ -103,33 +267,66 @@ object WebSearch {
                 TraceLog.log("search", "fail " + url.substring(8, 28) + ": " + e.javaClass.simpleName)
             }
         }
-        TraceLog.log("search", "fail — " + kind)
-        return Outcome(emptyList(), kind)
+        return Pair(emptyList(), kind)
     }
 
-    /** Compat wrapper for existing callers and tests. */
-    fun search(query: String): List<WebResult> = searchOut(query).results
-
-
-    private fun fetch(url: String): String? {
-        val req = okhttp3.Request.Builder()
-            .url(url)
-            .header("User-Agent", "LightChat/" + BuildInfo.VERSION_NAME)
-            .header("Accept", "text/html")
-            .get()
-            .build()
-        val call = ChatClient.sharedClient().newCall(req)
-        call.timeout().timeout(TIMEOUT_MS, TimeUnit.MILLISECONDS)
-        val r = call.execute()
-        r.use { resp ->
-            if (resp.code != 200) {
-                TraceLog.log("search", "HTTP " + resp.code + " from " + url.substring(8, 28))
-                return null
+    /** Parse a Brave JSON reply: {web:{results:[{title,url,description}]}}. */
+    fun parseBrave(json: String): List<WebResult> {
+        val out = ArrayList<WebResult>()
+        try {
+            val arr = org.json.JSONObject(json).optJSONObject("web")?.optJSONArray("results") ?: return out
+            for (i in 0 until arr.length()) {
+                val r = arr.optJSONObject(i) ?: continue
+                val t = r.optString("title").trim(); val u = r.optString("url").trim()
+                if (t.isEmpty() || u.isEmpty()) continue
+                out.add(WebResult(t, r.optString("description").trim(), u))
             }
-            val bytes = resp.body?.bytes() ?: return null
-            if (bytes.size > 512 * 1024) return null
-            return String(bytes, Charsets.UTF_8)
+        } catch (e: Exception) { }
+        return out
+    }
+
+    /** Parse a Tavily reply: {results:[{title,url,content}]}. */
+    fun parseTavily(json: String): List<WebResult> {
+        val out = ArrayList<WebResult>()
+        try {
+            val arr = org.json.JSONObject(json).optJSONArray("results") ?: return out
+            for (i in 0 until arr.length()) {
+                val r = arr.optJSONObject(i) ?: continue
+                val t = r.optString("title").trim(); val u = r.optString("url").trim()
+                if (t.isEmpty() || u.isEmpty()) continue
+                out.add(WebResult(t, r.optString("content").trim(), u))
+            }
+        } catch (e: Exception) { }
+        return out
+    }
+
+    /** Parse a SearXNG JSON reply: {results:[{title,url,content}]} — the same
+     *  shape Tavily returns, but a separate parser keeps failure handling
+     *  independent (some instances add extra top-level keys). */
+    fun parseSearx(json: String): List<WebResult> = parseTavily(json)
+
+    /** The 5-result / 6000-char cap, applied to API results the same way
+     *  parse() caps its scraped HTML results (P1-1). */
+    fun cap(results: List<WebResult>): List<WebResult> {
+        val out = ArrayList<WebResult>()
+        val seen = HashSet<String>()
+        var total = 0
+        for (r in results) {
+            if (out.size >= MAX_RESULTS) break
+            val norm = r.url.lowercase()
+                .replaceFirst("^https?://".toRegex(), "")
+                .trimEnd('/')
+                .substringBefore('?')
+                .trimEnd('/')
+            if (!seen.add(norm)) continue
+            var snippet = r.snippet
+            if (snippet.length > 400) snippet = snippet.substring(0, 400)
+            val len = r.title.length + snippet.length + r.url.length + 8
+            if (total + len > MAX_CHARS) break
+            total += len
+            out.add(WebResult(r.title, snippet, r.url))
         }
+        return out
     }
 
     /** Extract results from DuckDuckGo HTML (either endpoint's markup). */

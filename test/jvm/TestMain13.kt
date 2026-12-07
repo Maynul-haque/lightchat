@@ -112,6 +112,60 @@ fun main() {
         check("slug-fallback", ChatExport.slug("!!!") == "chat")
     }
 
+    // 13. search providers (wishlist item 1)
+    run {
+        // chain: auto with credentials in priority order, then ddg
+        val auto = WebSearch.SearchCfg("auto", "bk", "tk", "https://s.example", "sk", "week")
+        check("chain-auto", WebSearch.chainFor(auto) == listOf("brave", "tavily", "searxng", "ddg"))
+        val autoPartial = WebSearch.SearchCfg("auto", "", "", "", "", "")
+        check("chain-auto-ddg-only", WebSearch.chainFor(autoPartial) == listOf("ddg"))
+        val fixed = WebSearch.SearchCfg("tavily", "tk", "tk", "", "", "")
+        check("chain-fixed-fallback", WebSearch.chainFor(fixed) == listOf("tavily", "ddg"))
+        check("chain-ddg-never-twice", WebSearch.chainFor(WebSearch.SearchCfg("ddg")) == listOf("ddg"))
+        // brave JSON parse
+        val braveJson = """{"web":{"results":[
+            {"title":"A","url":"https://a.example","description":"first"},
+            {"title":"","url":"https://b.example","description":"no title"},
+            {"title":"C","url":"https://c.example","description":"third"}]}}"""
+        val br = WebSearch.parseBrave(braveJson)
+        check("brave-parse", br.size == 2 && br[0].title == "A" && br[0].snippet == "first")
+        check("brave-parse-bad", WebSearch.parseBrave("not json").isEmpty())
+        // tavily / searx JSON parse
+        val tavJson = """{"results":[
+            {"title":"T1","url":"https://t1.example","content":"c1"},
+            {"title":"T2","url":"https://t2.example","content":"c2"}]}"""
+        val tv = WebSearch.parseTavily(tavJson)
+        check("tavily-parse", tv.size == 2 && tv[1].snippet == "c2")
+        check("searx-parse", WebSearch.parseSearx(tavJson).size == 2)
+        check("tavily-parse-bad", WebSearch.parseTavily("[]").isEmpty())
+        // cap: dedupe by url minus scheme/query, 5 max, snippet clip
+        val many = (1..7).map { WebResult("T$it", "s", "https://x.example/r?$it") }
+        val capped = WebSearch.cap(many)
+        check("cap-max5", capped.size == 5)
+        val dupe = WebSearch.cap(listOf(
+            WebResult("a", "", "https://same.example/one?z=1"),
+            WebResult("b", "", "http://same.example/one")))
+        check("cap-dedupe", dupe.size == 1)
+        val long = WebSearch.cap(listOf(WebResult("big", "x".repeat(500), "https://y.example")))
+        check("cap-snippet-clip", long[0].snippet.length == 400)
+        // settings round-trip for the six new fields
+        val st = Settings("sp", "dp", "dm")
+        st.searchProvider = "brave"; st.searchBraveKey = "k1"
+        st.searchTavilyKey = "k2"; st.searchSearxUrl = "https://sx.example"
+        st.searchSearxKey = "k3"; st.searchDateFilter = "month"
+        val back = Settings.from(st.toJson())
+        check("searchcfg-roundtrip", back.searchProvider == "brave" && back.searchBraveKey == "k1" &&
+            back.searchTavilyKey == "k2" && back.searchSearxUrl == "https://sx.example" &&
+            back.searchSearxKey == "k3" && back.searchDateFilter == "month")
+        val oldJ = org.json.JSONObject().put("systemPrompt", "s")
+            .put("defaultProviderId", "p").put("defaultModel", "m")
+        val fromOld = Settings.from(oldJ)
+        check("searchcfg-old-config", fromOld.searchProvider == "auto" &&
+            fromOld.searchDateFilter == "" && fromOld.searchBraveKey == "")
+        // cfgFrom mirrors the settings into a SearchCfg
+        check("cfg-from", WebSearch.cfgFrom(back).provider == "brave")
+    }
+
     println("TestMain13 TOTAL: $n PASS, ${n - ok} FAIL")
     if (ok < n) throw RuntimeException("test failures")
 }

@@ -1452,7 +1452,7 @@ class MainActivity : Activity() {
             if (search && searchQuery.isNotBlank()) {
                 // P1-1: the failure reason reaches the user — bot-blocked,
                 // no network and genuinely-no-results are different problems.
-                val out = try { WebSearch.searchOut(searchQuery) }
+                val out = try { WebSearch.searchOut(searchQuery, WebSearch.cfgFrom(Store.settings)) }
                     catch (e: Exception) { WebSearch.Outcome(emptyList(), "network") }
                 val note = searchNote
                 if (out.results.isNotEmpty()) {

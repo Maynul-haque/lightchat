@@ -182,6 +182,96 @@ class SettingsActivity : Activity() {
         tlp.topMargin = Ui.dp(this, 6)
         root.addView(toolsBtn, tlp)
 
+        // v1.3.0 wishlist item 1: search providers, date filter, credentials.
+        section("Web search")
+        val providers = arrayOf("auto", "ddg", "brave", "searxng", "tavily")
+        fun provLabel(v: String) = when (v) {
+            "auto" -> "Search provider: Auto (keys first, then DuckDuckGo)"
+            "ddg" -> "Search provider: DuckDuckGo"
+            "brave" -> "Search provider: Brave (fallback DuckDuckGo)"
+            "searxng" -> "Search provider: SearXNG (fallback DuckDuckGo)"
+            else -> "Search provider: Tavily (fallback DuckDuckGo)"
+        }
+        val provBtn = rowBtnLike()
+        provBtn.text = provLabel(Store.settings.searchProvider)
+        provBtn.setOnClickListener {
+            val i = (providers.indexOf(Store.settings.searchProvider) + 1) % providers.size
+            Store.settings.searchProvider = providers[i]
+            Store.save()
+            provBtn.text = provLabel(providers[i])
+        }
+        root.addView(provBtn, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        val dateFilters = arrayOf("", "day", "week", "month", "year")
+        fun dateLabel(v: String) = when (v) {
+            "" -> "Results from: any time"
+            "day" -> "Results from: last 24 hours"
+            "week" -> "Results from: last week"
+            "month" -> "Results from: last month"
+            else -> "Results from: last year"
+        }
+        val dateBtn = rowBtnLike()
+        dateBtn.text = dateLabel(Store.settings.searchDateFilter)
+        dateBtn.setOnClickListener {
+            val i = (dateFilters.indexOf(Store.settings.searchDateFilter) + 1) % dateFilters.size
+            Store.settings.searchDateFilter = dateFilters[i]
+            Store.save()
+            dateBtn.text = dateLabel(dateFilters[i])
+        }
+        root.addView(dateBtn, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        fun keyLabel(set: Boolean, what: String) =
+            what + if (set) ": saved ✓" else ": not set"
+        val braveBtn = rowBtnLike()
+        braveBtn.text = keyLabel(Store.settings.searchBraveKey.isNotBlank(), "Brave API key")
+        braveBtn.setOnClickListener {
+            keyDialog("Brave Search API key", Store.settings.searchBraveKey) {
+                Store.settings.searchBraveKey = it
+                Store.save()
+                braveBtn.text = keyLabel(it.isNotBlank(), "Brave API key")
+            }
+        }
+        root.addView(braveBtn, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        val tavilyBtn = rowBtnLike()
+        tavilyBtn.text = keyLabel(Store.settings.searchTavilyKey.isNotBlank(), "Tavily API key")
+        tavilyBtn.setOnClickListener {
+            keyDialog("Tavily API key", Store.settings.searchTavilyKey) {
+                Store.settings.searchTavilyKey = it
+                Store.save()
+                tavilyBtn.text = keyLabel(it.isNotBlank(), "Tavily API key")
+            }
+        }
+        root.addView(tavilyBtn, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        val searxBtn = rowBtnLike()
+        searxBtn.text = if (Store.settings.searchSearxUrl.isBlank()) "SearXNG server URL: not set"
+            else "SearXNG server URL: " + Store.settings.searchSearxUrl
+        searxBtn.setOnClickListener {
+            keyDialog("SearXNG server URL (https://…)", Store.settings.searchSearxUrl) {
+                Store.settings.searchSearxUrl = it
+                Store.save()
+                searxBtn.text = if (it.isBlank()) "SearXNG server URL: not set"
+                    else "SearXNG server URL: " + it
+            }
+        }
+        root.addView(searxBtn, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        val searxKeyBtn = rowBtnLike()
+        searxKeyBtn.text = keyLabel(Store.settings.searchSearxKey.isNotBlank(), "SearXNG API key")
+        searxKeyBtn.setOnClickListener {
+            keyDialog("SearXNG API key (optional)", Store.settings.searchSearxKey) {
+                Store.settings.searchSearxKey = it
+                Store.save()
+                searxKeyBtn.text = keyLabel(it.isNotBlank(), "SearXNG API key")
+            }
+        }
+        root.addView(searxKeyBtn, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        root.addView(Ui.tv(this, "Providers run in order until one returns results. Auto = every provider with a key, then DuckDuckGo. Get a free Brave key at brave.com/search/api.", 12f, Ui.DIM))
+
         section("Backup")
         root.addView(rowBtn("Export everything to a file") {
             val name = "lightchat-backup-" +
@@ -250,6 +340,30 @@ class SettingsActivity : Activity() {
         row.addView(b, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).also {
             it.setMargins(Ui.dp(this, 3), 0, Ui.dp(this, 3), 0)
         })
+    }
+
+    private fun rowBtnLike(): Button {
+        val b = Button(this)
+        b.textSize = 14f
+        b.setTextColor(Ui.TEXT)
+        b.background = Ui.round(Ui.SURFACE, 10f)
+        b.isAllCaps = false
+        b.gravity = Gravity.START or Gravity.CENTER_VERTICAL
+        b.setPadding(Ui.dp(this, 14), Ui.dp(this, 12), Ui.dp(this, 14), Ui.dp(this, 12))
+        return b
+    }
+
+    /** One free-text entry dialog for a key or URL; empty input clears it. */
+    private fun keyDialog(title: String, current: String, onSave: (String) -> Unit) {
+        val et = EditText(this)
+        et.hint = "paste here — leave empty to clear"
+        et.setText(current)
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setView(et)
+            .setPositiveButton("Save") { _, _ -> onSave(et.text.toString().trim()) }
+            .setNegativeButton("Cancel", null)
+            .show()
     }
 
     private fun rowBtn(label: String, onClick: () -> Unit): Button {
