@@ -199,8 +199,10 @@ object ChatClient {
                    apiKey: String? = null, tools: JSONArray? = null, tail: JSONArray? = null,
                    promptTools: Boolean = false, allowPages: Boolean = true,
                    onToolCalls: ((JSONArray) -> Unit)? = null) {
+        // v1.2.7 item 24: codex-mode providers speak the Responses API.
+        val responses = ResponsesApi.uses(p)
         TraceLog.log("net", "stream start provider=" + p.name + " model=" + model +
-            " history=" + history.size)
+            " history=" + history.size + (if (responses) " mode=responses" else ""))
         var sawFirstChunk = false
         var resp: Response? = null
         var firstMs = FIRST_CHUNK_MS
@@ -211,7 +213,15 @@ object ChatClient {
         class ToolAcc { var id = ""; var name = ""; val args = StringBuilder() }
         val tcAcc = LinkedHashMap<Int, ToolAcc>()
         var finishTool = false
-        var held: StringBuilder? = if (promptTools) StringBuilder() else null
+        // v1.2.7 item 24: native chat-completions tools don't exist on the
+        // Responses API — the prompt-based tool protocol runs instead.
+        var sys = system
+        var promptMode2 = promptTools
+        if (responses && tools != null && !promptTools) {
+            promptMode2 = true
+            sys = sys + ToolKit.promptBlock()
+        }
+        var held: StringBuilder? = if (promptMode2) StringBuilder() else null
         fun flushHeld() {
             val h = held
             if (h != null && h.isNotEmpty()) { held = null; sb.append(h); onDelta(h.toString()) }
@@ -221,17 +231,19 @@ object ChatClient {
             // P1-4: no temperature parameter — reasoning models reject a
             // non-default temperature with HTTP 400.
             val vision = CatalogSync.isVision(model)
-            val body = JSONObject()
+            val msgs = historyJson(sys, history, tail, vision, allowPages, p.agentMode)
+            val body = if (responses) ResponsesApi.buildBody(model, msgs)
+            else JSONObject()
                 .put("model", model)
-                .put("messages", historyJson(system, history, tail, vision, allowPages, p.agentMode))
+                .put("messages", msgs)
                 .put("stream", true)
-            if (tools != null) { body.put("tools", tools); body.put("tool_choice", "auto") }
+            if (tools != null && !responses) { body.put("tools", tools); body.put("tool_choice", "auto") }
             // Providers often take longer to start replying when a file must be
             // processed first; give those requests a wider first-chunk window.
             val lastUser = history.lastOrNull { it.role == "user" }
             firstMs = if (lastUser != null && lastUser.atts.isNotEmpty()) 90000L else FIRST_CHUNK_MS
             val call = http().newCall(
-                req(p, "/chat/completions", "text/event-stream",
+                req(p, if (responses) "/responses" else "/chat/completions", "text/event-stream",
                     body.toString().toByteArray(Charsets.UTF_8), apiKey))
             call.timeout().timeout(firstMs, TimeUnit.MILLISECONDS)
             flag.call = call
@@ -252,19 +264,30 @@ object ChatClient {
                             onError(m, sb.toString())
                             return
                         }
+                        if (responses) {
+                            val piece = ResponsesApi.completedText(j)
+                            if (promptMode2 && piece.isNotEmpty()) {
+                                val pc = ToolKit.parseCall(piece)
+                                if (pc != null && onToolCalls != null) { onToolCalls(syntheticCalls(pc.first, pc.second)); return }
+                            }
+                            if (piece.isNotEmpty()) { sb.append(piece); onDelta(piece) }
+                            val us2 = j.optJSONObject("usage")
+                            if (us2 != null) { val t = us2.optInt("total_tokens", -1); if (t > 0) tokens = t }
+                        } else {
                         val ch = j.optJSONArray("choices")
                         val msg0 = ch?.optJSONObject(0)?.optJSONObject("message")
                         val tcs = msg0?.optJSONArray("tool_calls")
                         if (tcs != null && tcs.length() > 0 && onToolCalls != null) { onToolCalls(tcs); return }
                         val piece = msg0?.optString("content")
                             ?: ch?.optJSONObject(0)?.optJSONObject("delta")?.optString("content") ?: ""
-                        if (promptTools && piece.isNotEmpty()) {
+                        if (promptMode2 && piece.isNotEmpty()) {
                             val call = ToolKit.parseCall(piece)
                             if (call != null && onToolCalls != null) { onToolCalls(syntheticCalls(call.first, call.second)); return }
                         }
                         if (piece.isNotEmpty()) { sb.append(piece); onDelta(piece) }
                         val us = j.optJSONObject("usage")
                         if (us != null) { val t = us.optInt("total_tokens", -1); if (t > 0) tokens = t }
+                        }
                     } catch (e: Exception) {}
                     if (sb.isBlank()) { onError("Invalid response from provider", ""); return }
                     TraceLog.log("net", "stream done (json body) tokens=" + tokens + " chars=" + sb.length)
@@ -296,6 +319,39 @@ object ChatClient {
                         Store.log("chat 200-with-error: " + m)
                         onError(m, sb.toString())
                         return
+                    }
+                    if (responses) {
+                        val type = j.optString("type")
+                        val piece = ResponsesApi.deltaOf(j)
+                        if (piece.isNotEmpty()) {
+                            val h = held
+                            if (h != null) {
+                                h.append(piece)
+                                val lead = h.toString().trimStart()
+                                if (lead.isNotEmpty() && !lead.startsWith("{")) {
+                                    held = null
+                                    sb.append(h)
+                                    onDelta(h.toString())
+                                }
+                                // else: still possibly a JSON tool call — keep holding
+                            } else { sb.append(piece); onDelta(piece) }
+                        }
+                        val fail = ResponsesApi.failMsg(j)
+                        if (fail != null) {
+                            Store.log("chat 200-with-error: " + fail)
+                            onError(fail, sb.toString())
+                            return
+                        }
+                        if (type == "response.completed" || type == "response.incomplete") {
+                            val us = j.optJSONObject("response")?.optJSONObject("usage")
+                            if (us != null) { val t = us.optInt("total_tokens", -1); if (t > 0) tokens = t }
+                            if (sb.isBlank()) {
+                                val full = ResponsesApi.completedText(j)
+                                if (full.isNotEmpty()) { sb.append(full); onDelta(full) }
+                            }
+                            break@loop
+                        }
+                        continue@loop
                     }
                     val choices = j.optJSONArray("choices")
                     if (choices != null && choices.length() > 0) {
@@ -382,7 +438,7 @@ object ChatClient {
                     Store.log("chat HTTP " + code + " — retrying non-streaming once after backoff")
                     try { Thread.sleep(750) } catch (e: Exception) {}
                     try {
-                        val r2 = nonStreaming(p, model, system, history, tools, tail, promptTools, allowPages)
+                        val r2 = nonStreaming(p, model, sys, history, tools, tail, promptMode2, allowPages)
                         if (r2.calls != null && onToolCalls != null) onToolCalls(r2.calls)
                         else onDone(r2.content, r2.tokens)
                     } catch (he: HttpErr) {
