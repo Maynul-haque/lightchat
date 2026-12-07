@@ -25,8 +25,13 @@ object Attachments {
 
     // P1-3: cache extracted text and base64 per Att.id so a PDF/image is
     // not re-read, re-extracted or re-encoded on every send.
-    private val textCache = HashMap<String, String?>()
-    private val b64Cache = HashMap<String, String>()
+    // P1-4: bounded LRU instead of two maps that grow for the whole process.
+    private val textCache = object : LinkedHashMap<String, String?>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String?>): Boolean = size > 16
+    }
+    private val b64Cache = object : LinkedHashMap<String, String>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>): Boolean = size > 16
+    }
 
     private fun readCapped(ins: java.io.InputStream, cap: Long): ByteArray? {
         val out = java.io.ByteArrayOutputStream()
