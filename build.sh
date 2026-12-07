@@ -7,6 +7,7 @@
 #                 build tools at $ANDROID_SDK/bt/android-14
 #                 platform jar at $ANDROID_SDK/platform/android-$API/android.jar
 #   API          android platform API level (default 34)
+#   TARGET_SDK   manifest targetSdkVersion   (default 35)
 #   KOTLINC_HOME kotlinc distribution       (default $ANDROID_SDK/kotlinc)
 # NOTE ON KEYSTORES: the keystore generated below is a THROWAWAY DEBUG
 # KEYSTORE with a public password ("lightchat"). It is for local test builds
@@ -67,7 +68,7 @@ $AAPT2 compile --dir res -o build/res.zip
 echo "== aapt2 link =="
 $AAPT2 link -o build/base.apk -I $ANDROID_JAR \
   --manifest AndroidManifest.xml build/res.zip \
-  --min-sdk-version 24 --target-sdk-version ${TARGET_SDK:-34} \
+  --min-sdk-version 24 --target-sdk-version ${TARGET_SDK:-35} \
   --version-code "$VER_CODE" --version-name "$VER_NAME" \
   --java build/gen
 
