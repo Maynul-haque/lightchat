@@ -182,6 +182,30 @@ object ToolKit {
     }
 
     /** Fetches a page's readable text. Local/private hosts are refused. */
+    /** P1-2: true when the address is loopback, RFC1918, CGNAT, link-local
+     *  or an IPv6 loopback/ULA/link-local/mapped-private address. */
+    fun isPrivateInet(a: java.net.InetAddress): Boolean {
+        if (a.isLoopbackAddress || a.isLinkLocalAddress || a.isAnyLocalAddress ||
+            a.isSiteLocalAddress) return true
+        val b = a.address
+        if (b.size == 4) {
+            if (b[0] == 10.toByte()) return true
+            if (b[0] == 172.toByte() && (b[1].toInt() and 0xF0) == 16) return true
+            if (b[0] == 192.toByte() && b[1] == 168.toByte()) return true
+            if (b[0] == 100.toByte() && (b[1].toInt() and 0xC0) == 64) return true // CGNAT
+            if (b[0] == 169.toByte() && b[1] == 254.toByte()) return true
+            if (b[0] == 0.toByte()) return true
+            return false
+        }
+        // IPv6
+        if (b.size == 16 && b[10] == 0xff.toByte() && b[11] == 0xff.toByte())
+            return isPrivateInet(java.net.Inet4Address.getByAddress(b.copyOfRange(12, 16)))
+        if (b[0] == 0xfe.toByte() && (b[1].toInt() and 0xC0) == 0x80) return true // fe80::
+        if ((b[0].toInt() and 0xFE) == 0xFC) return true // fc00::/7 unique-local
+        if (b[0] == 0xff.toByte()) return true // multicast
+        return false
+    }
+
     fun readLink(rawUrl: String): String {
         val u = rawUrl.trim()
         if (u.isEmpty()) return "error: no url"
@@ -189,14 +213,31 @@ object ToolKit {
             return "error: only http(s) links can be read"
         val host = try { java.net.URI(u).host?.lowercase() ?: "" } catch (e: Exception) { "" }
         if (host.isEmpty()) return "error: invalid url"
-        val bad = host == "localhost" || host.startsWith("127.") || host.startsWith("10.") ||
-            host.startsWith("192.168.") || PRIV_172.containsMatchIn(host)
-        if (bad) return "error: local addresses cannot be read"
+        // P1-2: name-level fast path (localhost, .local/.internal mDNS names).
+        if (host == "localhost" || host.endsWith(".local") || host.endsWith(".internal"))
+            return "error: local addresses cannot be read"
+        // P1-2: resolve the host and refuse if ANY resolved address is private.
+        // This catches decimal/hex/octal-encoded private IPs too — they all
+        // come back as real addresses. The resolved answer is then pinned onto
+        // the connection, so a rebinding DNS server cannot swap it in mid-call.
+        val addrs = try { java.net.InetAddress.getAllByName(host).toList() }
+            catch (e: Exception) { return "error: could not resolve the host" }
+        if (addrs.isEmpty()) return "error: could not resolve the host"
+        if (addrs.any { isPrivateInet(it) })
+            return "error: local addresses cannot be read"
         return try {
+            val pinned = object : okhttp3.Dns {
+                override fun lookup(h: String): List<java.net.InetAddress> =
+                    if (h.equals(host, ignoreCase = true)) addrs else okhttp3.Dns.SYSTEM.lookup(h)
+            }
+            val client = ChatClient.sharedClient().newBuilder()
+                .followRedirects(false) // a redirect must never land on a private host
+                .dns(pinned)
+                .build()
             val req = okhttp3.Request.Builder().url(u)
                 .header("User-Agent", "LightChat/" + BuildInfo.VERSION_NAME)
                 .header("Accept", "text/html,application/xhtml+xml,text/plain").get().build()
-            val call = ChatClient.sharedClient().newCall(req)
+            val call = client.newCall(req)
             call.timeout().timeout(15000, TimeUnit.MILLISECONDS)
             val r = call.execute()
             r.use { resp ->
