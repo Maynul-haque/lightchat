@@ -121,9 +121,10 @@ object Router {
         return x / (x + y)
     }
 
-    /** P2-6: a single injected RNG instead of Math.random(), so the draw is
-     *  testable. */
-    @Volatile var rng: java.util.random.RandomGenerator = java.util.concurrent.ThreadLocalRandom.current()
+    /** P2-6: a single shared Random instead of Math.random(), so the draw is
+     *  testable (tests can inject a seeded rng). Random's seed update is
+     *  atomic, so concurrent draws are safe. */
+    @Volatile var rng: java.util.Random = java.util.Random()
 
     private fun gammaErlang(k: Int): Double {
         var sum = 0.0
