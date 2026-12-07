@@ -5,3 +5,9 @@ build/
 *.keystore
 *.jks
 build-log*.txt
+*.class
+*.apk.new
+test/jvm/out/
+test/jvm/out*/
+release/
+keystore-info.txt
