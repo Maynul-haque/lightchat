@@ -269,37 +269,9 @@ class MainActivity : Activity() {
         emptyState.setPadding(Ui.dp(this, 24), 0, Ui.dp(this, 24), 0)
         val greet = Ui.tv(this, "What's on your mind?", 20f, Ui.TEXT)
         greet.typeface = android.graphics.Typeface.DEFAULT_BOLD
+        greet.gravity = android.view.Gravity.CENTER
         emptyState.addView(greet)
-        val chipLabels = arrayOf("Explain some code", "Plan a weekend trip", "Write an email")
-        var row: LinearLayout? = null
-        for (i in chipLabels.indices) {
-            if (i % 2 == 0) {
-                row = LinearLayout(this)
-                row.gravity = Gravity.CENTER
-                val lp = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                lp.topMargin = Ui.dp(this, 12)
-                emptyState.addView(row, lp)
-            }
-            val chip = Button(this)
-            chip.text = chipLabels[i]
-            chip.textSize = 13f
-            chip.setTextColor(Ui.TEXT)
-            chip.background = Ui.round(Ui.SURFACE, 20f)
-            chip.isAllCaps = false
-            chip.setPadding(Ui.dp(this, 16), Ui.dp(this, 8), Ui.dp(this, 16), Ui.dp(this, 8))
-            chip.setOnClickListener {
-                // v0.6.0: a chip fills the input — it does not send.
-                input.setText(chipLabels[i])
-                input.setSelection(input.text.length)
-                input.requestFocus()
-            }
-            val clp = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-            clp.marginStart = Ui.dp(this, 6)
-            clp.marginEnd = Ui.dp(this, 6)
-            row!!.addView(chip, clp)
-        }
+        // v1.2.2: the preset chips are gone — just the centered heading.
         content.addView(emptyState, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
@@ -472,15 +444,6 @@ class MainActivity : Activity() {
         header.setPadding(Ui.dp(this, 16), Ui.dp(this, 14), Ui.dp(this, 12), Ui.dp(this, 8))
         val title = Ui.tv(this, "LightChat", 18f, Ui.TEXT)
         header.addView(title, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        // v1.2.0: settings lives in the sidebar header as an icon now — the
-        // tab bar's Settings slot became New Folder / New Chat.
-        val gear = Ui.tv(this, "⚙", 22f, Ui.TEXT)
-        gear.setPadding(Ui.dp(this, 12), 0, Ui.dp(this, 4), 0)
-        gear.setOnClickListener {
-            closeSidebar()
-            startActivity(android.content.Intent(this, SettingsActivity::class.java))
-        }
-        header.addView(gear)
         sidebarPanel.addView(header, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
@@ -566,12 +529,25 @@ class MainActivity : Activity() {
             startActivity(android.content.Intent(this, ModelsActivity::class.java))
         }
         sidebarPanel.addView(modelsBtn, bottomButtonLp())
+        val logRow = LinearLayout(this)
+        logRow.orientation = LinearLayout.HORIZONTAL
+        logRow.gravity = Gravity.CENTER_VERTICAL
         val logBtn = sideButton("Logs")
         logBtn.setOnClickListener {
             closeSidebar()
             startActivity(android.content.Intent(this, LogsActivity::class.java))
         }
-        sidebarPanel.addView(logBtn, bottomButtonLp())
+        logRow.addView(logBtn, LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        // v1.2.2: the settings gear sits beside Logs, bottom right of the sidebar.
+        val gear = Ui.tv(this, "⚙", 22f, Ui.TEXT)
+        gear.setPadding(Ui.dp(this, 14), Ui.dp(this, 10), Ui.dp(this, 20), Ui.dp(this, 10))
+        gear.setOnClickListener {
+            closeSidebar()
+            startActivity(android.content.Intent(this, SettingsActivity::class.java))
+        }
+        logRow.addView(gear)
+        sidebarPanel.addView(logRow, bottomButtonLp())
 
         sidebarPanel.translationX = -panelWidth.toFloat()
     }
@@ -806,6 +782,9 @@ class MainActivity : Activity() {
     // ---- sidebar ----
 
     private fun openSidebar() {
+        // v1.2.2: opening the sidebar hides the keyboard.
+        val imm = getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
+        currentFocus?.let { imm.hideSoftInputFromWindow(it.windowToken, 0) }
         scrim.visibility = View.VISIBLE
         scrim.alpha = 0f
         scrim.animate().alpha(1f).setDuration(180).start()
@@ -1307,16 +1286,12 @@ class MainActivity : Activity() {
         if (full.isBlank() && tokens < 0) {
             c.messages.remove(placeholder)
         } else {
-            // v1.2.1: with web search, keep the sources on the message and
-            // add a numbered Sources footer, so the [1] citations in the
-            // answer resolve to tappable links.
+            // v1.2.2: the inline [n] citations in the answer resolve to the
+            // tappable sources on the message — no separate Sources footer.
             var text = full
             val srcs = pendingSources
             pendingSources = emptyList()
             if (srcs.isNotEmpty()) {
-                val sb = StringBuilder(text).append("\n\nSources:")
-                for ((i, r) in srcs.withIndex()) sb.append("\n[").append(i + 1).append("] ").append(r.title)
-                text = sb.toString()
                 placeholder.srcs.clear()
                 for (r in srcs) placeholder.srcs.add(r.title + "\u0001" + r.url)
             }

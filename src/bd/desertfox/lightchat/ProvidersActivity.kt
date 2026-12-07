@@ -190,22 +190,25 @@ class ProvidersActivity : Activity() {
         keyRow.orientation = LinearLayout.HORIZONTAL
         keyRow.gravity = Gravity.CENTER_VERTICAL
         val keyEt = field("API key (optional)", existing?.apiKey ?: "", true, keyRow)
-        val show = Button(this)
-        show.text = "Show"
-        show.textSize = 12f
-        show.setTextColor(Ui.TEXT)
-        show.background = Ui.round(Ui.SURFACE, 8f)
-        show.isAllCaps = false
-        show.setOnClickListener {
+        // v1.2.2: an eye icon toggles show/hide; long press copies the key.
+        val eye = TextView(this)
+        eye.text = "\uD83D\uDC41"
+        eye.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+        eye.setPadding(Ui.dp(this, 10), 0, Ui.dp(this, 4), 0)
+        eye.setOnClickListener {
             if (keyEt.transformationMethod == null) {
                 keyEt.transformationMethod = PasswordTransformationMethod.getInstance()
-                show.text = "Show"
             } else {
                 keyEt.transformationMethod = null
-                show.text = "Hide"
             }
         }
-        keyRow.addView(show, LinearLayout.LayoutParams(
+        keyEt.setOnLongClickListener {
+            val cm = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            cm.setPrimaryClip(android.content.ClipData.newPlainText("key", keyEt.text.toString()))
+            Ui.toast(this, "API key copied")
+            true
+        }
+        keyRow.addView(eye, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         form.addView(keyRow, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))

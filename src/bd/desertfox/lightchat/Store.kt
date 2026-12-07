@@ -130,9 +130,12 @@ object Store {
         installCrashHandler()
         if (!seeded) {
             seeded = true
-            if (providers.isEmpty()) {
-                val p = Provider(UUID.randomUUID().toString(), "LLM Router", "http://127.0.0.1:8790/v1", "x")
-                providers.add(p)
+            // v1.2.2: fresh installs seed NO providers. On upgrade, drop the
+            // old default LLM Router stub (only the seeded placeholder key "x"
+            // matches, so a real LLM Router entry the user added survives).
+            providers.removeAll {
+                it.name == "LLM Router" && it.apiKey == "x" &&
+                    it.baseUrl == "http://127.0.0.1:8790/v1"
             }
         }
         TraceLog.log("store", "load done providers=" + providers.size + " chats=" + chats.size)

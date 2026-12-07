@@ -216,24 +216,26 @@ object Dialogs {
 
         val wrap = LinearLayout(act)
         wrap.orientation = LinearLayout.VERTICAL
+        // v1.2.2: the model list on top; the search box and the provider
+        // strip sit in the popup's bottom bar.
+        wrap.addView(list, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         val slp = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        slp.setMargins(Ui.dp(act, 12), Ui.dp(act, 8), Ui.dp(act, 12), Ui.dp(act, 8))
+        slp.setMargins(Ui.dp(act, 12), Ui.dp(act, 4), Ui.dp(act, 12), Ui.dp(act, 4))
         wrap.addView(search, slp)
         val hlp = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         hlp.setMargins(Ui.dp(act, 12), 0, Ui.dp(act, 12), Ui.dp(act, 6))
         wrap.addView(hscroll, hlp)
-        wrap.addView(list, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
         val dlg = AlertDialog.Builder(act).setTitle("Select model").setView(wrap)
             .setNegativeButton("Cancel", null).create()
         dlgRef = dlg
         dlg.show()
         beautify(dlg)
-        dlg.window?.setLayout((act.resources.displayMetrics.widthPixels * 0.85f).toInt(),
-            (act.resources.displayMetrics.heightPixels * 0.72f).toInt())
+        dlg.window?.setLayout((act.resources.displayMetrics.widthPixels * 0.92f).toInt(),
+            (act.resources.displayMetrics.heightPixels * 0.85f).toInt())
     }
 
     fun toastShort(act: Activity, s: String) {
