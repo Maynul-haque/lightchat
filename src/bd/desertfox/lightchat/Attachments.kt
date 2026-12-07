@@ -244,19 +244,51 @@ object Attachments {
         } catch (e: Exception) { "" }
     }
 
-    /** Append a PDF/DOCX attachment's extracted text, or a failure note. */
-    private fun appendExtracted(sb: StringBuilder, a: Att) {
+    /** Append a PDF/DOCX attachment's extracted text, or a failure note.
+     *  v1.2.4 item 17: a PDF with no extractable text (a scan) renders its
+     *  pages to images for a vision model, the way ChatGPT reads a PDF. */
+    private fun appendExtracted(sb: StringBuilder, a: Att, visionOk: Boolean = false) {
         val txt = extractCached(a)
         if (sb.isNotEmpty()) sb.append("\n\n")
         if (txt.isNullOrBlank()) {
+            if (a.kind == "pdf" && visionOk) {
+                val r = pagesFor(a)
+                if (r.second.isNotEmpty()) {
+                    a.sentPages = true
+                    sb.append("[Attached file: ").append(a.name).append(", ")
+                        .append(sizeLabel(a.size))
+                        .append(" — scanned PDF with no extractable text. ")
+                    if (r.first > r.second.size)
+                        sb.append("First ").append(r.second.size).append(" of ").append(r.first).append(" ")
+                    else
+                        sb.append(r.second.size).append(" ")
+                    sb.append("page(s) attached below as image(s); read the text from them.]")
+                    return
+                }
+            }
             sb.append("[Attached file: ").append(a.name).append(", ")
-                .append(sizeLabel(a.size)).append(" — text could not be extracted]")
+                .append(sizeLabel(a.size)).append(" — text could not be extracted")
+            if (a.kind == "pdf") sb.append(" (a scanned PDF? it needs a vision-capable model)")
+            sb.append("]")
             Store.log("attach extract failed: " + a.name)
         } else {
             sb.append("[Attached file: ").append(a.name).append("]\n").append(txt)
             if (txt.length >= TEXT_CAP)
                 sb.append("\n[... file truncated at ").append(TEXT_CAP / 1000).append(" KB]")
         }
+    }
+
+    /** Page images for a scanned PDF, rendered once and cached on the Att. */
+    private fun pagesFor(a: Att): Pair<Int, List<String>> {
+        val f = File(homeDir(), a.path)
+        if (!f.exists()) return Pair(0, emptyList())
+        if (a.pagePaths.isNotEmpty() && a.pagePaths.all { File(homeDir(), it).exists() })
+            return Pair(if (a.totalPages > 0) a.totalPages else a.pagePaths.size, a.pagePaths)
+        val r = PdfPages.render(f, a.id, homeDir())
+        a.pagePaths.clear()
+        a.pagePaths.addAll(r.second)
+        a.totalPages = r.first
+        return r
     }
 
     /** Extracted text for a PDF/DOCX attachment, cached per Att.id (P1-3). */
@@ -287,8 +319,10 @@ object Attachments {
         }
     }
 
-    /** OpenAI-compatible content for a user message that carries attachments. */
-    fun buildContent(m: Msg): JSONArray {
+    /** OpenAI-compatible content for a user message that carries attachments.
+     *  v1.2.4 item 17: [vision] gates the scanned-PDF page-image path and
+     *  [allowPages] lets a send retry without the rendered pages. */
+    fun buildContent(m: Msg, vision: Boolean = true, allowPages: Boolean = true): JSONArray {
         val sb = StringBuilder()
         if (m.content.isNotBlank()) sb.append(m.content)
         for (a in m.atts) when (a.kind) {
@@ -304,14 +338,14 @@ object Attachments {
                 // Attachments saved by v0.3.3 as "binary" may still be a PDF/DOCX:
                 // try extraction for those, otherwise say the content was not sent.
                 val ext = a.name.substringAfterLast('.', "").lowercase()
-                if (ext == "pdf" || ext == "docx") appendExtracted(sb, a)
+                if (ext == "pdf" || ext == "docx") appendExtracted(sb, a, vision && allowPages)
                 else {
                     if (sb.isNotEmpty()) sb.append("\n\n")
                     sb.append("[Attached file: ").append(a.name).append(", ")
                         .append(sizeLabel(a.size)).append(" — binary content not sent]")
                 }
             }
-            "pdf", "docx" -> appendExtracted(sb, a)
+            "pdf", "docx" -> appendExtracted(sb, a, vision && allowPages)
         }
         val arr = JSONArray()
         arr.put(JSONObject().put("type", "text").put("text", sb.toString()))
@@ -319,6 +353,12 @@ object Attachments {
             val b64 = b64Cached(a) ?: continue
             arr.put(JSONObject().put("type", "image_url")
                 .put("image_url", JSONObject().put("url", "data:" + a.mime + ";base64," + b64)))
+        }
+        // v1.2.4 item 17: the rendered pages of a scanned PDF ride along as images.
+        for (a in m.atts) if (a.kind == "pdf") for (pg in a.pagePaths) {
+            val b64 = b64Cached(Att(pg, pg, "image/jpeg", pg, 0, "image")) ?: continue
+            arr.put(JSONObject().put("type", "image_url")
+                .put("image_url", JSONObject().put("url", "data:image/jpeg;base64," + b64)))
         }
         return arr
     }

@@ -7,8 +7,8 @@ import org.json.JSONObject
  *  build.sh must be kept in sync (aapt2 link --version-code/--version-name);
  *  ChatClient.USER_AGENT and the Settings About line read this constant. */
 object BuildInfo {
-    const val VERSION_NAME = "1.2.3"
-    const val VERSION_CODE = 26
+    const val VERSION_NAME = "1.2.4"
+    const val VERSION_CODE = 27
 }
 
 class Provider(
@@ -146,14 +146,39 @@ class Provider(
 /** kind: image | text | binary | pdf | docx; path is a file name inside the attachments folder. */
 class Att(val id: String, val name: String, val mime: String, val path: String,
           val size: Long, val kind: String) {
-    fun toJson(): JSONObject = JSONObject()
-        .put("id", id).put("name", name).put("mime", mime)
-        .put("path", path).put("size", size).put("kind", kind)
+    /** v1.2.4 item 17: rendered page images of a scanned PDF (file names in
+     *  the attachments folder), persisted so they survive restarts. */
+    val pagePaths: MutableList<String> = ArrayList()
+    var totalPages: Int = 0
+    /** Transient: true once page images were actually attached for a send —
+     *  lets the send loop retry without them when a provider rejects images. */
+    var sentPages: Boolean = false
+    fun toJson(): JSONObject {
+        val o = JSONObject()
+            .put("id", id).put("name", name).put("mime", mime)
+            .put("path", path).put("size", size).put("kind", kind)
+        if (pagePaths.isNotEmpty()) {
+            val a = JSONArray()
+            for (p in pagePaths) a.put(p)
+            o.put("pages", a)
+            if (totalPages > 0) o.put("pagesTotal", totalPages)
+        }
+        return o
+    }
 
     companion object {
-        fun from(j: JSONObject) = Att(j.optString("id"), j.optString("name"),
-            j.optString("mime"), j.optString("path"), j.optLong("size"),
-            j.optString("kind", "binary"))
+        fun from(j: JSONObject): Att {
+            val a = Att(j.optString("id"), j.optString("name"),
+                j.optString("mime"), j.optString("path"), j.optLong("size"),
+                j.optString("kind", "binary"))
+            val pa = j.optJSONArray("pages")
+            if (pa != null) for (i in 0 until pa.length()) {
+                val x = pa.optString(i)
+                if (x.isNotEmpty()) a.pagePaths.add(x)
+            }
+            a.totalPages = j.optInt("pagesTotal", 0)
+            return a
+        }
     }
 }
 
@@ -285,7 +310,9 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
                 var catalogSyncedAt: Long = 0,
                 /** v1.2.1: the 🌐 web-search toggle is sticky — on stays on
                  *  until the user taps it off, across messages and restarts. */
-                var searchOn: Boolean = false) {
+                var searchOn: Boolean = false,
+                /** v1.2.4 item 18: tool calling on/off (Settings > Tools). */
+                var toolsOn: Boolean = false) {
     fun toJson(): JSONObject = JSONObject()
         .put("systemPrompt", systemPrompt)
         .put("defaultProviderId", defaultProviderId)
@@ -301,6 +328,7 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
         .put("unifiedKey", unifiedKey)
         .put("catalogSyncedAt", catalogSyncedAt)
         .put("searchOn", searchOn)
+        .put("toolsOn", toolsOn)
 
     companion object {
         fun from(j: JSONObject) = Settings(j.optString("systemPrompt", "You are a helpful assistant."),
@@ -315,6 +343,7 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
             j.optBoolean("serverBatteryGuard", true),
             j.optString("unifiedKey", ""),
             j.optLong("catalogSyncedAt", 0),
-            j.optBoolean("searchOn", false))
+            j.optBoolean("searchOn", false),
+            j.optBoolean("toolsOn", false))
     }
 }

@@ -161,6 +161,34 @@ class SettingsActivity : Activity() {
             "Auto-syncs monthly from api.freellmapi.co (the signed feed the " +
                 "FreeLLMAPI router itself uses).", 12f, Ui.DIM))
 
+        // v1.2.4 item 18: tool calling on/off.
+        section("Tools")
+        val toolsBtn = Button(this)
+        toolsBtn.textSize = 14f
+        toolsBtn.setTextColor(Ui.TEXT)
+        toolsBtn.background = Ui.round(Ui.SURFACE, 10f)
+        toolsBtn.isAllCaps = false
+        toolsBtn.gravity = Gravity.START or Gravity.CENTER_VERTICAL
+        toolsBtn.setPadding(Ui.dp(this, 14), Ui.dp(this, 12), Ui.dp(this, 14), Ui.dp(this, 12))
+        fun toolsLabel(): String = "Tool calling: " + (if (Store.settings.toolsOn) "ON" else "OFF")
+        toolsBtn.text = toolsLabel()
+        toolsBtn.setOnClickListener {
+            Store.settings.toolsOn = !Store.settings.toolsOn
+            Store.save()
+            toolsBtn.text = toolsLabel()
+            Ui.toast(this, if (Store.settings.toolsOn)
+                "Tools on — the model can search the web, check the time, calculate and read links"
+                else "Tools off")
+        }
+        val tlp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        tlp.topMargin = Ui.dp(this, 6)
+        root.addView(toolsBtn, tlp)
+        root.addView(Ui.tv(this,
+            "The model can call web search, date/time, calculator and link reading on its own. " +
+                "Providers that refuse native tool calling fall back to a prompt-based mode.",
+            12f, Ui.DIM))
+
         section("Backup")
         root.addView(rowBtn("Export everything to a file") {
             val name = "lightchat-backup-" +

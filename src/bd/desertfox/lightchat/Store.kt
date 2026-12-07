@@ -46,6 +46,7 @@ object Store {
         TraceLog.init(ctx)
         TraceLog.log("store", "load start")
         Attachments.init(ctx)
+        CatalogSync.boot(ctx)
         val cf = File(ctx.filesDir, "config.json")
         if (cf.exists()) {
             try {

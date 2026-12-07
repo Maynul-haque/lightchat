@@ -8,6 +8,7 @@ import android.os.Looper
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
+import org.json.JSONArray
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
@@ -1248,18 +1249,85 @@ class MainActivity : Activity() {
             // P0-1: the delta piece used to be ignored (onDelta = { scheduleUi() }),
             // so the placeholder stayed blank until the whole reply arrived.
             // Append each piece on the UI thread, then repaint only the last row.
-            ChatClient.streamAuto(p, model, Store.settings.autoFailover, system, history, f,
-                onDelta = { piece ->
-                    uiHandler.post {
-                        placeholder.content += piece
-                        scheduleUi()
+            // v1.2.4: the tool loop. Native "tools" first; a 4xx that looks like
+            // tools being refused falls back to prompt mode once; a 4xx that
+            // rejects the scanned-PDF page images retries once without them.
+            val defs = if (Store.settings.toolsOn) ToolKit.defs() else null
+            var promptMode = false
+            var allowPages = true
+            var tail: JSONArray? = null
+            var calls: JSONArray? = null
+            var onTC: ((JSONArray) -> Unit)? = null
+            if (defs != null) onTC = { cs -> calls = cs }
+            var rounds = 0
+            while (true) {
+                rounds++
+                calls = null
+                var done: Pair<String, Int>? = null
+                var err: Pair<String, String>? = null
+                val sys = if (promptMode) system + ToolKit.promptBlock() else system
+                ChatClient.streamAuto(p, model, Store.settings.autoFailover, sys, history, f,
+                    tools = defs, tail = tail, promptTools = promptMode, allowPages = allowPages,
+                    onDelta = { piece ->
+                        uiHandler.post {
+                            placeholder.content += piece
+                            scheduleUi()
+                        }
+                    },
+                    onSwitch = { label ->
+                        uiHandler.post { Ui.toast(this@MainActivity, label) }
+                    },
+                    onToolCalls = onTC,
+                    onDone = { full, tokens -> done = full to tokens },
+                    onError = { msg, partial -> err = msg to partial })
+                val d = done
+                val e2 = err
+                val cc = calls
+                if (d != null) {
+                    runOnUiThread { doneStream(d.first, d.second, placeholder) }
+                    break
+                } else if (cc != null && cc.length() > 0 && rounds <= ToolKit.MAX_ROUNDS) {
+                    val r = ToolKit.runCalls(cc)
+                    val interim = placeholder.content
+                    tail = ToolKit.tailFor(cc, r.first, interim)
+                    Store.log("tools: " + r.second)
+                    runOnUiThread {
+                        placeholder.content = ""
+                        c.messages.add(Msg("note", "🛠 " + r.second, System.currentTimeMillis()))
+                        chatAdapter?.notifyDataSetChanged()
+                        scrollToBottom()
                     }
-                },
-                onSwitch = { label ->
-                    uiHandler.post { Ui.toast(this@MainActivity, label) }
-                },
-                onDone = { full, tokens -> runOnUiThread { doneStream(full, tokens, placeholder) } },
-                onError = { msg, partial -> runOnUiThread { failStream(msg, partial) } })
+                } else if (cc != null && cc.length() > 0) {
+                    runOnUiThread { failStream("The model kept calling tools — stopped after " + ToolKit.MAX_ROUNDS + " rounds", "") }
+                    break
+                } else if (e2 != null) {
+                    val m = e2.first
+                    val low = m.lowercase()
+                    val toolsBroke = defs != null && !promptMode && e2.second.isBlank() &&
+                        (m.startsWith("400") || m.startsWith("404") || m.startsWith("422") ||
+                         low.contains("tool") || low.contains("function"))
+                    val pagesBroke = allowPages && e2.second.isBlank() && m.startsWith("4") &&
+                        !m.startsWith("401") && !m.startsWith("403") && !m.startsWith("429") &&
+                        history.any { hm -> hm.atts.any { it.sentPages } }
+                    when {
+                        toolsBroke -> {
+                            promptMode = true
+                            Store.log("tools: native refused (" + m.take(80) + ") — prompt-mode retry")
+                        }
+                        pagesBroke -> {
+                            allowPages = false
+                            Store.log("pdf: provider rejected page images — retrying without them")
+                        }
+                        else -> {
+                            runOnUiThread { failStream(m, e2.second) }
+                            break
+                        }
+                    }
+                } else {
+                    runOnUiThread { failStream("Invalid response from provider", "") }
+                    break
+                }
+            }
         }.start()
     }
 

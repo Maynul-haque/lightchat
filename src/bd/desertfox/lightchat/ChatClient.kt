@@ -136,7 +136,8 @@ object ChatClient {
     private const val MAX_HISTORY_MSGS = 20
     private const val MAX_HISTORY_CHARS = 32_000
 
-    private fun historyJson(system: String, history: List<Msg>): JSONArray {
+    private fun historyJson(system: String, history: List<Msg>, tail: JSONArray? = null,
+                            vision: Boolean = true, allowPages: Boolean = true): JSONArray {
         val arr = JSONArray()
         if (system.isNotBlank()) arr.put(JSONObject().put("role", "system").put("content", system))
         val kept = ArrayList<Msg>()
@@ -151,11 +152,13 @@ object ChatClient {
         if (trimmed) Store.log("history trimmed to " + kept.size + " messages for this request")
         for (m in kept) {
             if (m.role == "user" && m.atts.isNotEmpty()) {
-                arr.put(JSONObject().put("role", m.role).put("content", Attachments.buildContent(m)))
+                arr.put(JSONObject().put("role", m.role).put("content",
+                    Attachments.buildContent(m, vision && allowPages, allowPages)))
             } else if (m.content.isNotBlank()) {
                 arr.put(JSONObject().put("role", m.role).put("content", m.content))
             }
         }
+        if (tail != null) for (i in 0 until tail.length()) arr.put(tail.get(i))
         return arr
     }
 
@@ -175,7 +178,9 @@ object ChatClient {
     fun streamChat(p: Provider, model: String, system: String, history: List<Msg>,
                    flag: StopFlag, onDelta: (String) -> Unit,
                    onDone: (String, Int) -> Unit, onError: (String, String) -> Unit,
-                   apiKey: String? = null) {
+                   apiKey: String? = null, tools: JSONArray? = null, tail: JSONArray? = null,
+                   promptTools: Boolean = false, allowPages: Boolean = true,
+                   onToolCalls: ((JSONArray) -> Unit)? = null) {
         TraceLog.log("net", "stream start provider=" + p.name + " model=" + model +
             " history=" + history.size)
         var sawFirstChunk = false
@@ -183,13 +188,26 @@ object ChatClient {
         var firstMs = FIRST_CHUNK_MS
         val sb = StringBuilder()
         var tokens = -1
+        // v1.2.4 item 18: native tool_calls accumulate across stream deltas;
+        // prompt mode holds the text back until it is clearly not a tool call.
+        class ToolAcc { var id = ""; var name = ""; val args = StringBuilder() }
+        val tcAcc = LinkedHashMap<Int, ToolAcc>()
+        var finishTool = false
+        var held: StringBuilder? = if (promptTools) StringBuilder() else null
+        fun flushHeld() {
+            val h = held
+            if (h != null && h.isNotEmpty()) { held = null; sb.append(h); onDelta(h.toString()) }
+            else if (h != null) held = null
+        }
         try {
             // P1-4: no temperature parameter — reasoning models reject a
             // non-default temperature with HTTP 400.
+            val vision = CatalogSync.isVision(model)
             val body = JSONObject()
                 .put("model", model)
-                .put("messages", historyJson(system, history))
+                .put("messages", historyJson(system, history, tail, vision, allowPages))
                 .put("stream", true)
+            if (tools != null) { body.put("tools", tools); body.put("tool_choice", "auto") }
             // Providers often take longer to start replying when a file must be
             // processed first; give those requests a wider first-chunk window.
             val lastUser = history.lastOrNull { it.role == "user" }
@@ -217,8 +235,15 @@ object ChatClient {
                             return
                         }
                         val ch = j.optJSONArray("choices")
-                        val piece = ch?.optJSONObject(0)?.optJSONObject("message")?.optString("content")
+                        val msg0 = ch?.optJSONObject(0)?.optJSONObject("message")
+                        val tcs = msg0?.optJSONArray("tool_calls")
+                        if (tcs != null && tcs.length() > 0 && onToolCalls != null) { onToolCalls(tcs); return }
+                        val piece = msg0?.optString("content")
                             ?: ch?.optJSONObject(0)?.optJSONObject("delta")?.optString("content") ?: ""
+                        if (promptTools && piece.isNotEmpty()) {
+                            val call = ToolKit.parseCall(piece)
+                            if (call != null && onToolCalls != null) { onToolCalls(syntheticCalls(call.first, call.second)); return }
+                        }
                         if (piece.isNotEmpty()) { sb.append(piece); onDelta(piece) }
                         val us = j.optJSONObject("usage")
                         if (us != null) { val t = us.optInt("total_tokens", -1); if (t > 0) tokens = t }
@@ -256,9 +281,39 @@ object ChatClient {
                     }
                     val choices = j.optJSONArray("choices")
                     if (choices != null && choices.length() > 0) {
-                        val delta = choices.optJSONObject(0)?.optJSONObject("delta")
+                        val c0 = choices.optJSONObject(0)
+                        val delta = c0?.optJSONObject("delta")
+                        if (tools != null) {
+                            val tcs = delta?.optJSONArray("tool_calls")
+                            if (tcs != null) for (k in 0 until tcs.length()) {
+                                val tc = tcs.optJSONObject(k) ?: continue
+                                val acc = tcAcc.getOrPut(tc.optInt("index", k)) { ToolAcc() }
+                                val id = tc.optString("id")
+                                if (id.isNotEmpty()) acc.id = id
+                                val fn = tc.optJSONObject("function")
+                                if (fn != null) {
+                                    val nm = fn.optString("name")
+                                    if (nm.isNotEmpty()) acc.name = nm
+                                    val ar = fn.optString("arguments")
+                                    if (ar.isNotEmpty()) acc.args.append(ar)
+                                }
+                            }
+                            if ((c0?.optString("finish_reason") ?: "") == "tool_calls") finishTool = true
+                        }
                         val piece = delta?.optString("content") ?: ""
-                        if (piece.isNotEmpty()) { sb.append(piece); onDelta(piece) }
+                        if (piece.isNotEmpty()) {
+                            val h = held
+                            if (h != null) {
+                                h.append(piece)
+                                val lead = h.toString().trimStart()
+                                if (lead.isNotEmpty() && !lead.startsWith("{")) {
+                                    held = null
+                                    sb.append(h)
+                                    onDelta(h.toString())
+                                }
+                                // else: still possibly a JSON tool call — keep holding
+                            } else { sb.append(piece); onDelta(piece) }
+                        }
                     }
                     val usage = j.optJSONObject("usage")
                     if (usage != null) {
@@ -267,7 +322,36 @@ object ChatClient {
                     }
                 }
                 if (failed) return
-                if (flag.stop.get()) { onDone(sb.toString(), tokens); return }
+                if (flag.stop.get()) { flushHeld(); onDone(sb.toString(), tokens); return }
+                // v1.2.4: a native tool-call round ends with no visible text —
+                // hand the calls to the caller instead of erroring.
+                if (tcAcc.isNotEmpty() && onToolCalls != null) {
+                    val arr = JSONArray()
+                    for (idx in tcAcc.keys.toSortedSet()) {
+                        val e = tcAcc[idx]!!
+                        arr.put(JSONObject()
+                            .put("id", e.id.ifEmpty { "call_" + (arr.length() + 1) })
+                            .put("type", "function")
+                            .put("function", JSONObject()
+                                .put("name", e.name)
+                                .put("arguments", e.args.toString())))
+                    }
+                    TraceLog.log("net", "stream tool_calls=" + arr.length())
+                    onToolCalls(arr)
+                    return
+                }
+                val hEnd = held
+                if (hEnd != null && hEnd.isNotEmpty()) {
+                    val call = ToolKit.parseCall(hEnd.toString())
+                    if (call != null && onToolCalls != null) {
+                        TraceLog.log("net", "stream prompt tool call: " + call.first)
+                        onToolCalls(syntheticCalls(call.first, call.second))
+                        return
+                    }
+                    held = null
+                    sb.append(hEnd)
+                    onDelta(hEnd.toString())
+                }
                 if (sb.isBlank()) { onError("Invalid response from provider", ""); return }
                 TraceLog.log("net", "stream done tokens=" + tokens + " chars=" + sb.length)
                 onDone(sb.toString(), tokens)
@@ -280,8 +364,9 @@ object ChatClient {
                     Store.log("chat HTTP " + code + " — retrying non-streaming once after backoff")
                     try { Thread.sleep(750) } catch (e: Exception) {}
                     try {
-                        val r2 = nonStreaming(p, model, system, history)
-                        onDone(r2.first, r2.second)
+                        val r2 = nonStreaming(p, model, system, history, tools, tail, promptTools, allowPages)
+                        if (r2.calls != null && onToolCalls != null) onToolCalls(r2.calls)
+                        else onDone(r2.content, r2.tokens)
                     } catch (he: HttpErr) {
                         onError(he.status.toString() + " — " + (he.message ?: "error"), sb.toString())
                     } catch (e: Exception) {
@@ -300,12 +385,31 @@ object ChatClient {
         }
     }
 
+    /** A non-streaming result: normal content, or a tool-call round. */
+    class NSResult(val content: String, val calls: JSONArray?, val tokens: Int)
+
+    /** One tool call in OpenAI wire format (prompt mode / non-streaming use). */
+    fun syntheticCalls(name: String, args: JSONObject): JSONArray {
+        return JSONArray().put(JSONObject()
+            .put("id", "call_1").put("type", "function")
+            .put("function", JSONObject().put("name", name).put("arguments", args.toString())))
+    }
+
+    private fun tokensOf(j: JSONObject): Int {
+        val t = j.optJSONObject("usage")?.optInt("total_tokens", -1) ?: -1
+        return if (t > 0) t else -1
+    }
+
     /** Non-streaming chat. Throws HttpErr on any failure (200-with-error included). */
-    private fun nonStreaming(p: Provider, model: String, system: String, history: List<Msg>): Pair<String, Int> {
+    private fun nonStreaming(p: Provider, model: String, system: String, history: List<Msg>,
+                             tools: JSONArray? = null, tail: JSONArray? = null,
+                             promptTools: Boolean = false, allowPages: Boolean = true): NSResult {
+        val vision = CatalogSync.isVision(model)
         val body = JSONObject()
             .put("model", model)
-            .put("messages", historyJson(system, history))
+            .put("messages", historyJson(system, history, tail, vision, allowPages))
             .put("stream", false)
+        if (tools != null) { body.put("tools", tools); body.put("tool_choice", "auto") }
         val r = http().newCall(
             req(p, "/chat/completions", "application/json",
                 body.toString().toByteArray(Charsets.UTF_8))).execute()
@@ -317,15 +421,16 @@ object ChatClient {
                 if (err != null) throw HttpErr(200, err.optString("message").ifEmpty { "provider error" })
                 val choices = j.optJSONArray("choices")
                 if (choices == null || choices.length() == 0) throw HttpErr(200, "empty reply")
-                val content = choices.optJSONObject(0)?.optJSONObject("message")?.optString("content") ?: ""
-                if (content.isEmpty()) throw HttpErr(200, "empty reply")
-                var tokens = -1
-                val usage = j.optJSONObject("usage")
-                if (usage != null) {
-                    val t = usage.optInt("total_tokens", -1)
-                    if (t > 0) tokens = t
+                val msg0 = choices.optJSONObject(0)?.optJSONObject("message")
+                val tcs = msg0?.optJSONArray("tool_calls")
+                if (tcs != null && tcs.length() > 0) return NSResult("", tcs, tokensOf(j))
+                val content = msg0?.optString("content") ?: ""
+                if (promptTools && content.isNotEmpty()) {
+                    val call = ToolKit.parseCall(content)
+                    if (call != null) return NSResult("", syntheticCalls(call.first, call.second), tokensOf(j))
                 }
-                return Pair(content, tokens)
+                if (content.isEmpty()) throw HttpErr(200, "empty reply")
+                return NSResult(content, null, tokensOf(j))
             }
             throw HttpErr(code, providerMsg(bodyText(resp, MAX_BODY)).ifEmpty { "HTTP " + code })
         }
@@ -344,7 +449,10 @@ object ChatClient {
     fun streamAuto(primary: Provider, model: String, auto: Boolean, system: String,
                    history: List<Msg>, flag: StopFlag, onDelta: (String) -> Unit,
                    onSwitch: (String) -> Unit,
-                   onDone: (String, Int) -> Unit, onError: (String, String) -> Unit) {
+                   onDone: (String, Int) -> Unit, onError: (String, String) -> Unit,
+                   tools: JSONArray? = null, tail: JSONArray? = null,
+                   promptTools: Boolean = false, allowPages: Boolean = true,
+                   onToolCalls: ((JSONArray) -> Unit)? = null) {
         val cands = Router.candidates(primary, model, auto)
         var idx = 0
         var authFail: String? = null
@@ -359,6 +467,7 @@ object ChatClient {
             var outcome = ""
             var donePair: Pair<String, Int>? = null
             var errPair: Pair<String, String>? = null
+            var toolArr: JSONArray? = null
             var doneLat = 0L
             var usedKeyIdx = -1
             while (true) {
@@ -375,6 +484,8 @@ object ChatClient {
                 errPair = null
                 streamChat(cand.p, cand.model, system, history, flag, onDelta = onDelta,
                     apiKey = keyStr,
+                    tools = tools, tail = tail, promptTools = promptTools, allowPages = allowPages,
+                    onToolCalls = { c -> toolArr = c },
                     onDone = { full, tokens ->
                         donePair = full to tokens; outcome = "done"
                         doneLat = System.currentTimeMillis() - t0
@@ -397,6 +508,8 @@ object ChatClient {
                             outcome = "fail"
                         }
                     })
+                val tcOut = toolArr
+                if (tcOut != null) { onToolCalls?.invoke(tcOut); return }
                 if (outcome != "next") break
                 // A refused key is not the end of this provider: another key
                 // may still have quota. Same model, next key.

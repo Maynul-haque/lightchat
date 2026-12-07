@@ -1,0 +1,269 @@
+package bd.desertfox.lightchat
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+import java.util.concurrent.TimeUnit
+import java.util.regex.Pattern
+
+/** v1.2.4 wishlist item 18: tool calling. Four launch tools — web search,
+ *  current date/time, calculator, link reader — are offered to the model;
+ *  when it answers with a tool call the app executes it and feeds the result
+ *  back. Two transports: native (the OpenAI-compatible "tools" request field)
+ *  and prompt (the tool list goes into the system prompt and the model is
+ *  asked to answer with one JSON object {"tool": name, "args": {...}} — works
+ *  on any provider that ignores "tools"). No android.* imports so the pure
+ *  parts compile and test on the JVM. */
+object ToolKit {
+    const val MAX_ROUNDS = 3
+    private const val LINK_CHARS = 6000
+    private val WS = Pattern.compile("\\s+")
+    private val TAG = Pattern.compile("<[^>]+>")
+
+    val KNOWN = listOf("web_search", "now", "calculator", "read_link")
+
+    /** The tools as an OpenAI "tools" array. */
+    fun defs(): JSONArray {
+        val arr = JSONArray()
+        fun def(name: String, desc: String, vararg props: Pair<String, String>) {
+            val p = JSONObject()
+            val req = JSONArray()
+            for ((n, d) in props) {
+                p.put(n, JSONObject().put("type", "string").put("description", d))
+                req.put(n)
+            }
+            arr.put(JSONObject().put("type", "function").put("function",
+                JSONObject().put("name", name).put("description", desc)
+                    .put("parameters", JSONObject().put("type", "object")
+                        .put("properties", p).put("required", req))))
+        }
+        def("web_search", "Search the web. Use it for anything recent, time-sensitive, or that you are not certain about.",
+            "query" to "The search query.")
+        def("now", "The current date and time in the device's timezone. Use it whenever the current date or time matters.")
+        def("calculator", "Evaluate an arithmetic expression (+ - * / % ^, parentheses). Use it instead of doing arithmetic in your head.",
+            "expression" to "The expression, e.g. (1250*12)/7")
+        def("read_link", "Fetch a web page and return its readable text. Use it when the user gives a link to read or summarize.",
+            "url" to "The full http(s) URL.")
+        return arr
+    }
+
+    /** Prompt-mode system block: the same four tools described in prose. */
+    fun promptBlock(): String {
+        return ("\n\n[You can use tools. Available: web_search(query) to search the web; now() for the current " +
+            "date and time; calculator(expression) for arithmetic (+ - * / % ^ and parentheses); " +
+            "read_link(url) to fetch a web page's text. To use one, reply with ONLY a JSON object and " +
+            "nothing else: {\"tool\": \"<name>\", \"args\": {<arguments>}}. The app will run it, give you the " +
+            "result, and you then answer the user. If no tool is needed, just answer normally with no JSON.]")
+    }
+
+    /** Parses a prompt-mode reply as a tool call. Only a reply that starts
+     *  with a JSON object naming a known tool counts; anything else is a
+     *  normal answer. Returns (name, args) or null. */
+    fun parseCall(text: String): Pair<String, JSONObject>? {
+        var t = text.trim()
+        if (t.startsWith("```")) {
+            val nl = t.indexOf('\n')
+            if (nl in 1 until t.length - 1) t = t.substring(nl + 1).trim()
+        }
+        if (!(t.startsWith("{") && t.take(60).contains("\"tool\""))) return null
+        val end = t.lastIndexOf('}')
+        if (end <= 0) return null
+        val j = try { JSONObject(t.substring(0, end + 1)) } catch (e: Exception) { return null }
+        val name = j.optString("tool")
+        if (!KNOWN.contains(name)) return null
+        val args = j.optJSONObject("args") ?: JSONObject()
+        return Pair(name, args)
+    }
+
+    /** Runs a native tool_calls array (OpenAI format); returns the result
+     *  texts, one per call, plus a short human label for the chat note. */
+    fun runCalls(calls: JSONArray): Pair<List<String>, String> {
+        val results = ArrayList<String>()
+        val labels = ArrayList<String>()
+        for (i in 0 until calls.length()) {
+            val c = calls.optJSONObject(i) ?: continue
+            val fn = c.optJSONObject("function") ?: continue
+            val name = fn.optString("name")
+            val args = try { JSONObject(fn.optString("arguments")) } catch (e: Exception) { JSONObject() }
+            results.add(execOne(name, args))
+            val shown = when (name) {
+                "web_search" -> args.optString("query")
+                "calculator" -> args.optString("expression")
+                "read_link" -> args.optString("url")
+                else -> ""
+            }
+            labels.add(name + (if (shown.isNotBlank()) "(" + shown.take(60) + ")" else "()"))
+        }
+        if (results.isEmpty()) results.add("error: no usable tool call")
+        return Pair(results, labels.joinToString(", "))
+    }
+
+    /** The messages appended after the history for the next round: the
+     *  assistant's tool_calls message, then one tool result per call. */
+    fun tailFor(calls: JSONArray, results: List<String>, content: String = ""): JSONArray {
+        val t = JSONArray()
+        val am = JSONObject().put("role", "assistant").put("tool_calls", calls)
+        if (content.isNotBlank()) am.put("content", content)
+        t.put(am)
+        for (i in 0 until calls.length()) {
+            val c = calls.optJSONObject(i) ?: continue
+            val fn = c.optJSONObject("function") ?: continue
+            t.put(JSONObject().put("role", "tool")
+                .put("tool_call_id", c.optString("id", "call_" + (i + 1)))
+                .put("name", fn.optString("name"))
+                .put("content", results.getOrNull(i) ?: "error: missing result"))
+        }
+        return t
+    }
+
+    private fun execOne(name: String, args: JSONObject): String {
+        return try {
+            when (name) {
+                "web_search" -> {
+                    val q = args.optString("query").trim()
+                    if (q.isEmpty()) "error: empty query"
+                    else {
+                        val rs = WebSearch.search(q)
+                        if (rs.isEmpty()) "No results found for this query."
+                        else {
+                            val sb = StringBuilder()
+                            for ((i, r) in rs.withIndex()) {
+                                sb.append("[").append(i + 1).append("] ").append(r.title).append("\n")
+                                if (r.snippet.isNotEmpty()) sb.append(r.snippet).append("\n")
+                                sb.append("URL: ").append(r.url).append("\n")
+                            }
+                            sb.toString()
+                        }
+                    }
+                }
+                "now" -> {
+                    val tz = TimeZone.getDefault()
+                    val df = SimpleDateFormat("EEEE, d MMMM yyyy, h:mm a", Locale.US)
+                    df.timeZone = tz
+                    val off = tz.getOffset(System.currentTimeMillis())
+                    val hrs = off / 3_600_000
+                    val mins = Math.abs(off) / 60_000 % 60
+                    df.format(Date()) + String.format(Locale.US, " (GMT%s%d:%02d)",
+                        if (hrs >= 0) "+" else "-", Math.abs(hrs), mins)
+                }
+                "calculator" -> {
+                    val e = args.optString("expression").trim()
+                    val v = Calc.eval(e)
+                    if (v == null) "error: could not parse the expression"
+                    else e + " = " + v
+                }
+                "read_link" -> readLink(args.optString("url"))
+                else -> "error: unknown tool '" + name + "'"
+            }
+        } catch (e: Exception) {
+            "error: " + (e.message ?: e.javaClass.simpleName)
+        }
+    }
+
+    /** Fetches a page's readable text. Local/private hosts are refused. */
+    fun readLink(rawUrl: String): String {
+        val u = rawUrl.trim()
+        if (u.isEmpty()) return "error: no url"
+        if (!(u.startsWith("http://") || u.startsWith("https://")))
+            return "error: only http(s) links can be read"
+        val host = try { java.net.URI(u).host?.lowercase() ?: "" } catch (e: Exception) { "" }
+        if (host.isEmpty()) return "error: invalid url"
+        val bad = host == "localhost" || host.startsWith("127.") || host.startsWith("10.") ||
+            host.startsWith("192.168.") || Regex("^172\\.(1[6-9]|2[0-9]|3[01])\\.").containsMatchIn(host)
+        if (bad) return "error: local addresses cannot be read"
+        return try {
+            val req = okhttp3.Request.Builder().url(u)
+                .header("User-Agent", "LightChat/" + BuildInfo.VERSION_NAME)
+                .header("Accept", "text/html,application/xhtml+xml,text/plain").get().build()
+            val call = ChatClient.sharedClient().newCall(req)
+            call.timeout().timeout(15000, TimeUnit.MILLISECONDS)
+            val r = call.execute()
+            r.use { resp ->
+                if (resp.code != 200) return "HTTP " + resp.code + " — could not read the page"
+                val body = resp.body?.string() ?: return "error: empty page"
+                var text = if (body.length > 512 * 1024) body.substring(0, 512 * 1024) else body
+                if ((resp.header("Content-Type") ?: "").contains("html")) text = stripHtml(text)
+                text = WS.matcher(text.trim()).replaceAll(" ")
+                if (text.isEmpty()) return "error: the page has no readable text (it may need JavaScript)"
+                if (text.length > LINK_CHARS) text.substring(0, LINK_CHARS) + " […] text truncated" else text
+            }
+        } catch (e: Exception) {
+            "error: could not fetch the page (" + (e.message ?: e.javaClass.simpleName) + ")"
+        }
+    }
+
+    fun stripHtml(html: String): String {
+        var t = TAG.matcher(html).replaceAll(" ")
+        t = t.replace("&amp;", "&").replace("&quot;", "\"").replace("&#39;", "'")
+            .replace("&lt;", "<").replace("&gt;", ">").replace("&nbsp;", " ")
+        return t
+    }
+
+    /** Recursive-descent arithmetic: + - * / % ^ (and × ÷), parentheses,
+     *  unary minus, decimals. Returns null on any parse or zero-division. */
+    object Calc {
+        fun eval(src: String): String? {
+            val s = src.replace("_", "").replace(",", "").filterNot { it.isWhitespace() }
+            val p = Parser(s)
+            val v = p.parse() ?: return null
+            if (!p.atEnd()) return null
+            if (v.isNaN() || v.isInfinite()) return null
+            return if (v == Math.floor(v) && Math.abs(v) < 1e15) v.toLong().toString()
+            else String.format(Locale.US, "%.10g", v).trimEnd('0').trimEnd('.')
+        }
+
+        private class Parser(val s: String) {
+            var i = 0
+            fun atEnd(): Boolean = i >= s.length
+            fun parse(): Double? = expr()
+            fun expr(): Double? {
+                var v = term() ?: return null
+                while (i < s.length && (s[i] == '+' || s[i] == '-')) {
+                    val op = s[i]; i++
+                    val r = term() ?: return null
+                    v = if (op == '+') v + r else v - r
+                }
+                return v
+            }
+            fun term(): Double? {
+                var v = unary() ?: return null
+                while (i < s.length && (s[i] == '*' || s[i] == '/' || s[i] == '%' || s[i] == '×' || s[i] == '÷')) {
+                    val op = s[i]; i++
+                    val r = unary() ?: return null
+                    v = when (op) {
+                        '*', '×' -> v * r
+                        '/', '÷' -> if (r == 0.0) return null else v / r
+                        else -> if (r == 0.0) return null else v % r
+                    }
+                }
+                return v
+            }
+            fun unary(): Double? {
+                if (i < s.length && s[i] == '-') { i++; val v = unary() ?: return null; return -v }
+                if (i < s.length && s[i] == '+') { i++; return unary() }
+                return power()
+            }
+            fun power(): Double? {
+                val base = atom() ?: return null
+                if (i < s.length && s[i] == '^') { i++; val e = unary() ?: return null; return Math.pow(base, e) }
+                return base
+            }
+            fun atom(): Double? {
+                if (i < s.length && s[i] == '(') {
+                    i++
+                    val v = expr() ?: return null
+                    if (i >= s.length || s[i] != ')') return null
+                    i++
+                    return v
+                }
+                val st = i
+                while (i < s.length && (s[i].isDigit() || s[i] == '.')) i++
+                if (i == st) return null
+                return s.substring(st, i).toDoubleOrNull()
+            }
+        }
+    }
+}
