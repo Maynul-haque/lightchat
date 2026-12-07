@@ -37,9 +37,7 @@ object PdfPages {
                             val scale = if (m <= dim / 2) 2f else dim / m
                             val bw = Math.max(1, (w * scale).toInt())
                             val bh = Math.max(1, (h * scale).toInt())
-                            val bmp = // v1.2.8 efficiency: RGB_565 halves the page bitmap (an opaque page
-                            // needs no alpha); JPEG output is identical.
-                            Bitmap.createBitmap(bw, bh, Bitmap.Config.RGB_565)
+                            val bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
                             Canvas(bmp).drawColor(Color.WHITE)
                             pg.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
                             val f = File(outDir, attId + "_p" + (i + 1) + ".jpg")
