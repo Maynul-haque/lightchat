@@ -58,6 +58,7 @@ class SettingsActivity : Activity() {
         val scroll = ScrollView(this)
         scroll.setBackgroundColor(Ui.BG)
         setContentView(scroll)
+        EdgeToEdge.fit(scroll)
         Ui.statusBar(this)
 
         val root = LinearLayout(this)

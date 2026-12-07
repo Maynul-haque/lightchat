@@ -30,6 +30,7 @@ class RoutingActivity : Activity() {
         root.orientation = LinearLayout.VERTICAL
         root.setBackgroundColor(Ui.BG)
         setContentView(root)
+        EdgeToEdge.fit(root)
         Ui.statusBar(this)
         val bar = LinearLayout(this)
         bar.orientation = LinearLayout.HORIZONTAL

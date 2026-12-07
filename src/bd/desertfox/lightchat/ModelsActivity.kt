@@ -54,6 +54,7 @@ class ModelsActivity : Activity() {
         root.orientation = LinearLayout.VERTICAL
         root.setBackgroundColor(Ui.BG)
         setContentView(root)
+        EdgeToEdge.fit(root)
         Ui.statusBar(this)
 
         val head = LinearLayout(this)

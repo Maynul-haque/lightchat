@@ -22,6 +22,7 @@ class OnboardingActivity : Activity() {
         root.orientation = LinearLayout.VERTICAL
         root.setBackgroundColor(Ui.BG)
         setContentView(root)
+        EdgeToEdge.fit(root)
         Ui.statusBar(this)
         val pad = Ui.dp(this, 24)
         root.setPadding(pad, pad * 2, pad, pad)

@@ -31,6 +31,7 @@ class LogsActivity : Activity() {
         root.orientation = LinearLayout.VERTICAL
         root.setBackgroundColor(Ui.BG)
         setContentView(root)
+        EdgeToEdge.fit(root)
 
         val bar = LinearLayout(this)
         bar.orientation = LinearLayout.HORIZONTAL

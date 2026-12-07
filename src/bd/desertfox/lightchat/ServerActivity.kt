@@ -86,6 +86,7 @@ class ServerActivity : Activity() {
         root.orientation = LinearLayout.VERTICAL
         root.setBackgroundColor(Ui.BG)
         setContentView(root)
+        EdgeToEdge.fit(root)
         Ui.statusBar(this)
         root.addView(header("Server",
             "This phone becomes an OpenAI- and Anthropic-compatible API on your Wi-Fi"))

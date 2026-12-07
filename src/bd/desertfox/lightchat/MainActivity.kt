@@ -193,6 +193,7 @@ class MainActivity : Activity() {
         val root = FrameLayout(this)
         root.setBackgroundColor(Ui.BG)
         setContentView(root)
+        EdgeToEdge.fit(root)
 
         content = LinearLayout(this)
         content.orientation = LinearLayout.VERTICAL
