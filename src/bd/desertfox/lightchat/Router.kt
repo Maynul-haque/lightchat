@@ -60,6 +60,7 @@ object Router {
     /** The auto chain: the conversation's pair first, then the primary's other
      *  models, then every other enabled keyed provider by strategy. Capped. */
     fun candidates(primary: Provider, model: String, auto: Boolean): List<Candidate> {
+        sweep()
         resetDay()
         val out = ArrayList<Candidate>()
         out.add(Candidate(primary, model))
@@ -170,6 +171,14 @@ object Router {
             }
             c.p.keyUsed[keyIdx]++
         }
+    }
+
+    /** P1-3: expired cooldown entries used to sit in the maps forever. Drop
+     *  them before every routing decision so the state stays small. */
+    fun sweep(nowMs: Long = System.currentTimeMillis()) {
+        for (e in modelCool.entries) if (e.value <= nowMs) modelCool.remove(e.key)
+        for (e in providerCool.entries) if (e.value <= nowMs) providerCool.remove(e.key)
+        for (e in keyCool.entries) if (e.value <= nowMs) keyCool.remove(e.key)
     }
 
     fun isCool(c: Candidate): Boolean {

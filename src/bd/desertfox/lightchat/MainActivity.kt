@@ -85,6 +85,7 @@ class MainActivity : Activity() {
         try {
             TraceLog.log("app", "Store.load start")
             Store.load(this)
+            Router.resetDay()   // P1-3: daily counters roll even before any chat is sent
         Ui.applyTheme(Store.settings.theme, this)   // v1.2.6 item 21: open in the saved palette
         Ui.markBuilt(this)
             TraceLog.log("app", "Store.load done providers=" + Store.providers.size +
