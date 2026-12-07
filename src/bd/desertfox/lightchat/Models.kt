@@ -193,6 +193,9 @@ class Msg(val role: String, var content: String, val ts: Long, var tokens: Int =
     /** v1.2.1: web-search sources for this message, one "title<US>url" per
      *  entry — makes the [1]-style citations in the text tappable. */
     val srcs: MutableList<String> = ArrayList()
+    /** Wishlist item 6: set on a user message sent while offline; flushOutbox
+     *  clears it and streams the reply when connectivity returns. */
+    var queued: Boolean = false
     fun toJson(): JSONObject {
         val o = JSONObject()
         o.put("role", role)
@@ -209,6 +212,7 @@ class Msg(val role: String, var content: String, val ts: Long, var tokens: Int =
             for (at in atts) a.put(at.toJson())
             o.put("atts", a)
         }
+        if (queued) o.put("queued", true)
         return o
     }
 
@@ -216,6 +220,7 @@ class Msg(val role: String, var content: String, val ts: Long, var tokens: Int =
         fun from(j: JSONObject): Msg {
             val m = Msg(j.optString("role"), j.optString("content"),
                 j.optLong("ts"), j.optInt("tokens", 0))
+            m.queued = j.optBoolean("queued", false)
             val aa = j.optJSONArray("atts")
             // P0-2: one bad attachment entry must not kill the whole message.
             if (aa != null) for (i in 0 until aa.length()) {

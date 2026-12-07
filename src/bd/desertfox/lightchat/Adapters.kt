@@ -272,6 +272,18 @@ class ChatAdapter(private val act: MainActivity, private val conv: Conversation)
             if (m.atts.isNotEmpty()) lp.setMargins(0, Ui.dp(act, 8), 0, Ui.dp(act, 2))
             bubble.addView(tv, lp)
         }
+        // Wishlist item 6: an offline-send shows a small queued hint inside
+        // the bubble until the network flushes it.
+        if (m.queued) {
+            val q = TextView(act)
+            q.text = "\u23F3 Queued \u2014 no network yet"
+            q.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            q.setTextColor(0xB3FFFFFF.toInt())
+            val qlp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            qlp.setMargins(Ui.dp(act, 2), Ui.dp(act, 4), 0, 0)
+            bubble.addView(q, qlp)
+        }
         val lp = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         lp.gravity = Gravity.END

@@ -4,6 +4,9 @@ import android.app.Activity
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -106,6 +109,22 @@ class MainActivity : Activity() {
             // whatever was loaded; the trace says what failed.
             TraceLog.log("app", "Store.load FAILED: " + e.javaClass.simpleName +
                 ": " + (e.message ?: ""))
+        }
+        // Wishlist item 6: watch connectivity so an offline-send auto-flushes
+        // the moment the network returns (the app only holds one callback
+        // while it is open, no polling, no battery cost).
+        try {
+            val cm = getSystemService(ConnectivityManager::class.java)
+            if (cm != null) {
+                val cb = object : ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(n: Network) { postFlush() }
+                    override fun onLost(n: Network) { postFlush() }
+                }
+                cm.registerDefaultNetworkCallback(cb)
+                netWatch = cb
+            }
+        } catch (e: Exception) {
+            TraceLog.log("net", "watcher failed: " + e.javaClass.simpleName)
         }
         val ver = try { packageManager.getPackageInfo(packageName, 0).versionName } catch (e: Exception) { "?" }
         Store.log("app start v" + ver)
@@ -1213,6 +1232,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        try { netWatch?.let { w -> getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(w) } } catch (e: Exception) {}
         stopSpeech()
         super.onDestroy()
     }
@@ -1519,6 +1539,51 @@ class MainActivity : Activity() {
 
     // ---- sending / streaming ----
 
+    // Wishlist item 6: offline queue. netUp is refreshed by the system
+    // network watcher; a send with no connectivity is stored with queued=true
+    // (the bubble shows a hint), and flushOutbox streams the reply the
+    // moment the network is back. The watcher is registered in onCreate and
+    // unregistered in onDestroy, so it costs nothing while the app is closed.
+    private var netUp = true
+    private var netWatch: ConnectivityManager.NetworkCallback? = null
+
+    private fun netUp(): Boolean {
+        return try {
+            val cm = getSystemService(ConnectivityManager::class.java) ?: return true
+            val n = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(n) ?: return false
+            // INTERNET only, not VALIDATED: a captive-portal-less phone on a
+            // slow or rate-limited link still gets to try the real send, and
+            // a real failure shows its own error with a retry.
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+        } catch (e: Exception) { true }
+    }
+
+    private fun postFlush() {
+        runOnUiThread {
+            netUp = netUp()
+            if (netUp) flushOutbox()
+        }
+    }
+
+    /** Wishlist item 6: send every queued (offline) user message once the
+     *  network is back. The stream carries the whole chat history anyway, so
+     *  all queued rows of one chat go out in a single reply request; older
+     *  chats wait until their turn (one chat per flush, no parallel streams). */
+    private fun flushOutbox() {
+        if (isStreaming()) return
+        val c = Store.chats.firstOrNull { ch -> ch.messages.any { it.role == "user" && it.queued } } ?: return
+        if (conv !== c) {
+            openConversation(c)
+            if (conv !== c) return   // openConversation refused (streaming race)
+        }
+        for (m in c.messages) if (m.role == "user") m.queued = false
+        Store.save()
+        renderChat()
+        startStream()
+        TraceLog.log("queue", "flushed chat " + c.id)
+    }
+
     private fun onSend() {
         val t = input.text.toString().trim()
         if ((t.isEmpty() && pendingAtts.isEmpty()) || isStreaming()) return
@@ -1546,6 +1611,16 @@ class MainActivity : Activity() {
         c.messages.add(m)
         Store.touch(c)
         renderChat()
+        if (!netUp()) {
+            // Wishlist item 6: no network — hold the message in the outbox
+            // instead of failing; flushOutbox sends it when connectivity is
+            // back. The text and any attachments are already saved above.
+            m.queued = true
+            Store.save()
+            renderChat()
+            Ui.toast(this, "No network \u2014 message queued, sends when you're back online")
+            return
+        }
         startStream(doSearch, if (doSearch) t else "")
     }
 
@@ -1946,6 +2021,10 @@ class MainActivity : Activity() {
         refreshSidebar()
         chatAdapter?.notifyDataSetChanged()
         updateToolbar()
+        // Wishlist item 6: a message queued while offline goes out as soon as
+        // the app is back in front with a working network.
+        netUp = netUp()
+        if (netUp) flushOutbox()
     }
 
     override fun onPause() {
