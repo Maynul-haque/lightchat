@@ -303,15 +303,38 @@ object ChatClient {
                 }
                 var failed = false
                 val source = r.body!!.source()
+                // P1-8: per the SSE spec, consecutive `data:` lines accumulate
+                // until a blank line and the joined payload is ONE event;
+                // `event:`/`id:` fields and comment lines are ignored as
+                // before (the Responses dialect is told apart by the JSON's
+                // own type field).
+                val dataBuf = StringBuilder()
                 loop@ while (true) {
                     if (flag.stop.get()) break
                     val line = try { source.readUtf8Line() } catch (e: Exception) {
                         if (flag.stop.get()) break@loop else throw e
                     }
-                    if (line == null) break
-                    if (!line.startsWith("data:")) continue
-                    val payload = line.substring(5).trim()
-                    if (payload == "[DONE]") break
+                    var event: String
+                    if (line == null) {
+                        // P1-8: some servers omit the final blank line — flush.
+                        if (dataBuf.isEmpty()) break
+                        event = dataBuf.toString().trim()
+                        dataBuf.setLength(0)
+                        if (event.isEmpty() || event == "[DONE]") break
+                    } else if (line.startsWith("data:")) {
+                        dataBuf.append(line.substring(5).trim()).append('\n')
+                        continue
+                    } else if (line.isNotEmpty()) {
+                        continue // event:/id:/retry/comment lines
+                    } else {
+                        // blank line ends the event
+                        val p = dataBuf.toString().trim()
+                        dataBuf.setLength(0)
+                        if (p.isEmpty()) continue
+                        if (p == "[DONE]") break
+                        event = p
+                    }
+                    val payload = event
                     if (!sawFirstChunk) {
                         sawFirstChunk = true
                         TraceLog.log("net", "stream first chunk")
