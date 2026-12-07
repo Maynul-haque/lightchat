@@ -87,6 +87,31 @@ fun main() {
         check("price-default", old.estPricePerM == 0.0)
     }
 
+    // 11. pinned round-trip (wishlist item 2)
+    run {
+        val c = Conversation("i1", "t", "p", "m", 1L, 2L)
+        check("pinned-default", !c.pinned)
+        c.pinned = true
+        val back = Conversation.from(c.toJson())
+        check("pinned-roundtrip", back.pinned)
+        val j = c.toJson(); j.remove("pinned")
+        check("pinned-old-config", !Conversation.from(j).pinned)
+    }
+    // 12. markdown export shape (wishlist item 2)
+    run {
+        val c = Conversation("i2", "My Chat! v2 (beta)", "p", "model-x", 1L, 2L)
+        c.messages.add(Msg("user", "hello world", 1L))
+        c.messages.add(Msg("assistant", "**hi** there", 2L, 42))
+        val md = ChatExport.markdown(c, java.util.Date(0))
+        check("md-title", md.startsWith("# My Chat! v2 (beta)"))
+        check("md-you", md.contains("## You\n\nhello world"))
+        check("md-assistant", md.contains("## Assistant\n\n**hi** there"))
+        check("md-blank-skip", !md.contains("## Note"))
+        check("md-stamp", md.contains("Exported 1970-01-01"))
+        check("slug", ChatExport.slug("My Chat! v2 (beta)") == "my-chat-v2-beta")
+        check("slug-fallback", ChatExport.slug("!!!") == "chat")
+    }
+
     println("TestMain13 TOTAL: $n PASS, ${n - ok} FAIL")
     if (ok < n) throw RuntimeException("test failures")
 }

@@ -249,7 +249,9 @@ class Conversation(
     val createdAt: Long,
     var updatedAt: Long,
     val messages: MutableList<Msg> = ArrayList(),
-    var folderId: String = ""
+    var folderId: String = "",
+    /** v1.2.10 item 2: pinned chats hold a section at the top of the sidebar. */
+    var pinned: Boolean = false
 ) {
     fun toJson(): JSONObject {
         val o = JSONObject()
@@ -260,6 +262,7 @@ class Conversation(
         o.put("createdAt", createdAt)
         o.put("updatedAt", updatedAt)
         o.put("folderId", folderId)
+        o.put("pinned", pinned)
         val a = JSONArray()
         // P1-7: blank assistant placeholders (streaming that never produced
         // text, or a stream interrupted before any text) are never persisted.
@@ -283,6 +286,8 @@ class Conversation(
                 j.optString("modelId"), j.optLong("createdAt"), j.optLong("updatedAt"), l)
             // Old chats.json files have no "folderId" — they load as unfiled.
             c.folderId = j.optString("folderId", "")
+            // v1.2.10 item 2: old chats.json files have no "pinned" — false.
+            c.pinned = j.optBoolean("pinned", false)
             return c
         }
     }

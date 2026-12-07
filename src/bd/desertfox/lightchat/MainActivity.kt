@@ -25,6 +25,12 @@ class MainActivity : Activity() {
 
     private lateinit var content: LinearLayout
     private lateinit var chatList: ListView
+    // v1.2.10 item 2: in-chat search state.
+    private var searchBar: LinearLayout? = null
+    private var searchEt: EditText? = null
+    private var searchLabel: TextView? = null
+    private val searchHits = ArrayList<Int>()
+    private var searchIdx = -1
     private lateinit var emptyState: LinearLayout
     private lateinit var input: EditText
     private lateinit var sendBtn: TextView
@@ -234,6 +240,57 @@ class MainActivity : Activity() {
         modelBtn.setOnClickListener { openModelPicker() }
         bar.addView(modelBtn, Toolbar.LayoutParams(
             Ui.dp(this, 210), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER))
+
+        // v1.2.10 item 2: in-chat search toggle, top-right of the bar.
+        val chatSearchBtn = Ui.tv(this, "🔍", 17f, Ui.TEXT)
+        chatSearchBtn.gravity = Gravity.CENTER
+        chatSearchBtn.contentDescription = "Search in chat"
+        chatSearchBtn.setOnClickListener { toggleChatSearch() }
+        bar.addView(chatSearchBtn, Toolbar.LayoutParams(
+            Ui.dp(this, 44), ViewGroup.LayoutParams.MATCH_PARENT,
+            Gravity.END or Gravity.CENTER_VERTICAL))
+
+        // v1.2.10 item 2: the inline search row — sits above the message
+        // list, jumps through matches with ‹ ›.
+        val sb = LinearLayout(this)
+        sb.orientation = LinearLayout.HORIZONTAL
+        sb.gravity = Gravity.CENTER_VERTICAL
+        sb.setBackgroundColor(Ui.SURFACE)
+        sb.setPadding(Ui.dp(this, 10), Ui.dp(this, 4), Ui.dp(this, 10), Ui.dp(this, 4))
+        val et = EditText(this)
+        et.hint = "Search in chat"
+        et.setHintTextColor(Ui.DIM)
+        et.setTextColor(Ui.TEXT)
+        et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+        et.background = Ui.round(Ui.INPUT_BG, 10f)
+        et.isSingleLine = true
+        et.setPadding(Ui.dp(this, 10), Ui.dp(this, 6), Ui.dp(this, 10), Ui.dp(this, 6))
+        sb.addView(et, LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val lab = Ui.tv(this, "", 12f, Ui.DIM)
+        lab.setPadding(Ui.dp(this, 8), 0, 0, 0)
+        sb.addView(lab)
+        fun sIcon(g: String, onClick: () -> Unit) {
+            val t = Ui.tv(this, g, 16f, Ui.TEXT)
+            t.gravity = Gravity.CENTER
+            t.setPadding(Ui.dp(this, 8), 0, Ui.dp(this, 8), 0)
+            t.setOnClickListener { onClick() }
+            sb.addView(t)
+        }
+        sIcon("‹") { jumpMatch(-1) }
+        sIcon("›") { jumpMatch(1) }
+        sIcon("✕") { toggleChatSearch() }
+        et.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) { runChatSearch() }
+            override fun afterTextChanged(s: android.text.Editable?) {}
+        })
+        searchBar = sb
+        searchEt = et
+        searchLabel = lab
+        sb.visibility = View.GONE
+        content.addView(sb, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         // Chat list
         chatList = ListView(this)
@@ -644,19 +701,67 @@ class MainActivity : Activity() {
         hideKeyboard()
     }
 
+    /** v1.2.10 item 2: show or hide the in-chat search row. */
+    fun toggleChatSearch() {
+        val sb = searchBar ?: return
+        if (sb.visibility == View.VISIBLE) {
+            sb.visibility = View.GONE
+            searchHits.clear(); searchIdx = -1
+            searchLabel?.text = ""
+            searchEt?.setText("")
+            hideKeyboard()
+        } else {
+            sb.visibility = View.VISIBLE
+            searchEt?.requestFocus()
+        }
+    }
+
+    /** v1.2.10 item 2: re-scan the open chat for the typed text. Adapter
+     *  positions ARE message indices, so setSelection jumps exactly. */
+    fun runChatSearch() {
+        val c = conv ?: return
+        val q = (searchEt?.text?.toString() ?: "").trim().lowercase()
+        searchHits.clear(); searchIdx = -1
+        if (q.isNotEmpty()) {
+            for (i in c.messages.indices)
+                if (c.messages[i].content.lowercase().contains(q)) searchHits.add(i)
+        }
+        if (searchHits.isEmpty()) {
+            searchLabel?.text = if (q.isEmpty()) "" else "0"
+            return
+        }
+        jumpMatch(0)
+    }
+
+    /** v1.2.10 item 2: next (step 1) or previous (step -1) match. */
+    fun jumpMatch(step: Int) {
+        if (searchHits.isEmpty()) return
+        val n = searchHits.size
+        searchIdx = ((searchIdx + step) % n + n) % n
+        chatList.setSelection(searchHits[searchIdx])
+        searchLabel?.text = (searchIdx + 1).toString() + "/" + n
+    }
+
     fun chatMenu(c: Conversation) {
-        val items = arrayOf("Rename", "Move to folder…", "Delete")
+        // v1.2.10 item 2: pin/unpin and export join the chat menu.
+        val items = arrayOf("Rename", "Move to folder…",
+            if (c.pinned) "Unpin" else "Pin", "Export chat…", "Delete")
         Dialogs.beautify(android.app.AlertDialog.Builder(this)
             .setTitle(c.title.ifBlank { "(untitled)" })
             .setItems(items) { _, which ->
-            if (which == 0) {
-                Dialogs.input(this, "Rename chat", c.title) { t ->
+            when (which) {
+                0 -> Dialogs.input(this, "Rename chat", c.title) { t ->
                     if (t.isNotEmpty()) { c.title = t; Store.save(); refreshSidebar() }
                 }
-            } else if (which == 1) {
-                moveChatToFolder(c)
-            } else {
-                Dialogs.confirm(this, "Delete chat", "Delete \"" + c.title.ifBlank { "(untitled)" } + "\"?", "Delete") {
+                1 -> moveChatToFolder(c)
+                2 -> {
+                    c.pinned = !c.pinned
+                    Store.save()
+                    refreshSidebar()
+                    Ui.toast(this, if (c.pinned) "Pinned" else "Unpinned")
+                }
+                3 -> exportMenu(c)
+                else -> Dialogs.confirm(this, "Delete chat", "Delete \"" + c.title.ifBlank { "(untitled)" } + "\"?", "Delete") {
                     for (mm in c.messages) Attachments.deleteAtts(mm.atts)
                     Store.chats.remove(c)
                     if (conv === c) conv = null
@@ -666,6 +771,103 @@ class MainActivity : Activity() {
                 }
             }
             }.setNegativeButton("Cancel", null).show())
+    }
+
+    /** v1.2.10 item 2: pick the export format for a whole chat. */
+    private fun exportMenu(c: Conversation) {
+        Dialogs.beautify(android.app.AlertDialog.Builder(this)
+            .setTitle("Export \"" + c.title.ifBlank { "(untitled)" } + "\" as…")
+            .setItems(arrayOf("Markdown (.md)", "PDF")) { _, w ->
+                if (w == 0) exportChatMarkdown(c) else exportChatPdf(c)
+            }
+            .setNegativeButton("Cancel", null).show())
+    }
+
+    /** v1.2.10 item 2: the whole chat as a .md file in Downloads. */
+    private fun exportChatMarkdown(c: Conversation) {
+        try {
+            val name = System.currentTimeMillis().toString() + "_" +
+                ChatExport.slug(c.title) + ".md"
+            val f = java.io.File(OutputKit.downloadsDir(this), name)
+            f.writeText(ChatExport.markdown(c, java.util.Date()))
+            Ui.toast(this, "Saved " + f.name)
+            Store.log("chat exported: " + f.name + " " + Attachments.sizeLabel(f.length()))
+        } catch (e: Exception) { Ui.toast(this, "Export failed: " + e.message) }
+    }
+
+    /** v1.2.10 item 2: the whole chat as a paginated PDF (built-in
+     *  PdfDocument, no library — the app stays lightweight). Long messages
+     *  continue line-by-line across pages instead of being clipped. */
+    private fun exportChatPdf(c: Conversation) {
+        try {
+            val W = 595; val H = 842; val M = 40f
+            val doc = android.graphics.pdf.PdfDocument()
+            var pageNo = 0
+            var page: android.graphics.pdf.PdfDocument.Page? = null
+            var canvas: android.graphics.Canvas? = null
+            var y = 0f
+            fun newPage() {
+                page?.let { doc.finishPage(it) }
+                pageNo++
+                page = doc.startPage(
+                    android.graphics.pdf.PdfDocument.PageInfo.Builder(W, H, pageNo).create())
+                canvas = page!!.canvas
+                y = M
+            }
+            val tp = android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+            fun place(text: String, bold: Boolean, size: Float, color: Int, gap: Float) {
+                if (text.isEmpty()) return
+                tp.typeface = if (bold) android.graphics.Typeface.DEFAULT_BOLD
+                    else android.graphics.Typeface.DEFAULT
+                tp.textSize = size
+                tp.color = color
+                val sl = android.text.StaticLayout.Builder
+                    .obtain(text, 0, text.length, tp, (W - 2 * M).toInt())
+                    .setAlignment(android.text.Layout.Alignment.ALIGN_NORMAL)
+                    .setLineSpacing(2f, 1.0f).build()
+                var line = 0
+                while (line < sl.lineCount) {
+                    if (page == null || y > H - M - 12f) newPage()
+                    var fit = 1
+                    while (line + fit < sl.lineCount &&
+                        y + (sl.getLineBottom(line + fit) - sl.getLineTop(line)) <= H - M) fit++
+                    val top = sl.getLineTop(line)
+                    val bottom = sl.getLineBottom(line + fit - 1)
+                    canvas!!.save()
+                    canvas!!.translate(M, y - top)
+                    canvas!!.clipRect(0f, top.toFloat(), (W - 2 * M).toFloat(), bottom.toFloat())
+                    sl.draw(canvas)
+                    canvas!!.restore()
+                    y += (bottom - top) + 4f
+                    line += fit
+                }
+                y += gap
+            }
+            place(c.title.ifBlank { "Chat" }, true, 14f, 0xFF111111.toInt(), 10f)
+            val stamp = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US)
+                .format(java.util.Date())
+            place("Exported " + stamp +
+                (if (c.modelId.isNotBlank()) " · model " + c.modelId else ""),
+                false, 9f, 0xFF666666.toInt(), 12f)
+            for (m in c.messages) {
+                if (m.content.isBlank()) continue
+                when (m.role) {
+                    "user" -> { place("You", true, 10f, 0xFF111111.toInt(), 2f)
+                        place(m.content, false, 10f, 0xFF222222.toInt(), 8f) }
+                    "assistant" -> { place("Assistant", true, 10f, 0xFF111111.toInt(), 2f)
+                        place(m.content, false, 10f, 0xFF222222.toInt(), 8f) }
+                    else -> place(m.content, false, 9f, 0xFF888888.toInt(), 6f)
+                }
+            }
+            doc.finishPage(page!!)
+            val name = System.currentTimeMillis().toString() + "_" +
+                ChatExport.slug(c.title) + ".pdf"
+            val f = java.io.File(OutputKit.downloadsDir(this), name)
+            f.outputStream().use { doc.writeTo(it) }
+            doc.close()
+            Ui.toast(this, "Saved " + f.name)
+            Store.log("chat exported: " + f.name + " " + Attachments.sizeLabel(f.length()))
+        } catch (e: Exception) { Ui.toast(this, "Export failed: " + e.message) }
     }
 
     /** Move a chat into a folder (or back to unfiled). No reordering: the
@@ -753,15 +955,22 @@ class MainActivity : Activity() {
             for (c in hits) rows.add(SidebarRow.Chat(c))
             return rows
         }
+        // v1.2.10 item 2: pinned chats hold a section at the very top and
+        // leave their normal folder/unfiled position.
+        val pinned = Store.chats.filter { it.pinned }
+        if (pinned.isNotEmpty()) {
+            rows.add(SidebarRow.Header("Pinned (" + pinned.size + ")"))
+            for (c in pinned) rows.add(SidebarRow.Chat(c))
+        }
         for (f in Store.folders) {
-            val inFolder = Store.chats.filter { it.folderId == f.id }
+            val inFolder = Store.chats.filter { it.folderId == f.id && !it.pinned }
             val expanded = !collapsedFolders.contains(f.id)
             rows.add(SidebarRow.FolderHead(f, expanded, inFolder.size))
             if (expanded) for (c in inFolder) rows.add(SidebarRow.Chat(c))
         }
         var lastLabel: String? = null
         for (c in Store.chats) {
-            if (c.folderId.isNotEmpty()) continue
+            if (c.folderId.isNotEmpty() || c.pinned) continue
             val label = dateGroupLabel(c.updatedAt)
             if (label != lastLabel) {
                 rows.add(SidebarRow.Header(label))

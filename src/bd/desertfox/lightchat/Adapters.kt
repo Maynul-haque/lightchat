@@ -718,7 +718,9 @@ class ChatsAdapter(private val act: MainActivity) : BaseAdapter() {
             it.setPadding(Ui.dp(act, 16), Ui.dp(act, 8), Ui.dp(act, 12), Ui.dp(act, 8))
         }
         root.removeAllViews()
-        val title = Ui.tv(act, c.title.ifBlank { "(untitled)" }, 15f, Ui.TEXT)
+        // v1.2.10 item 2: pinned chats carry a pin marker.
+        val title = Ui.tv(act,
+            (if (c.pinned) "📌 " else "") + c.title.ifBlank { "(untitled)" }, 15f, Ui.TEXT)
         title.maxLines = 1
         title.ellipsize = TextUtils.TruncateAt.END
         root.addView(title)
