@@ -7,8 +7,8 @@ import org.json.JSONObject
  *  build.sh must be kept in sync (aapt2 link --version-code/--version-name);
  *  ChatClient.USER_AGENT and the Settings About line read this constant. */
 object BuildInfo {
-    const val VERSION_NAME = "1.2.1"
-    const val VERSION_CODE = 24
+    const val VERSION_NAME = "1.2.3"
+    const val VERSION_CODE = 26
 }
 
 class Provider(
@@ -36,6 +36,9 @@ class Provider(
     /** v1.2.0: per-key daily usage, parallel to keys (keyUsed[i] counts key i). */
     val keyUsed: MutableList<Int> = ArrayList()
     val keyDay: MutableList<String> = ArrayList()
+    /** v1.2.3: optional per-key label ("which account is this key from"),
+     *  parallel to keys; null when a key has no label. */
+    val keyLabels: MutableList<String?> = ArrayList()
 
     /** First key — every existing caller keeps working unchanged. */
     var apiKey: String
@@ -55,8 +58,10 @@ class Provider(
     fun syncKeyUsage() {
         while (keyUsed.size < keys.size) keyUsed.add(0)
         while (keyDay.size < keys.size) keyDay.add("")
+        while (keyLabels.size < keys.size) keyLabels.add(null)
         while (keyUsed.size > keys.size) keyUsed.removeAt(keyUsed.size - 1)
         while (keyDay.size > keys.size) keyDay.removeAt(keyDay.size - 1)
+        while (keyLabels.size > keys.size) keyLabels.removeAt(keyLabels.size - 1)
     }
 
     fun toJson(): JSONObject {
@@ -66,6 +71,7 @@ class Provider(
         o.put("baseUrl", baseUrl)
         o.put("apiKey", apiKey)
         o.put("keys", JSONArray(keys))
+        o.put("keyLabels", JSONArray(keyLabels))
         o.put("enabled", enabled)
         o.put("models", JSONArray(models))
         o.put("allowed", JSONArray(allowed.toList()))
@@ -117,6 +123,11 @@ class Provider(
             val day = ArrayList<String>()
             val da = j.optJSONArray("keyDay")
             if (da != null) for (i in 0 until da.length()) day.add(da.optString(i))
+            // v1.2.3: "keyLabels" is optional — old configs load unlabeled.
+            val labels = ArrayList<String?>()
+            val la = j.optJSONArray("keyLabels")
+            if (la != null) for (i in 0 until la.length())
+                labels.add(if (la.isNull(i)) null else la.optString(i))
             val p = Provider(j.optString("id"), j.optString("name"), j.optString("baseUrl"),
                 if (keys.isEmpty()) legacy else keys[0], l, j.optBoolean("enabled", true), allowed, headers, j.optInt("priority", 0), j.optInt("dailyLimit", 0), j.optInt("dailyUsed", 0), j.optString("dailyDay", ""))
             for (i in 1 until keys.size) if (!p.keys.contains(keys[i])) p.keys.add(keys[i])
@@ -125,6 +136,8 @@ class Provider(
                 if (i < day.size) p.keyDay[i] = day[i]
             }
             p.syncKeyUsage()
+            // v1.2.3: labels apply after the keys themselves are in place.
+            for (i in labels.indices) if (i < p.keyLabels.size) p.keyLabels[i] = labels[i]
             return p
         }
     }

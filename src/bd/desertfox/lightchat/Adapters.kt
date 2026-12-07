@@ -682,6 +682,14 @@ class ProvidersAdapter(private val act: ProvidersActivity) : BaseAdapter() {
         url.maxLines = 1
         url.ellipsize = TextUtils.TruncateAt.MIDDLE
         root.addView(url)
+        // v1.2.3: key labels so each key's account shows at a glance.
+        val lbls = p.keyLabels.filterNotNull().filter { it.isNotBlank() }
+        if (lbls.isNotEmpty()) {
+            val kl = Ui.tv(act, p.keys.size.toString() + " keys: " + lbls.joinToString(", "), 12f, Ui.DIM)
+            kl.maxLines = 1
+            kl.ellipsize = TextUtils.TruncateAt.END
+            root.addView(kl)
+        }
         val cnt = Ui.tv(act, p.models.size.toString() + " models", 12f, Ui.DIM)
         val lp = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)

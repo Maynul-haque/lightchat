@@ -66,7 +66,12 @@ object Dialogs {
         class Row(val type: Int, val text: String, val provider: Provider?, val model: String?)
 
         val rows = ArrayList<Row>()
-        var selProv: Provider? = null
+        // v1.2.3: open with the CURRENT model's provider pre-selected — its
+        // chip in the strip is highlighted and the list is filtered to it,
+        // so the ✓ row lands in view. Auto or an unknown id keeps "All".
+        var selProv: Provider? = if (currentModel.isNotBlank() && currentModel != Router.AUTO)
+            Store.providers.firstOrNull { it.enabled && it.models.contains(currentModel) }
+        else null
         var query = ""
 
         fun buildRows() {

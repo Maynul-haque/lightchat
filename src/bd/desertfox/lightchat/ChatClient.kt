@@ -381,7 +381,12 @@ object ChatClient {
                     },
                     onError = { msg, partial ->
                         if (partial.isBlank() && !flag.stop.get() && Router.retryable(msg)) {
-                            if (msg.startsWith("401") || msg.startsWith("403")) authFail = cand.p.name
+                            if (msg.startsWith("401") || msg.startsWith("403")) {
+                                // v1.2.3: name the offending key's account label
+                                val lbl = cand.p.keyLabels.getOrNull(kIdx)
+                                authFail = cand.p.name +
+                                    (if (lbl.isNullOrBlank()) "" else " (" + lbl + ")")
+                            }
                             Router.cool(cand, msg, kIdx)
                             Store.log("failover: cooling " + cand.p.name + " / " + cand.model +
                                 (if (cand.p.keys.size > 1) " key " + (kIdx + 1) else "") +

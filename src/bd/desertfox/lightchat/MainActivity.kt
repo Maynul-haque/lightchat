@@ -27,7 +27,7 @@ class MainActivity : Activity() {
     private lateinit var emptyState: LinearLayout
     private lateinit var input: EditText
     private lateinit var sendBtn: TextView
-    private lateinit var searchBtn: TextView
+    private lateinit var searchBtn: GlobeIcon
     // Batch C: manual web search — on for one message only, default off.
     // The user turns it on when they want that message searched; it resets
     // after sending, so ordinary messages never search.
@@ -217,11 +217,13 @@ class MainActivity : Activity() {
             Gravity.START or Gravity.CENTER_VERTICAL))
         // v1.1.0: FreeLLMAPI-style navigation menu button (their menu rows:
         // New Chat, Models, Server, Keys, Analytics, Image, More).
-        val menuBtn = Ui.tv(this, "▦", 20f, Ui.TEXT)
-        menuBtn.setPadding(Ui.dp(this, 14), 0, Ui.dp(this, 14), 0)
+        // v1.2.3: drawn 3×3 grid, vertically centered — the ▦ glyph sat high
+        // and read as misplaced.
+        val menuBtn = GridIcon(this)
+        menuBtn.contentDescription = "Menu"
         menuBtn.setOnClickListener { startActivity(Intent(this, MenuActivity::class.java)) }
         bar.addView(menuBtn, Toolbar.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT,
+            Ui.dp(this, 44), ViewGroup.LayoutParams.MATCH_PARENT,
             Gravity.END or Gravity.CENTER_VERTICAL))
 
 
@@ -376,10 +378,9 @@ class MainActivity : Activity() {
         // v1.2.1: manual web-search toggle — sticky now: it stays on across
         // messages and restarts until you tap it off. White when on (like
         // the send button), dim when off.
-        searchBtn = TextView(this)
-        searchBtn.text = "🌐"
-        searchBtn.textSize = 18f
-        searchBtn.gravity = Gravity.CENTER
+        // v1.2.3: a drawn globe — the 🌐 emoji rendered violet on this device.
+        searchBtn = GlobeIcon(this)
+        searchBtn.contentDescription = "Web search"
         searchBtn.setOnClickListener {
             searchEnabled = !searchEnabled
             refreshSearchBtn()
@@ -1146,13 +1147,9 @@ class MainActivity : Activity() {
     }
 
     private fun refreshSearchBtn() {
-        if (searchEnabled) {
-            searchBtn.background = Ui.round(0xFFFFFFFF.toInt(), 22f)
-            searchBtn.setTextColor(0xFF212121.toInt())
-        } else {
-            searchBtn.background = Ui.round(Ui.INPUT_BG, 22f)
-            searchBtn.setTextColor(Ui.DIM)
-        }
+        searchBtn.on = searchEnabled
+        searchBtn.background = Ui.round(
+            if (searchEnabled) 0xFFFFFFFF.toInt() else Ui.INPUT_BG, 22f)
     }
 
     // ---- sending / streaming ----
@@ -1348,8 +1345,11 @@ class MainActivity : Activity() {
             c.messages.last().content.isBlank()) c.messages.removeAt(c.messages.size - 1)
         if (c.messages.none { it.role == "user" }) { renderChat(); return }
         Store.touch(c)
+        Store.save()
         renderChat()
-        startStream()
+        // v1.2.3: let the cleared chat paint first — the old error bubble
+        // must visibly leave before the retry streams its own result.
+        chatList.post { startStream() }
     }
 
     private fun scrollToBottom() {

@@ -35,6 +35,24 @@ class ProvidersActivity : Activity() {
     private fun normUrl(u: String): String =
         u.trim().lowercase().trimEnd('/')
 
+    /** v1.2.3: an extra-key line may carry an account label after the key —
+     *  "key | label" (a spaced hyphen or em dash also separates). A line
+     *  with no separator is just a key. */
+    private fun parseKeyLine(line: String): Pair<String, String?> {
+        val t = line.trim()
+        if (t.isEmpty()) return "" to null
+        // separators are searched on the RAW line so "key | " (label typed
+        // then deleted) still strips the pipe off the key
+        for (sep in listOf(" | ", " — ", " - ")) {
+            val i = line.indexOf(sep)
+            if (i > 0) {
+                val k = line.substring(0, i).trim()
+                if (k.isNotEmpty()) return k to line.substring(i + sep.length).trim().ifEmpty { null }
+            }
+        }
+        return t to null
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         TraceLog.init(this)
@@ -59,20 +77,21 @@ class ProvidersActivity : Activity() {
         bar.addView(back)
         bar.addView(Ui.tv(this, "Providers", 18f, Ui.TEXT),
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        val imp = Button(this)
-        imp.text = "⇩ Import"
-        imp.textSize = 13f
-        imp.setTextColor(Ui.TEXT)
+        // v1.2.3: icon-only header buttons — three text buttons squeezed the
+        // "Providers" title into a fragment; the import tray-arrow is the
+        // unmistakable mark, and Add is just a plus.
+        val imp = ImportIcon(this)
+        imp.contentDescription = "Import keys"
         imp.background = Ui.round(0xFF2A2E38.toInt(), 10f)
-        imp.isAllCaps = false
-        imp.setPadding(Ui.dp(this, 12), Ui.dp(this, 4), Ui.dp(this, 12), Ui.dp(this, 4))
         imp.setOnClickListener { importKeysDialog() }
-        bar.addView(imp, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        val impLp = LinearLayout.LayoutParams(Ui.dp(this, 34), Ui.dp(this, 34))
+        impLp.marginStart = Ui.dp(this, 4)
+        bar.addView(imp, impLp)
 
         val add = Button(this)
-        add.text = "＋ Add"
-        add.textSize = 13f
+        add.text = "+"
+        add.textSize = 16f
+        add.minimumWidth = 0
         add.setTextColor(Ui.TEXT)
         add.background = Ui.round(0xFF2A2E38.toInt(), 10f)
         add.isAllCaps = false
@@ -84,6 +103,7 @@ class ProvidersActivity : Activity() {
         val cat = Button(this)
         cat.text = "★ Free"
         cat.textSize = 13f
+        cat.minimumWidth = 0
         cat.setTextColor(Ui.TEXT)
         cat.background = Ui.round(0xFF2A2E38.toInt(), 10f)
         cat.isAllCaps = false
@@ -102,7 +122,7 @@ class ProvidersActivity : Activity() {
 
         // v0.6.0: the hint is a real view now, hidden once the first
         // provider exists (it used to stay forever after being added once).
-        val hint = Ui.tv(this, "No providers yet. Tap ＋ Add.\n\nAn OpenAI-compatible base URL works, e.g. https://api.openai.com/v1", 13f, Ui.DIM)
+        val hint = Ui.tv(this, "No providers yet. Tap + to add a provider.\n\nAn OpenAI-compatible base URL works, e.g. https://api.openai.com/v1", 13f, Ui.DIM)
         hint.gravity = Gravity.CENTER
         hint.setPadding(Ui.dp(this, 24), Ui.dp(this, 40), Ui.dp(this, 24), 0)
         hintView = hint
@@ -216,9 +236,15 @@ class ProvidersActivity : Activity() {
         // v1.2.0: extra keys on the same base URL — quota stacks across them
         // and the router rotates to the next key when one is refused.
         val extraEt = EditText(this)
-        extraEt.hint = "Extra keys (optional), one per line — same base URL.\nRequests rotate across all keys."
+        extraEt.hint = "Extra keys (optional), one per line — same base URL.\nOptional label after a key: key | label\nRequests rotate across all keys."
         extraEt.setHintTextColor(Ui.DIM)
-        extraEt.setText(existing?.keys?.drop(1)?.joinToString("\n") ?: "")
+        // v1.2.3: prefill extra keys with their labels ("key | label").
+        extraEt.setText(existing?.let { e ->
+            e.keys.drop(1).mapIndexed { i, k ->
+                val l = e.keyLabels.getOrNull(i + 1)
+                if (l.isNullOrBlank()) k else k + " | " + l
+            }.joinToString("\n")
+        } ?: "")
         extraEt.setTextColor(Ui.TEXT)
         extraEt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
         extraEt.background = Ui.round(Ui.INPUT_BG, 10f)
@@ -302,8 +328,9 @@ class ProvidersActivity : Activity() {
         manualEt.inputType = InputType.TYPE_CLASS_TEXT
         manualRow.addView(manualEt, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         val addModel = Button(this)
-        addModel.text = "Add"
-        addModel.textSize = 12f
+        addModel.text = "+"
+        addModel.textSize = 14f
+        addModel.minimumWidth = 0
         addModel.setTextColor(Ui.TEXT)
         addModel.background = Ui.round(Ui.SURFACE, 8f)
         addModel.isAllCaps = false
@@ -522,11 +549,14 @@ class ProvidersActivity : Activity() {
                     val np = Provider(UUID.randomUUID().toString(), name, url,
                         keyEt.text.toString(), ArrayList(localModels), enabledCb.isChecked, HashSet(allowedSel),
                         LinkedHashMap(headers))
+                    val labels = HashMap<String, String?>()
                     for (line in extraEt.text.toString().split("\n")) {
-                        val k = line.trim()
+                        val (k, l) = parseKeyLine(line)
                         if (k.isNotEmpty() && !np.keys.contains(k)) np.keys.add(k)
+                        if (k.isNotEmpty()) labels[k] = l
                     }
                     np.syncKeyUsage()
+                    for (i in np.keys.indices) np.keyLabels[i] = labels[np.keys[i]]
                     Store.providers.add(np)
                 } else {
                     existing.name = name
@@ -535,19 +565,27 @@ class ProvidersActivity : Activity() {
                     // lines. Per-key usage counters follow their key when a
                     // key is added or removed, so quotas survive an edit.
                     val oldUsage = HashMap<String, Pair<Int, String>>()
-                    for (i in existing.keys.indices)
+                    val oldLabels = HashMap<String, String?>()
+                    for (i in existing.keys.indices) {
                         oldUsage[existing.keys[i]] = Pair(existing.keyUsed.getOrNull(i) ?: 0,
                             existing.keyDay.getOrNull(i) ?: "")
-                    val newKeys = ArrayList<String>()
-                    val k1 = keyEt.text.toString()
-                    if (k1.isNotEmpty()) newKeys.add(k1)
-                    for (line in extraEt.text.toString().split("\n")) {
-                        val k = line.trim()
-                        if (k.isNotEmpty() && !newKeys.contains(k)) newKeys.add(k)
+                        oldLabels[existing.keys[i]] = existing.keyLabels.getOrNull(i)
                     }
-                    if (newKeys.isEmpty()) newKeys.add("")
+                    val newKeys = ArrayList<String>()
+                    val newLabels = ArrayList<String?>()
+                    val k1 = keyEt.text.toString()
+                    if (k1.isNotEmpty()) { newKeys.add(k1); newLabels.add(oldLabels[k1]) }
+                    for (line in extraEt.text.toString().split("\n")) {
+                        val (k, l) = parseKeyLine(line)
+                        if (k.isNotEmpty() && !newKeys.contains(k)) {
+                            newKeys.add(k); newLabels.add(l ?: oldLabels[k])
+                        }
+                    }
+                    if (newKeys.isEmpty()) { newKeys.add(""); newLabels.add(null) }
                     existing.keys.clear()
                     existing.keys.addAll(newKeys)
+                    existing.keyLabels.clear()
+                    existing.keyLabels.addAll(newLabels)
                     existing.syncKeyUsage()
                     for (i in existing.keys.indices) {
                         val u = oldUsage[existing.keys[i]]
