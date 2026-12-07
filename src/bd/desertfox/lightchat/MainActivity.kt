@@ -1288,6 +1288,23 @@ class MainActivity : Activity() {
         } catch (e: Exception) { Ui.toast(this, "Save failed: " + e.message) }
     }
 
+    /** Wishlist item 9: write a reply to the downloads dir as .md (the
+     *  markdown source, unchanged) or .docx (DocxWriter conversion). The
+     *  filename comes from the reply's first line via the chat-export
+     *  slugger, capped, so it is readable and filesystem-safe. */
+    fun saveReplyFile(m: Msg, format: String) {
+        try {
+            val first = m.content.split('\n').firstOrNull { it.isNotBlank() } ?: "reply"
+            val stem = ChatExport.slug(first.trim().take(40)).ifEmpty { "reply" }
+            val name = stem + "." + format
+            val f = java.io.File(OutputKit.downloadsDir(this), name)
+            if (format == "docx") f.writeBytes(DocxWriter.build(m.content))
+            else f.writeText(m.content)
+            Ui.toast(this, "Saved " + f.name)
+            Store.log("reply saved: " + f.name + " " + Attachments.sizeLabel(f.length()))
+        } catch (e: Exception) { Ui.toast(this, "Save failed: " + e.message) }
+    }
+
     fun regenerateFrom(m: Msg) {
         val c = conv ?: return
         if (isStreaming()) { Ui.toast(this, "Stop the current reply first"); return }
@@ -1319,6 +1336,9 @@ class MainActivity : Activity() {
         val items = ArrayList<String>()
         items.add("Copy")
         items.add("Share")
+        // v1.3.0 wishlist item 9: save a reply as a file — .md keeps the
+        // markdown source, .docx converts it to WordprocessingML.
+        if (m.role == "assistant") { items.add("Save as .md"); items.add("Save as .docx") }
         if (m.role == "assistant") items.add("Regenerate")
         if (m.role == "user") items.add("Edit")
         items.add("Delete")
@@ -1334,6 +1354,8 @@ class MainActivity : Activity() {
                         try { startActivity(android.content.Intent.createChooser(i, "Share")) }
                         catch (e: Exception) {}
                     }
+                    "Save as .md" -> saveReplyFile(m, "md")
+                    "Save as .docx" -> saveReplyFile(m, "docx")
                     "Regenerate" -> regenerateFrom(m)
                     "Edit" -> editFrom(m)
                     "Delete" -> {

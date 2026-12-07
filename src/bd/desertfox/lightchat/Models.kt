@@ -381,6 +381,12 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
             j.optLong("catalogSyncedAt", 0),
             j.optBoolean("searchOn", false),
             j.optBoolean("toolsOn", false),
-            j.optDouble("estPricePerM", 0.0))
+            j.optDouble("estPricePerM", 0.0),
+            j.optString("searchProvider", "auto"),
+            j.optString("searchBraveKey", ""),
+            j.optString("searchTavilyKey", ""),
+            j.optString("searchSearxUrl", ""),
+            j.optString("searchSearxKey", ""),
+            j.optString("searchDateFilter", ""))
     }
 }

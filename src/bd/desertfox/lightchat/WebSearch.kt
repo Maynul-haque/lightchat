@@ -1,5 +1,7 @@
 package bd.desertfox.lightchat
 
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.RequestBody.Companion.toRequestBody
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 import java.util.regex.Pattern
@@ -151,8 +153,7 @@ object WebSearch {
             .header("User-Agent", "LightChat/" + BuildInfo.VERSION_NAME)
         if (postJson != null) {
             rb.header("Accept", "application/json")
-                .post(okhttp3.RequestBody.create(
-                    okhttp3.MediaType.parse("application/json; charset=utf-8"), postJson))
+                .post(postJson.toRequestBody("application/json; charset=utf-8".toMediaTypeOrNull()))
         } else {
             rb.header("Accept", "text/html").get()
         }

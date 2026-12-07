@@ -139,7 +139,7 @@ fun main() {
         check("searx-parse", WebSearch.parseSearx(tavJson).size == 2)
         check("tavily-parse-bad", WebSearch.parseTavily("[]").isEmpty())
         // cap: dedupe by url minus scheme/query, 5 max, snippet clip
-        val many = (1..7).map { WebResult("T$it", "s", "https://x.example/r?$it") }
+        val many = (1..7).map { WebResult("T$it", "s", "https://x.example/r$it") }
         val capped = WebSearch.cap(many)
         check("cap-max5", capped.size == 5)
         val dupe = WebSearch.cap(listOf(
@@ -164,6 +164,73 @@ fun main() {
             fromOld.searchDateFilter == "" && fromOld.searchBraveKey == "")
         // cfgFrom mirrors the settings into a SearchCfg
         check("cfg-from", WebSearch.cfgFrom(back).provider == "brave")
+    }
+
+    // 14. docx export (wishlist item 9)
+    run {
+        val md = """# Title
+Some *italics* and **bold** and `code` and [a link](https://ex.com/x).
+
+- bullet one
+- bullet two
+
+1. first
+2. second
+
+> quoted line
+
+| H1 | H2 |
+|---|---|
+| a | b |
+
+```kotlin
+val x = 1
+```
+
+---
+Final paragraph with <tag> & "quotes"."""
+        val bytes = DocxWriter.build(md)
+        check("docx-nonempty", bytes.size > 500)
+        // read the zip back and validate every part
+        val parts = HashMap<String, String>()
+        val zin = java.util.zip.ZipInputStream(java.io.ByteArrayInputStream(bytes))
+        var e = zin.nextEntry
+        while (e != null) {
+            parts[e.name] = zin.readBytes().toString(Charsets.UTF_8)
+            e = zin.nextEntry
+        }
+        zin.close()
+        check("docx-parts", parts.containsKey("[Content_Types].xml") &&
+            parts.containsKey("_rels/.rels") && parts.containsKey("word/document.xml"))
+        check("docx-ct", parts["[Content_Types].xml"]!!.contains("wordprocessingml.document.main+xml"))
+        val doc = parts["word/document.xml"]!!
+        // document.xml must be well-formed XML
+        val f = javax.xml.parsers.DocumentBuilderFactory.newInstance()
+        f.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+        f.newDocumentBuilder().parse(
+            org.xml.sax.InputSource(java.io.StringReader(doc)))
+        check("docx-xml-wellformed", true)
+        check("docx-heading", doc.contains("w:val=\"32\"") && doc.contains("<w:b/>"))
+        check("docx-italic", doc.contains("<w:i/>"))
+        check("docx-bold", doc.contains("bold"))
+        check("docx-code", doc.contains("Consolas"))
+        check("docx-bullets", doc.contains("• bullet one") && doc.contains("• bullet two"))
+        check("docx-numbered", doc.contains("1. first"))
+        check("docx-quote", doc.contains("quoted line"))
+        check("docx-table", doc.contains("<w:tbl>") && doc.contains("<w:tr>") &&
+            doc.contains("<w:tc>") && doc.contains("H1") && doc.contains("b"))
+        check("docx-hr", doc.contains("w:pBdr"))
+        check("docx-escape", doc.contains("&lt;tag&gt;") && doc.contains("&amp;") &&
+            doc.contains("&quot;quotes&quot;") && !Regex("<tag>").containsMatchIn(doc.substring(doc.indexOf("Final"))))
+        check("docx-link", doc.contains("a link (https://ex.com/x)"))
+        // empty markdown still yields a valid package
+        val empty = DocxWriter.build("")
+        check("docx-empty", empty.size > 200)
+        // inline() exercised via build: deterministic output
+        check("docx-inline-via-build", DocxWriter.build("**b1** and *i1*")
+            .contentEquals(DocxWriter.build("**b1** and *i1*")))
+        // esc()
+        check("docx-esc", DocxWriter.esc("<a>&\"b\"") == "&lt;a&gt;&amp;&quot;b&quot;")
     }
 
     println("TestMain13 TOTAL: $n PASS, ${n - ok} FAIL")
