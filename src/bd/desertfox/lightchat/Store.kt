@@ -22,6 +22,9 @@ object Store {
     val folders = ArrayList<Folder>()
     // Wishlist item 10: persistent memory. Newest last; rides in config.json.
     val memories = ArrayList<MemKit.Entry>()
+    // Wishlist item 3: per-model generation parameters ("providerId:model" ->
+    // temperature / max_tokens), empty unless the user set them on a model.
+    val modelParams = LinkedHashMap<String, ModelParams.Params>()
     var settings = Settings("You are a helpful assistant.", "", "")
     /** v0.9.0: per-provider routing stats, keyed by provider id. */
     val stats = ConcurrentHashMap<String, Stats>()
@@ -76,6 +79,16 @@ object Store {
                 if (fa != null) for (i in 0 until fa.length()) {
                     try { folders.add(Folder.from(fa.getJSONObject(i))) }
                     catch (e: Exception) { Store.log("skip corrupt folder entry " + i) }
+                }
+                // Wishlist item 3: per-model params (one bad entry must not kill the map).
+                val mpa = j.optJSONObject("modelParams")
+                if (mpa != null) {
+                    val it2 = mpa.keys()
+                    while (it2.hasNext()) {
+                        val k = it2.next()
+                        try { modelParams[k] = ModelParams.Params.from(mpa.getJSONObject(k)) }
+                        catch (e: Exception) { Store.log("skip corrupt modelParams entry " + k) }
+                    }
                 }
                 // Wishlist item 10: persistent memory (one bad entry must not kill the list).
                 val ma = j.optJSONArray("memories")
@@ -202,6 +215,22 @@ object Store {
         saveMemory()
     }
 
+    /** Wishlist item 3: the saved generation parameters for one model, or
+     *  null when none were set (the request then sends nothing extra). */
+    fun params(pid: String, model: String): ModelParams.Params? =
+        synchronized(modelParams) { modelParams[ModelParams.key(pid, model)] }
+
+    /** Wishlist item 3: save or clear a model's generation parameters; both
+     *  null clears. */
+    fun setParams(pid: String, model: String, temperature: Double?, maxTokens: Int?) {
+        val k = ModelParams.key(pid, model)
+        synchronized(modelParams) {
+            if (temperature == null && maxTokens == null) modelParams.remove(k)
+            else modelParams[k] = ModelParams.Params(temperature, maxTokens)
+        }
+        saveMemory()   // config-only save; chats.json is untouched by this
+    }
+
     /** Wishlist item 10: delete a memory from MemoryActivity. */
     fun deleteMemory(id: String) {
         memories.removeAll { it.id == id }
@@ -240,6 +269,7 @@ object Store {
         providers.clear()
         folders.clear()
         memories.clear()
+        modelParams.clear()
         stats.clear()
         load(ctx)
     }
@@ -282,6 +312,12 @@ object Store {
                     cj.put("folders", JSONArray(folderSnap.map { it.toJson() }))
                     cj.put("memories", JSONArray(memSnap.map { it.toJson() }))
                     cj.put("settings", settings.toJson())
+                // Wishlist item 3: per-model generation parameters.
+                run {
+                    val mp = JSONObject()
+                    synchronized(modelParams) { for ((k, v) in modelParams) mp.put(k, v.toJson()) }
+                    cj.put("modelParams", mp)
+                }
                     val sj = JSONObject()
                     for ((k, v) in stats) sj.put(k, v.toJson())
                     cj.put("stats", sj)

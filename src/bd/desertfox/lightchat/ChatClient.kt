@@ -250,6 +250,10 @@ object ChatClient {
                 .put("messages", msgs)
                 .put("stream", true)
             if (tools != null && !responses) { body.put("tools", tools); body.put("tool_choice", "auto") }
+            // Wishlist item 3: the user's per-model temperature / max_tokens.
+            // Only fields the user actually set are sent (P1-4: reasoning
+            // models reject a non-default temperature with HTTP 400).
+            ModelParams.apply(body, Store.params(p.id, model), responses)
             // Providers often take longer to start replying when a file must be
             // processed first; give those requests a wider first-chunk window.
             val lastUser = history.lastOrNull { it.role == "user" }

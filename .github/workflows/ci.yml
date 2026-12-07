@@ -51,7 +51,7 @@ jobs:
       - name: Run JVM tests
         run: |
           CP="/tmp/out:$(ls /tmp/jars/*.jar | tr '\n' ':')/tmp/kotlinc/kotlinc/lib/kotlin-stdlib.jar:$ANDROID_JAR"
-          for n in TestMain TestMain7 TestMain8 TestMain9 TestMain10 TestMain11 TestMain12; do
+          for n in TestMain TestMain7 TestMain8 TestMain9 TestMain10 TestMain11 TestMain12 TestMain13; do
             echo "== $n =="
             java -cp "$CP" bd.desertfox.lightchat.${n}Kt
           done

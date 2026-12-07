@@ -1,6 +1,7 @@
 package bd.desertfox.lightchat
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Typeface
 import android.os.Bundle
@@ -106,6 +107,8 @@ class ModelsActivity : Activity() {
             }
         }
         list.setOnItemClickListener { _, _, pos, _ -> open(rows[pos]) }
+        // Wishlist item 3: long-press a model to set its generation parameters.
+        list.setOnItemLongClickListener { _, _, pos, _ -> showParams(rows[pos]); true }
         root.addView(list, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         root.addView(Ui.tabBar(this, "models"))
@@ -143,8 +146,10 @@ class ModelsActivity : Activity() {
             !r.live -> " · add a key to use"
             else -> ""
         }
+        val tuned = if (r.providerId.isNotBlank() && Store.params(r.providerId, r.model) != null)
+            " · ⚙ params" else ""
         sub.text = r.providerName +
-            (if (r.ctxLabel.isNotBlank()) "  · " + r.ctxLabel else "") + badge
+            (if (r.ctxLabel.isNotBlank()) "  · " + r.ctxLabel else "") + badge + tuned
     }
 
     private fun namesMatch(a: String, b: String): Boolean {
@@ -191,6 +196,63 @@ class ModelsActivity : Activity() {
             n >= 1048576 -> String.format(Locale.US, "%.1fM", n / 1048576.0)
             else -> (n / 1024).toString() + "K"
         }
+    }
+
+    /** Wishlist item 3: the per-model parameters dialog. Blank fields send
+     *  nothing (safest for reasoning models); saving both blank clears. */
+    private fun showParams(r: Row) {
+        if (r.providerId.isBlank()) {
+            Ui.toast(this, "Add " + r.providerName + " from the Keys tab first")
+            return
+        }
+        val cur = Store.params(r.providerId, r.model)
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.setPadding(Ui.dp(this, 20), Ui.dp(this, 8), Ui.dp(this, 20), 0)
+        fun field(hint: String, value: String): EditText {
+            val e = EditText(this)
+            e.hint = hint
+            e.setText(value)
+            e.setTextColor(Ui.TEXT)
+            e.setHintTextColor(Ui.DIM)
+            e.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            e.background = Ui.round(Ui.INPUT_BG, 12f)
+            e.setPadding(Ui.dp(this, 12), Ui.dp(this, 10), Ui.dp(this, 12), Ui.dp(this, 10))
+            e.isSingleLine = true
+            box.addView(e, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).also {
+                it.setMargins(0, Ui.dp(this, 8), 0, 0)
+            })
+            return e
+        }
+        val tempE = field("Temperature (e.g. 0.7 — blank = default)",
+            if (cur?.temperature != null) cur.temperature.toString() else "")
+        val tokE = field("Max tokens (e.g. 2048 — blank = default)",
+            if (cur?.maxTokens != null) cur.maxTokens.toString() else "")
+        val info = Ui.tv(this, "Long-press a model for these. Empty fields send nothing, which reasoning models prefer.", 12f, Ui.DIM)
+        info.setPadding(0, Ui.dp(this, 10), 0, 0)
+        box.addView(info)
+        val dlg = AlertDialog.Builder(this)
+            .setTitle(r.model)
+            .setView(box)
+            .setPositiveButton("Save") { _, _ ->
+                val t = tempE.text.toString().trim()
+                val m = tokE.text.toString().trim()
+                if (t.isNotEmpty() && t.toDoubleOrNull() == null) {
+                    Ui.toast(this, "Temperature must be a number like 0.7"); return@setPositiveButton
+                }
+                val tok = m.toIntOrNull()
+                if (m.isNotEmpty() && (tok == null || tok <= 0)) {
+                    Ui.toast(this, "Max tokens must be a positive number"); return@setPositiveButton
+                }
+                Store.setParams(r.providerId, r.model,
+                    if (t.isEmpty()) null else t.toDouble(), tok)
+                Ui.toast(this, if (t.isEmpty() && m.isEmpty()) "Parameters cleared" else "Parameters saved")
+                reload()
+            }
+            .setNegativeButton("Cancel", null)
+            .create()
+        Dialogs.beautify(dlg).show()
     }
 
     private fun open(r: Row) {
