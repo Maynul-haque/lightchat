@@ -77,40 +77,46 @@ class ProvidersActivity : Activity() {
         bar.addView(back)
         bar.addView(Ui.tv(this, "Providers", 18f, Ui.TEXT),
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        // v1.2.3: icon-only header buttons — three text buttons squeezed the
-        // "Providers" title into a fragment; the import tray-arrow is the
-        // unmistakable mark, and Add is just a plus.
+        // v1.2.5: the three header actions restyled — import and add are two
+        // equal 34dp circular icon buttons with a real gap between them, and
+        // ★ Free is its own outlined pill sitting apart at the right edge, so
+        // the row no longer reads as three mismatched boxes stuck together.
         val imp = ImportIcon(this)
         imp.contentDescription = "Import keys"
-        imp.background = Ui.round(0xFF2A2E38.toInt(), 10f)
+        imp.background = Ui.round(0xFF2A2E38.toInt(), 17f)
         imp.setOnClickListener { importKeysDialog() }
-        val impLp = LinearLayout.LayoutParams(Ui.dp(this, 34), Ui.dp(this, 34))
-        impLp.marginStart = Ui.dp(this, 4)
-        bar.addView(imp, impLp)
+        bar.addView(imp, LinearLayout.LayoutParams(Ui.dp(this, 34), Ui.dp(this, 34)))
 
-        val add = Button(this)
+        val add = TextView(this)
         add.text = "+"
-        add.textSize = 16f
-        add.minimumWidth = 0
+        add.textSize = 20f
         add.setTextColor(Ui.TEXT)
-        add.background = Ui.round(0xFF2A2E38.toInt(), 10f)
-        add.isAllCaps = false
-        add.setPadding(Ui.dp(this, 12), Ui.dp(this, 4), Ui.dp(this, 12), Ui.dp(this, 4))
+        add.gravity = Gravity.CENTER
+        add.background = Ui.round(0xFF2A2E38.toInt(), 17f)
+        add.contentDescription = "Add provider"
         add.setOnClickListener { editProvider(null) }
-        bar.addView(add, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        // v0.8.0: one-tap add from the free-provider catalog.
-        val cat = Button(this)
+        val addLp = LinearLayout.LayoutParams(Ui.dp(this, 34), Ui.dp(this, 34))
+        addLp.marginStart = Ui.dp(this, 10)
+        bar.addView(add, addLp)
+
+        // v0.8.0: one-tap add from the free-provider catalog — now an
+        // outlined chip, visually separate from the icon pair.
+        val cat = TextView(this)
         cat.text = "★ Free"
         cat.textSize = 13f
-        cat.minimumWidth = 0
         cat.setTextColor(Ui.TEXT)
-        cat.background = Ui.round(0xFF2A2E38.toInt(), 10f)
-        cat.isAllCaps = false
-        cat.setPadding(Ui.dp(this, 12), Ui.dp(this, 4), Ui.dp(this, 12), Ui.dp(this, 4))
+        cat.gravity = Gravity.CENTER
+        val chip = android.graphics.drawable.GradientDrawable()
+        chip.setColor(Color.TRANSPARENT)
+        chip.setStroke(Ui.dp(this, 1), Ui.BORDER)
+        chip.cornerRadius = Ui.dp(this, 17).toFloat()
+        cat.background = chip
+        cat.setPadding(Ui.dp(this, 14), 0, Ui.dp(this, 14), 0)
         cat.setOnClickListener { showCatalog() }
-        bar.addView(cat, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        val catLp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 34))
+        catLp.marginStart = Ui.dp(this, 10)
+        bar.addView(cat, catLp)
         root.addView(bar, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 56)))
 

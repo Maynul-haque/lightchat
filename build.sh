@@ -24,7 +24,7 @@ echo "== aapt2 link =="
 $AAPT2 link -o build/base.apk -I $ANDROID_JAR \
   --manifest AndroidManifest.xml build/res.zip \
   --min-sdk-version 24 --target-sdk-version 34 \
-  --version-code 27 --version-name 1.2.4 \
+  --version-code 28 --version-name 1.2.5 \
   --java build/gen
 
 echo "== kotlinc =="
