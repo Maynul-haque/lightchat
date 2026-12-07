@@ -2,12 +2,15 @@ package bd.desertfox.lightchat
 
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
+import java.io.InputStream
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.util.UUID
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** v0.9.0: the decoded FreeLLMAPI "LAN server" idea, reimplemented as our
@@ -21,10 +24,23 @@ object LanServer {
     private var server: ServerSocket? = null
     private val running = AtomicBoolean(false)
 
+    /** P0-4: at most 8 worker threads and 16 queued connections; a reject
+     *  closes the socket instead of growing without bound. */
+    private val pool = ThreadPoolExecutor(4, 8, 30L, TimeUnit.SECONDS,
+        ArrayBlockingQueue(16), ThreadPoolExecutor.AbortPolicy())
+
     fun isRunning(): Boolean = running.get()
 
     fun start() {
         if (running.get()) return
+        // P0-4: the server must never run without an access key. Generate a
+        // random one on first enable (never logged); the Server screen shows it.
+        if (Store.settings.unifiedKey.isBlank()) {
+            Store.settings.unifiedKey =
+                "lc-" + UUID.randomUUID().toString().replace("-", "").substring(0, 24)
+            Store.save()
+            Store.log("lan server access key generated")
+        }
         try {
             val ss = ServerSocket(port, 32, InetAddress.getByName("0.0.0.0"))
             server = ss
@@ -32,7 +48,11 @@ object LanServer {
             Thread {
                 while (running.get()) {
                     val s = try { ss.accept() } catch (e: Exception) { null } ?: continue
-                    Thread { handle(s) }.start()
+                    try { pool.execute { handle(s) } }
+                    catch (e: RejectedExecutionException) {
+                        note(s.inetAddress?.hostAddress ?: "?", "busy — connection dropped")
+                        try { s.close() } catch (e2: Exception) {}
+                    }
                 }
             }.apply { isDaemon = true; name = "lan-server" }.start()
             Store.log("lan server started on port " + port)
@@ -71,41 +91,110 @@ object LanServer {
         }
     }
 
+    /** P0-4: per-IP sliding-window limiter — 120 requests per minute, then 429. */
+    private val hits = HashMap<String, Pair<Long, Int>>()
+    private fun rateLimited(ip: String): Boolean {
+        val now = System.currentTimeMillis()
+        synchronized(hits) {
+            if (hits.size > 512) hits.clear() // hard memory bound
+            val w = hits[ip]
+            if (w == null || now - w.first > 60_000) { hits[ip] = now to 1; return false }
+            val c = w.second + 1
+            hits[ip] = w.first to c
+            return c > 120
+        }
+    }
+
+    /** Reads one CRLF/LF line straight off the raw stream — no BufferedReader,
+     *  so nothing past the header block is ever consumed. */
+    private fun readLineRaw(inp: InputStream): String? {
+        val out = java.io.ByteArrayOutputStream()
+        while (true) {
+            val b = inp.read()
+            if (b < 0) return if (out.size() == 0) null else out.toString("UTF-8")
+            if (b == 10) break
+            if (b != 13) out.write(b)
+            if (out.size() > 16_384) throw IllegalStateException("header line too large")
+        }
+        return out.toString("UTF-8")
+    }
+
+    /** P0-4: the body is bytes on the wire — read exactly Content-Length bytes
+     *  and decode UTF-8 once. The old CharArray read truncated Bengali and any
+     *  multi-byte text. */
+    private fun readBody(inp: InputStream, len: Int): String {
+        val raw = ByteArray(len)
+        var read = 0
+        while (read < len) {
+            val r = inp.read(raw, read, len - read)
+            if (r < 0) break
+            read += r
+        }
+        return String(raw, 0, read, Charsets.UTF_8)
+    }
+
     private fun handle(s: Socket) {
         try {
             s.soTimeout = 180_000
-            val reader = BufferedReader(InputStreamReader(s.getInputStream()))
-            val first = reader.readLine() ?: return
+            val ip = s.inetAddress?.hostAddress ?: "?"
+            if (rateLimited(ip)) {
+                note(ip, "rate limited")
+                reply(s, 429, "{\"error\":{\"message\":\"too many requests\"}}")
+                return
+            }
+            val inp = s.getInputStream()
+            val first = readLineRaw(inp) ?: return
             val parts = first.split(" ")
             if (parts.size < 2) return
             val method = parts[0]
             var path = parts[1].substringBefore("?")
-            var contentLength = 0
+            var contentLength = -1
             var auth = ""
+            var expectContinue = false
             while (true) {
-                val h = reader.readLine() ?: break
+                val h = readLineRaw(inp) ?: break
                 if (h.isEmpty()) break
                 if (h.startsWith("Content-Length:", true))
-                    contentLength = h.substringAfter(":").trim().toIntOrNull() ?: 0
+                    contentLength = h.substringAfter(":").trim().toIntOrNull() ?: -1
                 if (h.startsWith("Authorization:", true))
                     auth = h.substringAfter(":").trim()
+                if (h.startsWith("Expect:", true) && h.contains("100-continue", true))
+                    expectContinue = true
             }
-            val body = if (contentLength > 0) {
-                val buf = CharArray(contentLength)
-                var read = 0
-                while (read < contentLength) {
-                    val r = reader.read(buf, read, contentLength - read)
-                    if (r < 0) break
-                    read += r
-                }
-                String(buf, 0, read)
-            } else ""
-            val uk = Store.settings.unifiedKey
-            if (uk.isNotBlank() && path.startsWith("/v1") &&
-                auth != "Bearer " + uk && auth != uk) {
-                note(path, "unauthorized")
-                reply(s, 401, "{\"error\":{\"message\":\"invalid api key\"}}")
+            // P0-4: body caps — 1 MB for chat completions, 256 KB for Anthropic.
+            val maxBody = when {
+                path.startsWith("/v1/chat") -> 1_048_576
+                path.startsWith("/v1/messages") -> 262_144
+                else -> 65_536
+            }
+            if (contentLength > maxBody) {
+                note(path, "body too large")
+                reply(s, 413, "{\"error\":{\"message\":\"request body too large\"}}")
                 return
+            }
+            if (contentLength <= 0 && method == "POST") {
+                note(path, "no content length")
+                reply(s, 411, "{\"error\":{\"message\":\"Content-Length required\"}}")
+                return
+            }
+            if (expectContinue && contentLength in 1..maxBody) {
+                s.getOutputStream().write("HTTP/1.1 100 Continue\r\n\r\n".toByteArray())
+                s.getOutputStream().flush()
+            }
+            val body = if (contentLength > 0) readBody(inp, contentLength) else ""
+            // P0-4: /v1 is auth-required, always. A blank key is never a free pass.
+            val uk = Store.settings.unifiedKey
+            if (path.startsWith("/v1")) {
+                if (uk.isBlank()) {
+                    note(path, "no access key")
+                    reply(s, 503, "{\"error\":{\"message\":\"server access key not set\"}}")
+                    return
+                }
+                if (auth != "Bearer " + uk && auth != uk) {
+                    note(path, "unauthorized")
+                    reply(s, 401, "{\"error\":{\"message\":\"invalid api key\"}}")
+                    return
+                }
             }
             when {
                 method == "GET" && path == "/v1/models" -> { note(path, "ok"); reply(s, 200, modelsJson()) }
