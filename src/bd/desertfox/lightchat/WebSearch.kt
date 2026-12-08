@@ -218,6 +218,39 @@ object WebSearch {
         return Outcome(emptyList(), kind)
     }
 
+    /** Item 13: deep research — explicit opt-in. Runs EVERY provider in the
+     *  chain (still inside the item-4 budget), merges and dedups the
+     *  results and returns up to twice the normal cap. Costs one quota per
+     *  enabled API, which the Settings toggle warns about. */
+    fun deepSearch(query: String, cfg: SearchCfg): Outcome {
+        val q = normalizeQuery(query)
+        if (q.isEmpty()) return Outcome(emptyList(), "none")
+        val cacheKey = "deep|" + cfg.dateFilter + "|" + q
+        cacheGet(cacheKey)?.let { return Outcome(it, null) }
+        val t0 = System.currentTimeMillis()
+        val chain = chainFor(cfg)
+        val merged = ArrayList<WebResult>()
+        var kind = "network"
+        for (name in chain) {
+            val rem = BUDGET_MS - (System.currentTimeMillis() - t0)
+            if (rem <= 0) { TraceLog.log("search", "budget over before " + name); break }
+            TraceLog.log("search", "deep trying " + name + " (budget " + rem + " ms left)")
+            callTimeoutMs = clampTimeout(rem)
+            val r = try { runProvider(name, q, cfg) }
+                catch (e: Exception) {
+                    TraceLog.log("search", "fail " + name + ": " + e.javaClass.simpleName)
+                    emptyList<WebResult>() to "network"
+                }
+            if (r.first.isNotEmpty()) merged.addAll(r.first)
+            else if (r.second != "nokey") kind = r.second
+            callTimeoutMs = TIMEOUT_MS
+        }
+        val out = capAt(merged, 2 * MAX_RESULTS, 2 * MAX_CHARS)
+        TraceLog.log("search", "deep done results=" + out.size)
+        return if (out.isEmpty()) Outcome(emptyList(), kind)
+        else { cachePut(cacheKey, out); Outcome(out, null) }
+    }
+
     /** Wishlist item 37: rotation counter. Each auto search starts at the
      *  next enabled provider in the chain, so quota and rate limits spread. */
     private val rot = java.util.concurrent.atomic.AtomicInteger(0)
@@ -562,27 +595,32 @@ object WebSearch {
 
     /** The 8-result / 10000-char cap, applied to API results the same way
      *  parse() caps its scraped HTML results (P1-1). */
-    fun cap(results: List<WebResult>): List<WebResult> {
+    fun cap(results: List<WebResult>): List<WebResult> = capAt(results, MAX_RESULTS, MAX_CHARS)
+
+    /** Item 13: the same dedup + char cap with caller-chosen limits. */
+    fun capAt(results: List<WebResult>, maxResults: Int, maxChars: Int): List<WebResult> {
         val out = ArrayList<WebResult>()
         val seen = HashSet<String>()
         var total = 0
         for (r in results) {
-            if (out.size >= MAX_RESULTS) break
-            val norm = r.url.lowercase()
-                .replaceFirst("^https?://".toRegex(), "")
-                .trimEnd('/')
-                .substringBefore('?')
-                .trimEnd('/')
-            if (!seen.add(norm)) continue
+            if (out.size >= maxResults) break
+            if (!seen.add(normUrl(r.url))) continue
             var snippet = r.snippet
             if (snippet.length > 600) snippet = snippet.substring(0, 600)
             val len = r.title.length + snippet.length + r.url.length + 8
-            if (total + len > MAX_CHARS) break
+            if (total + len > maxChars) break
             total += len
             out.add(WebResult(r.title, snippet, r.url))
         }
         return out
     }
+
+    /** Shared URL normalisation used by the dedup paths. */
+    fun normUrl(u: String): String = u.lowercase()
+        .replaceFirst("^https?://".toRegex(), "")
+        .trimEnd('/')
+        .substringBefore('?')
+        .trimEnd('/')
 
     /** Extract results from DuckDuckGo HTML (either endpoint's markup). */
     fun parse(html: String): List<WebResult> {

@@ -265,7 +265,8 @@ object Attachments {
     /** Append a PDF/DOCX attachment's extracted text, or a failure note.
      *  v1.2.4 item 17: a PDF with no extractable text (a scan) renders its
      *  pages to images for a vision model, the way ChatGPT reads a PDF. */
-    private fun appendExtracted(sb: StringBuilder, a: Att, pagesAllowed: Boolean = false) {
+    private fun appendExtracted(sb: StringBuilder, a: Att, pagesAllowed: Boolean = false,
+                                question: String = "") {
         val txt = extractCached(a)
         // v1.2.8 item 27: broken-encoding PDFs extract GIBBERISH (subset fonts
         // with no usable ToUnicode maps); the model then reads scrambled text
@@ -306,9 +307,17 @@ object Attachments {
             sb.append("]")
             Store.log("attach extract failed: " + a.name)
         } else {
-            sb.append("[Attached file: ").append(a.name).append("]\n").append(txt)
-            if (txt.length >= TEXT_CAP)
-                sb.append("\n[... file truncated at ").append(TEXT_CAP / 1000).append(" KB]")
+            // Item 14: a long document is chunked and only the excerpts that
+            // match the question are sent; short texts and blank questions
+            // keep the old whole-text behaviour (RagKit returns null).
+            val rag = RagKit.contextFor(question, txt, a.name)
+            if (rag != null) {
+                sb.append(rag)
+            } else {
+                sb.append("[Attached file: ").append(a.name).append("]\n").append(txt)
+                if (txt.length >= TEXT_CAP)
+                    sb.append("\n[... file truncated at ").append(TEXT_CAP / 1000).append(" KB]")
+            }
         }
     }
 
@@ -372,14 +381,14 @@ object Attachments {
                 // Attachments saved by v0.3.3 as "binary" may still be a PDF/DOCX:
                 // try extraction for those, otherwise say the content was not sent.
                 val ext = a.name.substringAfterLast('.', "").lowercase()
-                if (ext == "pdf" || ext == "docx") appendExtracted(sb, a, vision && allowPages)
+                if (ext == "pdf" || ext == "docx") appendExtracted(sb, a, vision && allowPages, m.content)
                 else {
                     if (sb.isNotEmpty()) sb.append("\n\n")
                     sb.append("[Attached file: ").append(a.name).append(", ")
                         .append(sizeLabel(a.size)).append(" — binary content not sent]")
                 }
             }
-            "pdf", "docx" -> appendExtracted(sb, a, allowPages)
+            "pdf", "docx" -> appendExtracted(sb, a, allowPages, m.content)
         }
         val arr = JSONArray()
         arr.put(JSONObject().put("type", "text").put("text", sb.toString()))

@@ -241,6 +241,23 @@ class SettingsActivity : Activity() {
         root.addView(raceBtn, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
+        // Item 13: deep research — explicit opt-in, it uses more quota.
+        fun deepLabel(on: Boolean) = if (on)
+            "Deep research: on — every provider + source citations"
+        else
+            "Deep research: off (uses more quota)"
+        val deepBtn = rowBtnLike()
+        deepBtn.text = deepLabel(Store.settings.searchDeep)
+        deepBtn.setOnClickListener {
+            Store.settings.searchDeep = !Store.settings.searchDeep
+            Store.save()
+            deepBtn.text = deepLabel(Store.settings.searchDeep)
+            if (Store.settings.searchDeep)
+                Ui.toast(this, "Deep research runs every enabled API on each search — more quota used")
+        }
+        root.addView(deepBtn, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
         fun keyLabel(set: Boolean, what: String) =
             what + if (set) ": saved" + (if (set) " \u2713" else "") else ": not set"
         fun offSuffix(on: Boolean) = if (on) "" else " (off)"

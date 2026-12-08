@@ -248,6 +248,13 @@ object Store {
         }
     }
 
+    // Item 10: why the whole-file writes stay. The dirty-flag + debounce +
+    // atomic tmp-rename + rotating-backup design here is crash-safe by
+    // construction: a reader never sees a partial file and a crash loses at
+    // most the debounce window. Per-chat incremental writes would split one
+    // file into many, need a migration, and open partial-state windows the
+    // atomic rename now excludes — for a chats.json that stays small.
+    // Revisit only if a single chat grows to megabytes on disk.
     // P2-1: per-file dirty flags. Default true so the very first save writes
     // both files; afterwards each file is rewritten only when something in it
     // actually changed.

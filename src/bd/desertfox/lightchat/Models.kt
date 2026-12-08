@@ -399,6 +399,17 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
                  *  chat history crosses this many characters (~80% of an
                  *  assumed 8k-token window); 0 = compression off. */
                 var compBudgetChars: Int = CompKit.DEFAULT_BUDGET) {
+    /** Item 13: deep research — explicit opt-in; runs every enabled provider
+     *  and asks the model to cite its sources. Uses more quota per search. */
+    var searchDeep: Boolean = false
+    /** Item 12: reusable prompt templates — tapping one inserts it into the
+     *  input box; it never auto-sends. Editable in the picker. */
+    var promptTemplates: MutableList<String> = mutableListOf(
+        "Summarize this in simple words:\n\n",
+        "Translate to Bangla:\n\n",
+        "Explain step by step:\n\n",
+        "Find the bug in this code and fix it:\n\n",
+        "Proofread and improve this text:\n\n")
     /** Wishlist item 8: HTTPS on the LAN server (self-signed cert). */
     var serverTls: Boolean = false
     /** Wishlist item 8: per-client LAN-server keys; the unified key stays
@@ -432,6 +443,8 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
         .put("searchSerperOn", searchSerperOn)
         .put("searchExaOn", searchExaOn)
         .put("searchParallelRace", searchParallelRace)
+        .put("searchDeep", searchDeep)
+        .put("promptTemplates", JSONArray().apply { for (t in promptTemplates) put(t) })
         .put("imageQuality", imageQuality)
         .put("compBudgetChars", compBudgetChars)
         .put("serverTls", serverTls)
@@ -480,6 +493,14 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
             j.optString("imageQuality", "balanced")).apply {
             // Wishlist item 34: old config.json files have no budget — default.
             compBudgetChars = j.optInt("compBudgetChars", CompKit.DEFAULT_BUDGET)
+            // Item 13: deep research is opt-in; old configs default to off.
+            searchDeep = j.optBoolean("searchDeep", false)
+            // Item 12: absent templates keep the built-in defaults.
+            val ta = j.optJSONArray("promptTemplates")
+            if (ta != null) {
+                promptTemplates = ArrayList()
+                for (i in 0 until ta.length()) promptTemplates.add(ta.optString(i))
+            }
             serverTls = j.optBoolean("serverTls", false)
             clientKeys = ArrayList()
             val ka = j.optJSONArray("clientKeys")

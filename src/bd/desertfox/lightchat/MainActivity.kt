@@ -469,6 +469,17 @@ class MainActivity : Activity() {
         // v1.2.1: manual web-search toggle — sticky now: it stays on across
         // messages and restarts until you tap it off. White when on (like
         // the send button), dim when off.
+        // Item 12: prompt templates — a tap inserts one into the input box
+        // at the cursor; it never auto-sends. The list is editable.
+        val tplBtn = Ui.tv(this, "\u2630", 16f, Ui.TEXT)
+        tplBtn.gravity = Gravity.CENTER
+        tplBtn.background = Ui.round(Ui.SURFACE, 26f)
+        tplBtn.setOnClickListener { templatesDialog() }
+        val tlp = LinearLayout.LayoutParams(Ui.dp(this, 40), Ui.dp(this, 48))
+        tlp.gravity = Gravity.CENTER_VERTICAL
+        tlp.marginEnd = Ui.dp(this, 6)
+        bar2.addView(tplBtn, tlp)
+
         // v1.2.3: a drawn globe — the 🌐 emoji rendered violet on this device.
         searchBtn = GlobeIcon(this)
         searchBtn.contentDescription = "Web search"
@@ -1359,17 +1370,16 @@ class MainActivity : Activity() {
     fun editFrom(m: Msg) {
         val c = conv ?: return
         if (isStreaming()) { Ui.toast(this, "Stop the current reply first"); return }
-        val idx = c.messages.indexOf(m)
-        if (idx >= 0) {
-            val keep = ArrayList(m.atts)
-            while (c.messages.size > idx) c.messages.removeAt(idx)
-            input.setText(m.content)
-            pendingAtts.clear()
-            pendingAtts.addAll(keep)
-            refreshChips()
-            Store.touch(c); Store.saveChats(); renderChat()
-            input.requestFocus()
-        }
+        // Item 11: edit → regenerate — the pure truncation lives in EditKit
+        // so the JVM suite can pin it; sending the edited text re-runs the
+        // stream from that point (existing behaviour, now verified).
+        val resend = EditKit.truncateForEdit(c.messages, m) ?: return
+        input.setText(resend.first)
+        pendingAtts.clear()
+        pendingAtts.addAll(resend.second)
+        refreshChips()
+        Store.touch(c); Store.saveChats(); renderChat()
+        input.requestFocus()
     }
 
     fun messageMenu(m: Msg) {
@@ -1571,11 +1581,21 @@ class MainActivity : Activity() {
             if (search && searchQuery.isNotBlank()) {
                 // P1-1: the failure reason reaches the user — bot-blocked,
                 // no network and genuinely-no-results are different problems.
-                val out = try { WebSearch.searchOut(searchQuery, WebSearch.cfgFrom(Store.settings)) }
-                    catch (e: Exception) { WebSearch.Outcome(emptyList(), "network") }
+                // Item 13: deep research (explicit Settings opt-in) runs
+                // every provider instead of stopping at the first success.
+                val out = try {
+                    if (Store.settings.searchDeep)
+                        WebSearch.deepSearch(searchQuery, WebSearch.cfgFrom(Store.settings))
+                    else
+                        WebSearch.searchOut(searchQuery, WebSearch.cfgFrom(Store.settings))
+                } catch (e: Exception) { WebSearch.Outcome(emptyList(), "network") }
                 val note = searchNote
                 if (out.results.isNotEmpty()) {
                     system += WebSearch.contextBlock(searchQuery, out.results)
+                    // Item 13: deep research asks the model to cite the
+                    // sources inline by number.
+                    if (Store.settings.searchDeep)
+                        system += "\nCite the sources above inline as [1], [2] matching their numbers, and name the source when you rely on it."
                     pendingSources = out.results
                     if (note != null) uiHandler.post {
                         note.content = "🔍 Searched the web — " + out.results.size + " results"
@@ -1906,6 +1926,46 @@ class MainActivity : Activity() {
 
     /** v1.2.0: "Auto" — the default routing strategy picks provider + model
      *  for every message. */
+    /** Item 12: pick a prompt template; it is inserted at the cursor and
+     *  never auto-sent. */
+    private fun templatesDialog() {
+        val ts = Store.settings.promptTemplates
+        val items = ArrayList(ts)
+        items.add("Edit template list")
+        Dialogs.beautify(android.app.AlertDialog.Builder(this)
+            .setTitle("Prompt templates")
+            .setItems(items.toTypedArray()) { d, w ->
+                d.dismiss()
+                if (w >= ts.size) editTemplatesDialog() else insertTemplate(ts[w])
+            }.show())
+    }
+
+    private fun insertTemplate(t: String) {
+        val ed = input.text
+        val at = input.selectionEnd.coerceIn(0, ed.length)
+        ed.insert(at, t)
+        input.setSelection(Math.min(ed.length, at + t.length))
+    }
+
+    /** Editable list: one template per --- separated block. */
+    private fun editTemplatesDialog() {
+        val box = android.widget.EditText(this)
+        box.setText(Store.settings.promptTemplates.joinToString("\n---\n"))
+        box.minLines = 6
+        Dialogs.beautify(android.app.AlertDialog.Builder(this)
+            .setTitle("Edit templates (separate with --- lines)")
+            .setView(box)
+            .setPositiveButton("Save") { _, _ ->
+                val parts = box.text.toString().split(Regex("\\n-{3,}\\n"))
+                Store.settings.promptTemplates = ArrayList(
+                    parts.map { it.trim('\n') }.filter { it.isNotBlank() })
+                Store.save()
+                Ui.toast(this, "Templates saved")
+            }
+            .setNegativeButton("Cancel", null)
+            .show())
+    }
+
     private fun applyAuto() {
         activeModelNote = null
         Store.settings.lastUsedModel = Router.AUTO
