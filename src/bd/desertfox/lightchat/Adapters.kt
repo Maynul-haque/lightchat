@@ -208,6 +208,11 @@ class ChatAdapter(private val act: MainActivity, private val conv: Conversation)
         VH(LinearLayout(act).also {
             it.orientation = LinearLayout.VERTICAL
             it.setPadding(0, Ui.dp(act, 4), 0, Ui.dp(act, 4))
+            // ListView handed rows MATCH_PARENT width; RecyclerView's own
+            // generated params are not, which made the sender bubble's
+            // gravity END a no-op (it sat left). Explicit full width.
+            it.layoutParams = RecyclerView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         })
     override fun onBindViewHolder(h: VH, position: Int) {
         bindView(conv.messages[position], h.root, position)

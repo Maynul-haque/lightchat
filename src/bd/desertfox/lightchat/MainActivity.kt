@@ -49,6 +49,9 @@ class MainActivity : Activity() {
      *  finished reply can carry a numbered, tappable Sources footer. */
     private var pendingSources: List<WebResult> = emptyList()
     private lateinit var modelBtn: TextView
+    /** Shown in the model selector after a reply served by a switched-away
+     *  model, until the user picks again or the next reply needs no switch. */
+    private var activeModelNote: String? = null
     private lateinit var scrim: View
     private lateinit var sidebarPanel: LinearLayout
     private lateinit var chatsList: ListView
@@ -695,6 +698,7 @@ class MainActivity : Activity() {
     private lateinit var chipsScroll: android.widget.HorizontalScrollView
 
     private fun updateToolbar() {
+        activeModelNote?.let { modelBtn.text = it; return }
         val c = conv
         val p = if (c != null) Store.effectiveProvider(c) else Store.defaultProvider()
         val model = if (c != null && c.modelId.isNotBlank()) c.modelId
@@ -710,6 +714,7 @@ class MainActivity : Activity() {
         pendingFolderId = ""
         refreshChips()
         conv = c
+        activeModelNote = null
         closeSidebar()
         renderChat()
         chatList.post { scrollPos((chatAdapter?.count ?: 1) - 1) }
@@ -1757,7 +1762,11 @@ class MainActivity : Activity() {
         val c = conv ?: return
         flag = null
         setStreamingUI(false)
-        Store.log("chat ok — " + (if (tokens > 0) tokens.toString() + " tokens" else "no token count"))
+        val served = ChatClient.lastServed
+        Store.log("chat ok — " + (if (tokens > 0) tokens.toString() + " tokens" else "no token count") +
+            (if (served != null) " · " + served else ""))
+        activeModelNote = if (ChatClient.lastSwitched && served != null) served else null
+        updateToolbar()
         if (full.isBlank() && tokens < 0) {
             c.messages.remove(placeholder)
         } else {
@@ -1898,6 +1907,7 @@ class MainActivity : Activity() {
     /** v1.2.0: "Auto" — the default routing strategy picks provider + model
      *  for every message. */
     private fun applyAuto() {
+        activeModelNote = null
         Store.settings.lastUsedModel = Router.AUTO
         val c = conv
         if (c == null) {
@@ -1922,6 +1932,7 @@ class MainActivity : Activity() {
     }
 
     private fun applyModel(p: Provider, model: String) {
+        activeModelNote = null
         // v0.6.0: remember the last-used model — the picker shows it first.
         Store.settings.lastUsedModel = model
         val c = conv

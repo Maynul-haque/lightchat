@@ -30,6 +30,12 @@ class StopFlag {
 }
 
 object ChatClient {
+    /** The provider/model that served the last successful reply, and whether
+     *  the auto chain had to switch away from the first attempted model.
+     *  Read by the chat UI to show the active model in the selector and in
+     *  the "chat ok" log line. */
+    @Volatile var lastServed: String? = null
+    @Volatile var lastSwitched: Boolean = false
     private const val MAX_BODY = 8 * 1024 * 1024
     private const val MAX_MODELS_BODY = 1024 * 1024
     private const val CONNECT_MS = 15000L
@@ -593,10 +599,14 @@ object ChatClient {
         val cands = Router.candidates(primary, model, auto)
         var idx = 0
         var authFail: String? = null
+        var switched = false
+        var firstTried = ""
         while (idx < cands.size) {
             if (flag.stop.get()) { onDone("", -1); return }
             val cand = cands[idx]
             if (Router.isCool(cand)) { idx++; continue }
+            val candId = cand.p.name + " / " + cand.model
+            if (firstTried.isEmpty()) firstTried = candId
             // v1.2.0: rotate through this provider's keys before the candidate
             // is given up — one exhausted key must not skip a provider that
             // still has quota on its other keys.
@@ -655,6 +665,11 @@ object ChatClient {
             }
             when (outcome) {
                 "done" -> {
+                    // Which model actually answered, and whether anything was
+                    // switched away from the first attempted one — the chat
+                    // UI reads these after the reply lands.
+                    lastServed = candId
+                    lastSwitched = firstTried != candId
                     val d = donePair!!
                     val st = Store.stat(cand.p.id)
                     st.successes++
@@ -671,6 +686,7 @@ object ChatClient {
                     var next = -1
                     for (j in idx until cands.size) if (!Router.isCool(cands[j])) { next = j; break }
                     if (next >= 0) {
+                        switched = true
                         onSwitch("Provider busy — switching to " + cands[next].p.name +
                             " / " + cands[next].model)
                         idx = next

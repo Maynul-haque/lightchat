@@ -69,5 +69,7 @@ fun main() {
         onError = { msg, partial -> err = msg; println("ERR: $msg") })
     check("failover fired (at least one switch)", switched > 0)
     check("live reply produced", done && result.isNotBlank(), "err=$err")
+    check("active model recorded", ChatClient.lastServed != null, "served=${ChatClient.lastServed}")
+    check("switch flagged after failover", ChatClient.lastSwitched)
     println("\nRESULT pass=$pass fail=$fail")
 }
