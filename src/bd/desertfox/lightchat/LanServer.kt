@@ -31,6 +31,10 @@ object LanServer {
     private var activeTls = false
     fun activeTls(): Boolean = activeTls
 
+    /** P0-3: why the last start() refused to run (TLS failure); shown on the
+     *  Server screen. Null when the last start succeeded. */
+    @Volatile var lastError: String? = null
+
     /** P0-4: at most 8 worker threads and 16 queued connections; a reject
      *  closes the socket instead of growing without bound. */
     private val pool = ThreadPoolExecutor(4, 8, 30L, TimeUnit.SECONDS,
@@ -50,19 +54,30 @@ object LanServer {
         }
         try {
             val addr = InetAddress.getByName("0.0.0.0")
-            // Wishlist item 8: HTTPS (self-signed) when enabled; a TLS failure
-            // falls back to plain HTTP so the server still comes up.
-            val tlsSock = if (Store.settings.serverTls) {
-                try {
+            // Wishlist item 8: HTTPS (self-signed) when enabled.
+            // P0-3: a failed TLS socket must NOT silently become a plain HTTP
+            // listener — the server stays stopped and the Server screen shows
+            // the error. Any future fallback needs an explicit user choice.
+            if (Store.settings.serverTls) {
+                val tlsSock = try {
                     TlsKit.sslContext()?.serverSocketFactory
                         ?.createServerSocket(port, 32, addr)?.also { activeTls = true }
                 } catch (e: Exception) {
-                    Store.log("tls socket failed \u2014 plain HTTP: " + (e.message ?: e.javaClass.simpleName))
+                    Store.log("tls socket failed: " + (e.message ?: e.javaClass.simpleName))
                     null
                 }
-            } else null
-            val ss = tlsSock ?: ServerSocket(port, 32, addr).also { activeTls = false }
-            server = ss
+                if (tlsSock == null) {
+                    lastError = "TLS failed \u2014 server stopped (HTTPS is on)"
+                    Store.log("lan server NOT started: TLS failed, no plain-HTTP fallback (P0-3)")
+                    return
+                }
+                server = tlsSock
+            } else {
+                activeTls = false
+                server = ServerSocket(port, 32, addr)
+            }
+            val ss = server ?: return
+            lastError = null
             running.set(true)
             Thread {
                 while (running.get()) {

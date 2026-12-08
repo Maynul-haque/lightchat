@@ -422,10 +422,10 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
         .put("toolsOn", toolsOn)
         .put("estPricePerM", estPricePerM)
         .put("searchProvider", searchProvider)
-        .put("searchBraveKey", searchBraveKey)
-        .put("searchTavilyKey", searchTavilyKey)
-        .put("searchSerperKey", searchSerperKey)
-        .put("searchExaKey", searchExaKey)
+        .put("searchBraveKey", KeyVault.encrypt(searchBraveKey))
+        .put("searchTavilyKey", KeyVault.encrypt(searchTavilyKey))
+        .put("searchSerperKey", KeyVault.encrypt(searchSerperKey))
+        .put("searchExaKey", KeyVault.encrypt(searchExaKey))
         .put("searchDateFilter", searchDateFilter)
         .put("searchBraveOn", searchBraveOn)
         .put("searchTavilyOn", searchTavilyOn)
@@ -467,10 +467,10 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
             j.optBoolean("toolsOn", false),
             j.optDouble("estPricePerM", 0.0),
             j.optString("searchProvider", "auto"),
-            j.optString("searchBraveKey", ""),
-            j.optString("searchTavilyKey", ""),
-            j.optString("searchSerperKey", ""),
-            j.optString("searchExaKey", ""),
+            KeyVault.decrypt(j.optString("searchBraveKey", "")),
+            KeyVault.decrypt(j.optString("searchTavilyKey", "")),
+            KeyVault.decrypt(j.optString("searchSerperKey", "")),
+            KeyVault.decrypt(j.optString("searchExaKey", "")),
             j.optString("searchDateFilter", ""),
             j.optBoolean("searchBraveOn", true),
             j.optBoolean("searchTavilyOn", true),

@@ -44,10 +44,21 @@ object KeyVault {
 
     fun encrypt(s: String): String {
         if (s.isBlank() || s.startsWith(PREFIX)) return s
-        val v = impl ?: return s // JVM tests / no keystore: passthrough
+        // P0-2: an encrypt failure must never hand plaintext back to be saved.
+        val v = impl
+        if (v == null) {
+            // No backend wired. Before init()/forceImpl ever ran (pure-JVM
+            // tests and scripts) there is no keystore to consult and the
+            // legacy passthrough keeps those runs honest; once the vault HAS
+            // been tried and is missing, fail closed: the key is dropped
+            // rather than written to disk in the clear.
+            if (!tried) return s
+            TraceLog.log("vault", "no keystore \u2014 refusing to save key in plaintext (P0-2)")
+            return ""
+        }
         return try { PREFIX + v.enc(s) } catch (e: Throwable) {
-            TraceLog.log("vault", "encrypt failed, stored plaintext")
-            s
+            TraceLog.log("vault", "encrypt failed \u2014 key NOT saved in plaintext (P0-2)")
+            ""
         }
     }
 

@@ -22,7 +22,9 @@ fun main() {
     ck("kv-4 already-encrypted untouched", KeyVault.encrypt(enc) == enc)
     ck("kv-5 legacy plaintext decrypts unchanged", KeyVault.decrypt("sk-legacy") == "sk-legacy")
     KeyVault.forceImpl(null)
-    ck("kv-6 no vault = passthrough", KeyVault.encrypt("sk-x") == "sk-x" && KeyVault.decrypt("sk-y") == "sk-y")
+    // P0-2: once the vault was wired (init/forceImpl ran) a missing backend
+    // must fail closed — no plaintext passthrough on a real device.
+    ck("kv-6 no vault after init = fail closed", KeyVault.encrypt("sk-x") == "" && KeyVault.decrypt("sk-y") == "sk-y")
     KeyVault.forceImpl(fake)
 
     // Provider JSON round trip: never emits plaintext, always restores the key.

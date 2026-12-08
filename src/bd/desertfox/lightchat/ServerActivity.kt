@@ -354,8 +354,13 @@ class ServerActivity : Activity() {
         (statusDot.layoutParams as? LinearLayout.LayoutParams)?.let {
             it.width = Ui.dp(this, 9); it.height = Ui.dp(this, 9); statusDot.layoutParams = it
         }
-        statusText.text = if (running) "Serving on your Wi-Fi" else "Stopped"
-        statusText.setTextColor(if (running) Ui.TEXT else Ui.DIM)
+        val srvErr = LanServer.lastError
+        statusText.text = when {
+            running -> "Serving on your Wi-Fi"
+            srvErr != null -> srvErr
+            else -> "Stopped"
+        }
+        statusText.setTextColor(if (running) Ui.TEXT else if (srvErr != null) 0xFFF87171.toInt() else Ui.DIM)
         val tls = if (running) LanServer.activeTls() else Store.settings.serverTls
         val url = (if (tls) "https" else "http") + "://" + ip + ":" + Store.settings.serverPort + "/v1"
         urlLine.text = url
