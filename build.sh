@@ -34,8 +34,11 @@ ANDROID_JAR="${ANDROID_JAR:-$ANDROID_SDK/platform/android-$API/android.jar}"
 KOTLINC="$KOTLINC_HOME/bin/kotlinc"
 STDLIB="${STDLIB:-$KOTLINC_HOME/lib/kotlin-stdlib.jar}"
 # the org.json jar: json.jar if present, else json-20231013.jar
-JSON="${JSON:-$ANDROID_SDK/dl/json.jar}"
-[ -e "$JSON" ] || JSON="${JSON:-$ANDROID_SDK/dl/json-20231013.jar}"
+JSON="${JSON:-}"
+if [ -z "$JSON" ]; then
+  JSON="$ANDROID_SDK/dl/json.jar"
+  [ -e "$JSON" ] || JSON="$ANDROID_SDK/dl/json-20231013.jar"
+fi
 OKHTTP="${OKHTTP:-$ANDROID_SDK/dl/okhttp-4.12.0.jar}"
 OKIO="${OKIO:-$ANDROID_SDK/dl/okio-jvm-3.6.0.jar}"
 
