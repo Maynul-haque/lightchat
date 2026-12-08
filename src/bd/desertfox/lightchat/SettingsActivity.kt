@@ -223,54 +223,71 @@ class SettingsActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         fun keyLabel(set: Boolean, what: String) =
-            what + if (set) ": saved ✓" else ": not set"
+            what + if (set) ": saved" + (if (set) " \u2713" else "") else ": not set"
+        fun offSuffix(on: Boolean) = if (on) "" else " (off)"
+        // Wishlist item 36: a tickbox next to each API switches it off
+        // without deleting the key; disabled providers are skipped entirely.
+        fun tickRow(btn: Button, checked: Boolean, labelText: () -> String,
+                    onToggle: (Boolean) -> Unit): android.view.View {
+            val row = LinearLayout(this)
+            row.orientation = LinearLayout.HORIZONTAL
+            row.gravity = Gravity.CENTER_VERTICAL
+            val cb = android.widget.CheckBox(this)
+            cb.isChecked = checked
+            cb.setOnCheckedChangeListener { _, c -> onToggle(c); Store.save(); btn.text = labelText() }
+            row.addView(btn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            row.addView(cb)
+            return row
+        }
+        fun braveLabel() = keyLabel(Store.settings.searchBraveKey.isNotBlank(), "Brave API key") + offSuffix(Store.settings.searchBraveOn)
         val braveBtn = rowBtnLike()
-        braveBtn.text = keyLabel(Store.settings.searchBraveKey.isNotBlank(), "Brave API key")
+        braveBtn.text = braveLabel()
         braveBtn.setOnClickListener {
             keyDialog("Brave Search API key", Store.settings.searchBraveKey) {
                 Store.settings.searchBraveKey = it
                 Store.save()
-                braveBtn.text = keyLabel(it.isNotBlank(), "Brave API key")
+                braveBtn.text = braveLabel()
             }
         }
-        root.addView(braveBtn, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        root.addView(tickRow(braveBtn, Store.settings.searchBraveOn, { braveLabel() }) { c -> Store.settings.searchBraveOn = c },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        fun tavilyLabel() = keyLabel(Store.settings.searchTavilyKey.isNotBlank(), "Tavily API key") + offSuffix(Store.settings.searchTavilyOn)
         val tavilyBtn = rowBtnLike()
-        tavilyBtn.text = keyLabel(Store.settings.searchTavilyKey.isNotBlank(), "Tavily API key")
+        tavilyBtn.text = tavilyLabel()
         tavilyBtn.setOnClickListener {
             keyDialog("Tavily API key", Store.settings.searchTavilyKey) {
                 Store.settings.searchTavilyKey = it
                 Store.save()
-                tavilyBtn.text = keyLabel(it.isNotBlank(), "Tavily API key")
+                tavilyBtn.text = tavilyLabel()
             }
         }
-        root.addView(tavilyBtn, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        root.addView(tickRow(tavilyBtn, Store.settings.searchTavilyOn, { tavilyLabel() }) { c -> Store.settings.searchTavilyOn = c },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        fun searxLabel() = if (Store.settings.searchSearxUrl.isBlank()) "SearXNG server URL: not set"
+            else "SearXNG server URL: " + Store.settings.searchSearxUrl + offSuffix(Store.settings.searchSearxOn)
         val searxBtn = rowBtnLike()
-        searxBtn.text = if (Store.settings.searchSearxUrl.isBlank()) "SearXNG server URL: not set"
-            else "SearXNG server URL: " + Store.settings.searchSearxUrl
+        searxBtn.text = searxLabel()
         searxBtn.setOnClickListener {
-            keyDialog("SearXNG server URL (https://…)", Store.settings.searchSearxUrl) {
+            keyDialog("SearXNG server URL (https://\u2026)", Store.settings.searchSearxUrl) {
                 Store.settings.searchSearxUrl = it
                 Store.save()
-                searxBtn.text = if (it.isBlank()) "SearXNG server URL: not set"
-                    else "SearXNG server URL: " + it
+                searxBtn.text = searxLabel()
             }
         }
-        root.addView(searxBtn, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        root.addView(tickRow(searxBtn, Store.settings.searchSearxOn, { searxLabel() }) { c -> Store.settings.searchSearxOn = c },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         val searxKeyBtn = rowBtnLike()
         searxKeyBtn.text = keyLabel(Store.settings.searchSearxKey.isNotBlank(), "SearXNG API key")
         searxKeyBtn.setOnClickListener {
             keyDialog("SearXNG API key (optional)", Store.settings.searchSearxKey) {
                 Store.settings.searchSearxKey = it
                 Store.save()
-                searxKeyBtn.text = keyLabel(it.isNotBlank(), "SearXNG API key")
+                searxKeyBtn.text = keyLabel(Store.settings.searchSearxKey.isNotBlank(), "SearXNG API key")
             }
         }
         root.addView(searxKeyBtn, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        root.addView(Ui.tv(this, "Providers run in order until one returns results. Auto = every provider with a key, then DuckDuckGo. Get a free Brave key at brave.com/search/api.", 12f, Ui.DIM))
+        root.addView(Ui.tv(this, "Tickbox = API on/off (the key is kept). Enabled APIs run in PARALLEL and the first useful answer wins, so one dead key no longer adds its whole timeout. Auto rotates between them so quota spreads evenly; DuckDuckGo stays the fallback. Get a free Brave key at brave.com/search/api.", 12f, Ui.DIM))
 
         // v1.3.0 wishlist item 7: image compression choice.
         section("Images")

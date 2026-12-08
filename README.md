@@ -37,7 +37,7 @@ A tiny, fast, ChatGPT-style AI chat client for Android. Bring your own API key a
 **Organise**
 - Chat folders / projects with collapsible sidebar groups
 - Sidebar search with date grouping (Today / Yesterday / Previous 7 / 30 days / Older)
-- Manual web search toggle (one message at a time) with source links
+- Manual web search toggle (one message at a time) with source links; enabled search APIs run in parallel (first answer wins), rotate to spread quota, and each can be switched off with a tickbox
 - System prompt saved per chat
 
 **Trust & debugging**

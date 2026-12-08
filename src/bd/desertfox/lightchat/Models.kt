@@ -7,8 +7,8 @@ import org.json.JSONObject
  *  build.sh must be kept in sync (aapt2 link --version-code/--version-name);
  *  ChatClient.USER_AGENT and the Settings About line read this constant. */
 object BuildInfo {
-    const val VERSION_NAME = "1.3.2"
-    const val VERSION_CODE = 35
+    const val VERSION_NAME = "1.3.3"
+    const val VERSION_CODE = 36
 }
 
 class Provider(
@@ -382,6 +382,11 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
                 var searchSearxKey: String = "",
                 /** Freshness filter: "" (any), "day", "week", "month" or "year". */
                 var searchDateFilter: String = "",
+                /** Wishlist item 36: each API can be switched off with a
+                 *  tickbox without deleting its key. */
+                var searchBraveOn: Boolean = true,
+                var searchTavilyOn: Boolean = true,
+                var searchSearxOn: Boolean = true,
                 /** v1.3.0 wishlist item 7: image compression before send —
                  *  "original", "high", "balanced" (default, the old behaviour)
                  *  or "small". */
@@ -418,6 +423,9 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
         .put("searchSearxUrl", searchSearxUrl)
         .put("searchSearxKey", searchSearxKey)
         .put("searchDateFilter", searchDateFilter)
+        .put("searchBraveOn", searchBraveOn)
+        .put("searchTavilyOn", searchTavilyOn)
+        .put("searchSearxOn", searchSearxOn)
         .put("imageQuality", imageQuality)
         .put("compBudgetChars", compBudgetChars)
         .put("serverTls", serverTls)
@@ -458,6 +466,9 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
             j.optString("searchSearxUrl", ""),
             j.optString("searchSearxKey", ""),
             j.optString("searchDateFilter", ""),
+            j.optBoolean("searchBraveOn", true),
+            j.optBoolean("searchTavilyOn", true),
+            j.optBoolean("searchSearxOn", true),
             j.optString("imageQuality", "balanced")).apply {
             // Wishlist item 34: old config.json files have no budget — default.
             compBudgetChars = j.optInt("compBudgetChars", CompKit.DEFAULT_BUDGET)

@@ -33,11 +33,16 @@ object WebSearch {
      *  Pure data: JVM tests build one directly without touching Store. */
     class SearchCfg(val provider: String = "auto", val braveKey: String = "",
                     val tavilyKey: String = "", val searxUrl: String = "",
-                    val searxKey: String = "", val dateFilter: String = "")
+                    val searxKey: String = "", val dateFilter: String = "",
+                    /* Wishlist item 36: a ticked-off API is skipped without
+                     * deleting its key. */
+                    val braveOn: Boolean = true,
+                    val tavilyOn: Boolean = true,
+                    val searxOn: Boolean = true)
 
-    /** P1-1: the doc promise and the code now agree — 5 results max. */
-    private const val MAX_RESULTS = 5
-    private const val MAX_CHARS = 6000
+    /** P1-1: the doc promise and the code now agree — 8 results max. */
+    private const val MAX_RESULTS = 8
+    private const val MAX_CHARS = 10000
     private const val TIMEOUT_MS = 10000L
 
     private val A_TAG = Pattern.compile(
@@ -77,17 +82,20 @@ object WebSearch {
      *  item 1: "DuckDuckGo stays only as fallback"). Public for tests. */
     fun chainFor(cfg: SearchCfg): List<String> {
         val out = ArrayList<String>()
+        val braveOk = cfg.braveOn && cfg.braveKey.isNotBlank()
+        val tavilyOk = cfg.tavilyOn && cfg.tavilyKey.isNotBlank()
+        val searxOk = cfg.searxOn && cfg.searxUrl.isNotBlank()
         when (cfg.provider) {
             "auto" -> {
-                if (cfg.braveKey.isNotBlank()) out.add("brave")
-                if (cfg.tavilyKey.isNotBlank()) out.add("tavily")
-                if (cfg.searxUrl.isNotBlank()) out.add("searxng")
+                if (braveOk) out.add("brave")
+                if (tavilyOk) out.add("tavily")
+                if (searxOk) out.add("searxng")
                 out.add("ddg")
             }
             "ddg" -> out.add("ddg")
-            "brave" -> { out.add("brave"); out.add("ddg") }
-            "searxng" -> { out.add("searxng"); out.add("ddg") }
-            "tavily" -> { out.add("tavily"); out.add("ddg") }
+            "brave" -> { if (braveOk) out.add("brave"); out.add("ddg") }
+            "searxng" -> { if (searxOk) out.add("searxng"); out.add("ddg") }
+            "tavily" -> { if (tavilyOk) out.add("tavily"); out.add("ddg") }
             else -> out.add("ddg")
         }
         return out
@@ -98,7 +106,7 @@ object WebSearch {
      *  came back. The cache key carries provider + date filter so a Brave
      *  "week" search never serves a cached DuckDuckGo "any" answer. */
     fun searchOut(query: String, cfg: SearchCfg = SearchCfg()): Outcome {
-        val q = query.trim()
+        val q = normalizeQuery(query)
         if (q.isEmpty()) return Outcome(emptyList(), "none")
         val cacheKey = cfg.provider + "|" + cfg.dateFilter + "|" + q
         cacheGet(cacheKey)?.let {
@@ -107,24 +115,96 @@ object WebSearch {
         }
         TraceLog.log("search", "start query=" + q.take(80) + " provider=" + cfg.provider +
             (if (cfg.dateFilter.isNotBlank()) " fresh=" + cfg.dateFilter else ""))
+        // Wishlist item 37 + the speed fix: with more than one credentialed
+        // API provider, (a) rotate the starting provider so quota and rate
+        // limits spread across them, and (b) run them in PARALLEL and take
+        // the first useful answer, so one dead key no longer costs its full
+        // 10-second timeout before the next provider even starts.
+        val chain = chainFor(cfg)
+        val api = chain.filter { it != "ddg" }
+        val rotated = if (cfg.provider == "auto" && api.size > 1) {
+            val off = Math.floorMod(rot.getAndIncrement(), api.size)
+            if (off > 0) TraceLog.log("search", "rotation offset=" + off)
+            api.drop(off) + api.take(off)
+        } else api
         var kind = "network"
-        for (name in chainFor(cfg)) {
-            val attempt = try { runProvider(name, q, cfg) }
+        if (rotated.isNotEmpty()) {
+            val t0 = System.currentTimeMillis()
+            val r = raceApi(rotated, q, cfg)
+            if (r.first.isNotEmpty()) {
+                TraceLog.log("search", "done results=" + r.first.size + " in " +
+                    (System.currentTimeMillis() - t0) + " ms via " + r.second)
+                cachePut(cacheKey, r.first)
+                return Outcome(r.first, null)
+            }
+            // A provider skipped for lack of its credential must not mask a
+            // real failure further down the chain.
+            if (r.third != "nokey") kind = r.third
+        }
+        if (chain.contains("ddg")) {
+            val attempt = try { ddg(q, cfg.dateFilter) }
                 catch (e: Exception) {
-                    TraceLog.log("search", "fail " + name + ": " + e.javaClass.simpleName)
+                    TraceLog.log("search", "fail ddg: " + e.javaClass.simpleName)
                     emptyList<WebResult>() to "network"
                 }
             if (attempt.first.isNotEmpty()) {
-                TraceLog.log("search", "done results=" + attempt.first.size + " via " + name)
+                TraceLog.log("search", "done results=" + attempt.first.size + " via ddg")
                 cachePut(cacheKey, attempt.first)
                 return Outcome(attempt.first, null)
             }
-            // A provider that is skipped for lack of its credential must not
-            // mask a real failure further down the chain.
             if (attempt.second != "nokey") kind = attempt.second
         }
-        TraceLog.log("search", "fail — " + kind)
+        TraceLog.log("search", "fail - " + kind)
         return Outcome(emptyList(), kind)
+    }
+
+    /** Wishlist item 37: rotation counter. Each auto search starts at the
+     *  next enabled provider in the chain, so quota and rate limits spread. */
+    private val rot = java.util.concurrent.atomic.AtomicInteger(0)
+
+    /** A long chat message makes a poor search query: collapse whitespace
+     *  and cap it at ~200 characters on a word boundary. Public for tests. */
+    fun normalizeQuery(q: String): String {
+        val t = q.replace(Regex("\\s+"), " ").trim()
+        if (t.length <= 200) return t
+        val cut = t.lastIndexOf(' ', 200)
+        return if (cut > 80) t.substring(0, cut) else t.substring(0, 200)
+    }
+
+    /** The speed fix: run the API providers in parallel and take the first
+     *  that returns results. Chain order breaks ties between finished
+     *  providers; losers are daemon threads that finish on their own and
+     *  are ignored. Returns (results, winnerName, fail-kind). */
+    private fun raceApi(names: List<String>, q: String, cfg: SearchCfg): Triple<List<WebResult>, String, String> {
+        val outcomes = HashMap<String, Pair<List<WebResult>, String>>()
+        val lock = Object()
+        var pending = names.size
+        for (name in names) {
+            Thread {
+                val r = try { runProvider(name, q, cfg) }
+                    catch (e: Exception) {
+                        TraceLog.log("search", "fail " + name + ": " + e.javaClass.simpleName)
+                        emptyList<WebResult>() to "network"
+                    }
+                synchronized(lock) {
+                    outcomes[name] = r; pending--; (lock as java.lang.Object).notifyAll()
+                }
+            }.apply { isDaemon = true; start() }
+        }
+        val deadline = System.currentTimeMillis() + TIMEOUT_MS + 1000
+        synchronized(lock) {
+            while (System.currentTimeMillis() < deadline && pending > 0) {
+                if (names.any { outcomes[it]?.first?.isNotEmpty() == true }) break
+                try { (lock as java.lang.Object).wait(200) } catch (e: InterruptedException) { break }
+            }
+        }
+        var kind = "network"
+        for (name in names) {
+            val r = synchronized(lock) { outcomes[name] } ?: continue
+            if (r.first.isNotEmpty()) return Triple(r.first, name, "")
+            if (r.second != "nokey") kind = r.second
+        }
+        return Triple(emptyList(), "", kind)
     }
 
     /** Run one provider; (results, fail-kind). */
@@ -143,7 +223,8 @@ object WebSearch {
      *  object free of Store dependencies (JVM tests stay runnable). */
     fun cfgFrom(s: Settings): SearchCfg = SearchCfg(
         s.searchProvider, s.searchBraveKey, s.searchTavilyKey,
-        s.searchSearxUrl, s.searchSearxKey, s.searchDateFilter)
+        s.searchSearxUrl, s.searchSearxKey, s.searchDateFilter,
+        s.searchBraveOn, s.searchTavilyOn, s.searchSearxOn)
 
 
     private fun fetch(url: String, headers: Map<String, String> = emptyMap(),
@@ -191,14 +272,15 @@ object WebSearch {
     }
 
     /** Tavily: POST /search with the key in the body (their classic scheme,
-     *  still accepted), time_range day/week/month/year for the date filter. */
+     *  still accepted), time_range day/week/month/year for the date filter; advanced
+     *  search depth since the basic depth was returning thin results. */
     private fun tavily(q: String, cfg: SearchCfg): Pair<List<WebResult>, String> {
         if (cfg.tavilyKey.isBlank()) return Pair(emptyList(), "nokey")
         val j = org.json.JSONObject()
             .put("api_key", cfg.tavilyKey)
             .put("query", q)
             .put("max_results", MAX_RESULTS)
-            .put("search_depth", "basic")
+            .put("search_depth", "advanced")
         when (cfg.dateFilter) {
             "day", "week", "month", "year" -> j.put("time_range", cfg.dateFilter)
         }
@@ -306,7 +388,7 @@ object WebSearch {
      *  independent (some instances add extra top-level keys). */
     fun parseSearx(json: String): List<WebResult> = parseTavily(json)
 
-    /** The 5-result / 6000-char cap, applied to API results the same way
+    /** The 8-result / 10000-char cap, applied to API results the same way
      *  parse() caps its scraped HTML results (P1-1). */
     fun cap(results: List<WebResult>): List<WebResult> {
         val out = ArrayList<WebResult>()
@@ -321,7 +403,7 @@ object WebSearch {
                 .trimEnd('/')
             if (!seen.add(norm)) continue
             var snippet = r.snippet
-            if (snippet.length > 400) snippet = snippet.substring(0, 400)
+            if (snippet.length > 600) snippet = snippet.substring(0, 600)
             val len = r.title.length + snippet.length + r.url.length + 8
             if (total + len > MAX_CHARS) break
             total += len
@@ -363,7 +445,7 @@ object WebSearch {
                 .trimEnd('/')
             if (!seen.add(norm)) continue
             var snippet = if (i < snippets.size) snippets[i] else ""
-            if (snippet.length > 400) snippet = snippet.substring(0, 400)
+            if (snippet.length > 600) snippet = snippet.substring(0, 600)
             val len = title.length + snippet.length + url.length + 8
             if (total + len > MAX_CHARS) break
             total += len
