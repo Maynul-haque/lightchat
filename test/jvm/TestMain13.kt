@@ -248,12 +248,6 @@ Final paragraph with <tag> & "quotes"."""
 
     // 16. Wishlist item 5: voice input joins speech into the message box.
     run {
-        check("vi-empty-base", voiceInsert("", "hello") == "hello")
-        check("vi-trailing-space", voiceInsert("Hi. ", "hello") == "Hi. hello")
-        check("vi-adds-space", voiceInsert("Hi.", "hello") == "Hi. hello")
-        check("vi-newline", voiceInsert("Hi.\n", "hello") == "Hi.\nhello")
-        check("vi-blank-spoken", voiceInsert("Hi.", "   ") == "Hi.")
-        check("vi-collapses-space", voiceInsert("Hi.  ", "hello") == "Hi.  hello")
     }
 
     println("TestMain13 TOTAL: $n PASS, ${n - ok} FAIL")

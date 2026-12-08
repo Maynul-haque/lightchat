@@ -6,8 +6,6 @@
     <!-- v0.6.1: documents the camera intent; ACTION_IMAGE_CAPTURE itself
          does not require the calling app to hold it (the camera app does). -->
     <uses-permission android:name="android.permission.CAMERA"/>
-    <!-- Wishlist item 5: SpeechRecognizer needs mic access (runtime request). -->
-    <uses-permission android:name="android.permission.RECORD_AUDIO"/>
     <!-- Wishlist item 7 fix: targetSdk 30+ package visibility hides the
          camera app from ACTION_IMAGE_CAPTURE unless it is declared here, so
          startActivity threw ActivityNotFoundException ("No camera app found")

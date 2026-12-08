@@ -303,11 +303,24 @@ object Store {
                 val provSnap = ArrayList(providers)
                 val folderSnap = ArrayList(folders)
                 val memSnap = ArrayList(memories)
-                val chatSnap = chats.map { c ->
-                    Conversation(c.id, c.title, c.providerId, c.modelId, c.createdAt, c.updatedAt,
-                        c.messages.map { m -> Msg(m.role, m.content, m.ts, m.tokens, ArrayList(m.atts)) }.toMutableList(),
-                        c.folderId)
+                // v1.3.1: a stream thread can add/remove a row mid-iteration
+                // and kill the whole save with ConcurrentModificationException
+                // (seen on device). The mutation is momentary, so retry the
+                // snapshot a few times instead of losing the save cycle.
+                var chatSnap: List<Conversation>? = null
+                for (snapTry in 0 until 3) {
+                    try {
+                        chatSnap = chats.map { c ->
+                            Conversation(c.id, c.title, c.providerId, c.modelId, c.createdAt, c.updatedAt,
+                                c.messages.map { m -> Msg(m.role, m.content, m.ts, m.tokens, ArrayList(m.atts)) }.toMutableList(),
+                                c.folderId)
+                        }
+                        break
+                    } catch (e: ConcurrentModificationException) {
+                        try { Thread.sleep(25) } catch (ie: Exception) {}
+                    }
                 }
+                val snap = chatSnap ?: throw IllegalStateException("chat snapshot retry exhausted")
                 cfgText = if (configLoadFailed) null else {
                     val cj = JSONObject()
                     cj.put("providers", JSONArray(provSnap.map { it.toJson() }))
@@ -328,7 +341,7 @@ object Store {
                     cj.toString()
                 }
                 chatsText = if (chatsLoadFailed) null else
-                    JSONArray(chatSnap.map { it.toJson() }).toString()
+                    JSONArray(snap.map { it.toJson() }).toString()
             } catch (e: Exception) {
                 TraceLog.log("save", "saveNow FAILED: " + e.javaClass.simpleName +
                     ": " + (e.message ?: ""))

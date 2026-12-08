@@ -7,8 +7,8 @@ import org.json.JSONObject
  *  build.sh must be kept in sync (aapt2 link --version-code/--version-name);
  *  ChatClient.USER_AGENT and the Settings About line read this constant. */
 object BuildInfo {
-    const val VERSION_NAME = "1.3.0"
-    const val VERSION_CODE = 33
+    const val VERSION_NAME = "1.3.1"
+    const val VERSION_CODE = 34
 }
 
 class Provider(
@@ -450,16 +450,4 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
             }
         }
     }
-}
-
-/** Wishlist item 5: join dictated speech into the message box. Keeps the
- * pre-cursor text as-is and adds one separator space when needed; empty or
- * blank recognitions leave the base untouched. */
-fun voiceInsert(base: String, spoken: String): String {
-    val sp = spoken.trim()
-    if (sp.isEmpty()) return base
-    if (base.isEmpty()) return sp
-    val last = base.takeLast(1)
-    val sep = if (last == " " || last == "\n") "" else " "
-    return base + sep + sp
 }

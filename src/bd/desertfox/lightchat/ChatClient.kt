@@ -33,7 +33,14 @@ object ChatClient {
     private const val MAX_BODY = 8 * 1024 * 1024
     private const val MAX_MODELS_BODY = 1024 * 1024
     private const val CONNECT_MS = 15000L
-    private const val FIRST_CHUNK_MS = 30000L
+    // v1.3.1: this deadline is set ONCE per stream call. The mid-stream
+    // resets below (source/call timeout) do NOT take effect on okhttp 4.12 —
+    // verified in a live harness: a stream that already received its first
+    // chunk still died at the original deadline. With 30 s here, every chat
+    // longer than 30 s was cut off on device (TRACE 12-08). The deadline is
+    // now the whole-stream ceiling; stalls are still caught by the 60 s
+    // socket read timeout and the 15 s connect timeout.
+    private const val STREAM_DEADLINE_MS = 600000L
     private const val READ_MS = 60000L
     // v1.2.8 item 25: heavy reasoning "sol" models on the Responses API send
     // response.created fast, then go silent for minutes in the reasoning
@@ -217,7 +224,7 @@ object ChatClient {
             " history=" + history.size + (if (responses) " mode=responses" else ""))
         var sawFirstChunk = false
         var resp: Response? = null
-        var firstMs = FIRST_CHUNK_MS
+        var firstMs = STREAM_DEADLINE_MS
         val sb = StringBuilder()
         var tokens = -1
         // v1.2.4 item 18: native tool_calls accumulate across stream deltas;
@@ -254,10 +261,7 @@ object ChatClient {
             // Only fields the user actually set are sent (P1-4: reasoning
             // models reject a non-default temperature with HTTP 400).
             ModelParams.apply(body, Store.params(p.id, model), responses)
-            // Providers often take longer to start replying when a file must be
-            // processed first; give those requests a wider first-chunk window.
-            val lastUser = history.lastOrNull { it.role == "user" }
-            firstMs = if (lastUser != null && lastUser.atts.isNotEmpty()) 90000L else FIRST_CHUNK_MS
+            firstMs = STREAM_DEADLINE_MS
             if (responses) firstMs = RESP_FIRST_MS
             val call = http().newCall(
                 req(p, if (responses) "/responses" else "/chat/completions", "text/event-stream",

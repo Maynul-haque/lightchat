@@ -23,9 +23,6 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ListView
-import android.speech.RecognitionListener
-import android.speech.RecognizerIntent
-import android.speech.SpeechRecognizer
 import android.widget.TextView
 import android.widget.Toolbar
 
@@ -479,21 +476,6 @@ class MainActivity : Activity() {
 
         bar2.addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
-        // Wishlist item 5: voice input. Uses the platform SpeechRecognizer
-        // (EXTRA_PREFER_OFFLINE, so it runs on-device when the phone has
-        // offline voice models) with no bundled engine, keeping the APK tiny.
-        val mic = TextView(this)
-        mic.text = "\uD83D\uDD3A"
-        mic.textSize = 15f
-        mic.gravity = Gravity.CENTER
-        mic.background = Ui.round(Ui.INPUT_BG, 24f)
-        mic.setOnClickListener { toggleSpeech() }
-        val mlp = LinearLayout.LayoutParams(Ui.dp(this, 40), Ui.dp(this, 48))
-        mlp.gravity = Gravity.CENTER_VERTICAL
-        mlp.marginStart = Ui.dp(this, 4)
-        bar2.addView(mic, mlp)
-        micBtn = mic
-
         sendBtn = TextView(this)
         sendBtn.text = "➤"
         sendBtn.textSize = 18f
@@ -701,14 +683,6 @@ class MainActivity : Activity() {
     private val REQ_IMAGES = 101
     private val REQ_CAMERA = 102
     private val REQ_FILE = 103
-    private val REQ_MIC = 104
-    // Wishlist item 5: voice input.
-    private var micBtn: TextView? = null
-    private var speech: SpeechRecognizer? = null
-    private var speechOn = false
-    private var speechPending = false
-    private var speechPre = ""
-    private var speechSuf = ""
     private lateinit var chipsRow: LinearLayout
     private lateinit var chipsScroll: android.widget.HorizontalScrollView
 
@@ -1153,102 +1127,9 @@ class MainActivity : Activity() {
         }
     }
 
-    // Wishlist item 5: voice input via the platform SpeechRecognizer.
-    private fun toggleSpeech() {
-        if (speechOn) { speech?.stopListening(); return }
-        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-            startSpeech()
-        } else {
-            speechPending = true
-            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), REQ_MIC)
-        }
-    }
-
-    private fun startSpeech() {
-        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
-            Ui.toast(this, "Speech recognition not available on this device")
-            return
-        }
-        stopSpeech()
-        val t = input.text.toString()
-        val sel = input.selectionStart.coerceIn(0, t.length)
-        val selEnd = input.selectionEnd.coerceIn(sel, t.length)
-        speechPre = t.substring(0, sel)
-        speechSuf = t.substring(selEnd)
-        val sr = SpeechRecognizer.createSpeechRecognizer(this)
-        val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
-        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-        // No EXTRA_LANGUAGE: the recognizer follows the device's configured
-        // language, so a Bengali-keyboard device dictates Bengali.
-        i.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
-        i.putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
-        sr.setRecognitionListener(object : RecognitionListener {
-            override fun onReadyForSpeech(params: android.os.Bundle?) {
-                speechOn = true
-                micBtn?.background = Ui.round(Ui.ACCENT, 24f)
-            }
-            override fun onBeginningOfSpeech() {}
-            override fun onRmsChanged(rmsdB: Float) {}
-            override fun onBufferReceived(buffer: ByteArray?) {}
-            override fun onEndOfSpeech() {}
-            override fun onError(error: Int) {
-                speechPre = ""
-                stopSpeech()
-                val msg = when (error) {
-                    SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
-                        "Couldn't hear anything — try again"
-                    SpeechRecognizer.ERROR_NETWORK_TIMEOUT, SpeechRecognizer.ERROR_NETWORK,
-                    SpeechRecognizer.ERROR_SERVER -> "Speech service unreachable"
-                    SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS -> "Microphone permission needed"
-                    else -> "Voice input error ($error)"
-                }
-                Ui.toast(this@MainActivity, msg)
-            }
-            override fun onResults(results: android.os.Bundle?) {
-                val txt = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                if (!txt.isNullOrEmpty()) applySpeech(voiceInsert(speechPre, txt))
-                stopSpeech()
-            }
-            override fun onPartialResults(partial: android.os.Bundle?) {
-                val txt = partial?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull()
-                if (!txt.isNullOrEmpty()) applySpeech(voiceInsert(speechPre, txt))
-            }
-            override fun onEvent(eventType: Int, params: android.os.Bundle?) {}
-        })
-        speech = sr
-        sr.startListening(i)
-    }
-
-    /** Replace the dictation span (pre + spoken) while keeping the suffix. */
-    private fun applySpeech(text: String) {
-        input.setText(text + speechSuf)
-        input.setSelection(text.length)
-    }
-
-    private fun stopSpeech() {
-        speechOn = false
-        speechPending = false
-        speech?.destroy()
-        speech = null
-        micBtn?.background = Ui.round(Ui.INPUT_BG, 24f)
-    }
-
     override fun onDestroy() {
         try { netWatch?.let { w -> getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(w) } } catch (e: Exception) {}
-        stopSpeech()
         super.onDestroy()
-    }
-
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == REQ_MIC) {
-            if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED && speechPending) {
-                startSpeech()
-            } else {
-                speechPending = false
-                Ui.toast(this, "Microphone permission needed for voice input")
-            }
-        }
     }
 
     private fun importMany(uris: List<android.net.Uri>) {
