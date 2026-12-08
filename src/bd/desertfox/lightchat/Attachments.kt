@@ -319,12 +319,12 @@ object Attachments {
                 txt.length > RagKit.WHOLE_TEXT_MAX) {
                 val segs = segmentsFor(a)
                 if (segs != null) {
-                    val total = if (a.totalPages > 0) a.totalPages
-                        else PdfPages.pageCount(File(homeDir(), a.path))
+                    // v1.3.9: segments are real per-page text now, so the
+                    // count is exact — no renderer probe needed.
+                    val total = segs.first.size
                     if (total > 0) {
                         if (a.totalPages <= 0) a.totalPages = total
-                        val sel = RagKit.selectPages(question, segs.first, total,
-                            segs.second * 2 > segs.first.size)
+                        val sel = RagKit.selectPages(question, segs.first, total, false)
                         if (sel != null) {
                             val r = pagesFor(a, sel)
                             if (r.second.isNotEmpty()) { a.sentPages = true; imagesAttached = true }
@@ -368,9 +368,10 @@ object Attachments {
         return r
     }
 
-    /** v1.3.8 item 43: per-content-stream text of a PDF, cached per Att.id.
-     *  The cap is much larger than the send cap: ranking pages anywhere in
-     *  the document needs the whole document's text. */
+    /** v1.3.9: per-page text of a PDF (DocPdf page-tree walk), cached per
+     *  Att.id. The cap is much larger than the send cap: ranking pages
+     *  anywhere in the document needs the whole document's text. The Int is
+     *  a legacy objStm counter kept for the cache shape; it is always 0. */
     private val segCache = HashMap<String, Pair<List<String>, Int>>()
     private fun segmentsFor(a: Att): Pair<List<String>, Int>? {
         segCache[a.id]?.let { return it }
@@ -379,9 +380,10 @@ object Attachments {
             if (f.exists()) f.readBytes() else null
         } catch (e: Exception) { null }
         if (bytes == null) return null
-        val segs = DocText.extractPdfSegments(bytes, 1_500_000) ?: return null
-        segCache[a.id] = segs
-        return segs
+        val pages = DocText.extractPdfPages(bytes, 1_500_000) ?: return null
+        val p = Pair(pages, 0)
+        segCache[a.id] = p
+        return p
     }
 
     /** Extracted text for a PDF/DOCX attachment, cached per Att.id (P1-3). */

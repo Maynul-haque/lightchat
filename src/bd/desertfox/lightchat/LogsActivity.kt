@@ -121,8 +121,10 @@ class LogsActivity : Activity() {
             sb.append("=== TRACE (debug.log) ===").append('\n').append(trace).append("\n\n")
         }
         synchronized(Store.logLines) {
+            // v1.3.9 item 46: newest events on top (logLines appends newest
+            // at the end, so the display walks it backwards).
             if (Store.logLines.isEmpty()) sb.append("(no log entries)")
-            else for (l in Store.logLines) sb.append(l).append('\n')
+            else for (l in Store.logLines.asReversed()) sb.append(l).append('\n')
         }
         body.text = sb.toString()
     }
