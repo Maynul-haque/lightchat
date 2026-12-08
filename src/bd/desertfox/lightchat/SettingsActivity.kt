@@ -40,19 +40,52 @@ class SettingsActivity : Activity() {
         buildUi()
     }
 
-    private fun section(text: String): TextView {
-        val t = Ui.tv(this, text, 13f, Ui.DIM)
-        t.typeface = Typeface.DEFAULT_BOLD
-        t.isAllCaps = true
-        val lp = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        lp.topMargin = Ui.dp(this, 22)
-        root().addView(t, lp)
-        return t
+    private var host: LinearLayout? = null
+
+    // v1.3.7 item 40: collapsible sections — tap a header to fold/unfold its
+    // rows. Collapse state lives for this screen's lifetime; every section
+    // starts open.
+    private val collapsed = LinkedHashSet<String>()
+    private var cur: LinearLayout? = null
+
+    /** Add to the open section's container (or the root before the first). */
+    private fun add(v: android.view.View, lp: ViewGroup.LayoutParams? = null) {
+        val c = cur ?: host ?: return
+        if (lp != null) c.addView(v, lp) else c.addView(v)
     }
 
-    private var host: LinearLayout? = null
-    private fun root(): LinearLayout = host!!
+    private fun section(text: String) {
+        val head = LinearLayout(this)
+        head.orientation = LinearLayout.HORIZONTAL
+        head.gravity = Gravity.CENTER_VERTICAL
+        head.background = Ui.round(Ui.SURFACE, 10f)
+        head.setPadding(Ui.dp(this, 12), Ui.dp(this, 10), Ui.dp(this, 12), Ui.dp(this, 10))
+        val chevron = Ui.tv(this, if (text in collapsed) "\u25B8" else "\u25BE", 14f, Ui.DIM)
+        head.addView(chevron)
+        head.addView(Ui.tv(this, " ", 13f, Ui.DIM))
+        val t = Ui.tv(this, text, 13f, Ui.TEXT)
+        t.typeface = Typeface.DEFAULT_BOLD
+        t.isAllCaps = true
+        head.addView(t)
+        val hlp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        hlp.topMargin = Ui.dp(this, 14)
+        host!!.addView(head, hlp)
+        val cont = LinearLayout(this)
+        cont.orientation = LinearLayout.VERTICAL
+        cont.setPadding(0, Ui.dp(this, 6), 0, 0)
+        cont.visibility = if (text in collapsed) android.view.View.GONE else android.view.View.VISIBLE
+        host!!.addView(cont, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        head.setOnClickListener {
+            if (cont.visibility == android.view.View.GONE) {
+                cont.visibility = android.view.View.VISIBLE; chevron.text = "\u25BE"; collapsed.remove(text)
+            } else {
+                cont.visibility = android.view.View.GONE; chevron.text = "\u25B8"; collapsed.add(text)
+            }
+        }
+        cur = cont
+    }
 
     private fun buildUi() {
         val scroll = ScrollView(this)
@@ -78,7 +111,7 @@ class SettingsActivity : Activity() {
         val title = Ui.tv(this, "Settings", 18f, Ui.TEXT)
         title.typeface = Typeface.DEFAULT_BOLD
         bar.addView(title)
-        root.addView(bar, LinearLayout.LayoutParams(
+        add(bar, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         section("Appearance")
@@ -87,7 +120,14 @@ class SettingsActivity : Activity() {
         themeChip(chips, "Dark", "dark")
         themeChip(chips, "Light", "light")
         themeChip(chips, "System", "system")
-        root.addView(chips)
+        add(chips)
+
+        // v1.3.7 item 42: the Material look as a second visual style.
+        val styleRow = LinearLayout(this)
+        styleRow.orientation = LinearLayout.HORIZONTAL
+        styleChip(styleRow, "Classic", "classic")
+        styleChip(styleRow, "Material", "material")
+        add(styleRow)
 
         section("Chat")
         section("System prompt")
@@ -101,7 +141,7 @@ class SettingsActivity : Activity() {
             android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
         sysEt.minLines = 3
         sysEt.gravity = Gravity.TOP
-        root.addView(sysEt, LinearLayout.LayoutParams(
+        add(sysEt, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         val save = Button(this)
         save.text = "Save system prompt"
@@ -117,7 +157,7 @@ class SettingsActivity : Activity() {
         val slp = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         slp.topMargin = Ui.dp(this, 8)
-        root.addView(save, slp)
+        add(save, slp)
 
         section("Default provider / model")
         defaultBtn = Button(this)
@@ -141,13 +181,13 @@ class SettingsActivity : Activity() {
                 refreshDefault()
             }
         }
-        root.addView(defaultBtn, LinearLayout.LayoutParams(
+        add(defaultBtn, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         section("Catalog")
         catalogLine = Ui.tv(this, "", 13f, Ui.TEXT)
-        root.addView(catalogLine)
-        root.addView(rowBtn("Sync catalog from FreeLLMAPI") {
+        add(catalogLine)
+        add(rowBtn("Sync catalog from FreeLLMAPI") {
             Ui.toast(this, "Syncing…")
             Thread {
                 val msg = CatalogSync.sync(this@SettingsActivity)
@@ -176,9 +216,8 @@ class SettingsActivity : Activity() {
             Store.save()
             qBtn.text = qualityLabel(qualities[i])
         }
-        root.addView(qBtn, LinearLayout.LayoutParams(
+        add(qBtn, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        root.addView(Ui.tv(this, "Applies to images picked or photographed from now on. Balanced keeps uploads light for vision models.", 12f, Ui.DIM))
 
         // Wishlist item 34: the auto-compression budget, in characters. The
         // 80%-of-context-window rule the big agents use, emulated: the free
@@ -197,9 +236,8 @@ class SettingsActivity : Activity() {
                 compBtn?.text = compLabel()
             }
         }
-        root.addView(compBtn, LinearLayout.LayoutParams(
+        add(compBtn, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        root.addView(Ui.tv(this, "When a chat's history crosses this budget, older turns fold into one summary (the first message and the newest 4 stay verbatim). Default 24000 \u2248 80% of an 8k-token window.", 12f, Ui.DIM))
 
         // Tidy-up: power-user toggles grouped under Advanced.
         // v1.2.4 item 18: tool calling on/off.
@@ -222,7 +260,7 @@ class SettingsActivity : Activity() {
         val tlp = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         tlp.topMargin = Ui.dp(this, 6)
-        root.addView(toolsBtn, tlp)
+        add(toolsBtn, tlp)
 
         // v1.3.0 wishlist item 1: search providers, date filter, credentials.
         section("Search")
@@ -243,7 +281,7 @@ class SettingsActivity : Activity() {
             Store.save()
             provBtn.text = provLabel(providers[i])
         }
-        root.addView(provBtn, LinearLayout.LayoutParams(
+        add(provBtn, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         val dateFilters = arrayOf("", "day", "week", "month", "year")
@@ -262,7 +300,7 @@ class SettingsActivity : Activity() {
             Store.save()
             dateBtn.text = dateLabel(dateFilters[i])
         }
-        root.addView(dateBtn, LinearLayout.LayoutParams(
+        add(dateBtn, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         // v1.3.4: search speed. Credit saver (default) runs the enabled API
@@ -280,7 +318,7 @@ class SettingsActivity : Activity() {
             Store.save()
             raceBtn.text = raceLabel(Store.settings.searchParallelRace)
         }
-        root.addView(raceBtn, LinearLayout.LayoutParams(
+        add(raceBtn, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         // Item 13: deep research — explicit opt-in, it uses more quota.
@@ -297,7 +335,7 @@ class SettingsActivity : Activity() {
             if (Store.settings.searchDeep)
                 Ui.toast(this, "Deep research runs every enabled API on each search — more quota used")
         }
-        root.addView(deepBtn, LinearLayout.LayoutParams(
+        add(deepBtn, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         fun keyLabel(set: Boolean, what: String) =
@@ -327,7 +365,7 @@ class SettingsActivity : Activity() {
                 braveBtn.text = braveLabel()
             }
         }
-        root.addView(tickRow(braveBtn, Store.settings.searchBraveOn, { braveLabel() }) { c -> Store.settings.searchBraveOn = c },
+        add(tickRow(braveBtn, Store.settings.searchBraveOn, { braveLabel() }) { c -> Store.settings.searchBraveOn = c },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         fun tavilyLabel() = keyLabel(Store.settings.searchTavilyKey.isNotBlank(), "Tavily API key") + offSuffix(Store.settings.searchTavilyOn)
         val tavilyBtn = rowBtnLike()
@@ -339,7 +377,7 @@ class SettingsActivity : Activity() {
                 tavilyBtn.text = tavilyLabel()
             }
         }
-        root.addView(tickRow(tavilyBtn, Store.settings.searchTavilyOn, { tavilyLabel() }) { c -> Store.settings.searchTavilyOn = c },
+        add(tickRow(tavilyBtn, Store.settings.searchTavilyOn, { tavilyLabel() }) { c -> Store.settings.searchTavilyOn = c },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         fun serperLabel() = keyLabel(Store.settings.searchSerperKey.isNotBlank(), "Serper.dev API key") + offSuffix(Store.settings.searchSerperOn)
         val serperBtn = rowBtnLike()
@@ -351,7 +389,7 @@ class SettingsActivity : Activity() {
                 serperBtn.text = serperLabel()
             }
         }
-        root.addView(tickRow(serperBtn, Store.settings.searchSerperOn, { serperLabel() }) { c -> Store.settings.searchSerperOn = c },
+        add(tickRow(serperBtn, Store.settings.searchSerperOn, { serperLabel() }) { c -> Store.settings.searchSerperOn = c },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         fun exaLabel() = keyLabel(Store.settings.searchExaKey.isNotBlank(), "Exa API key") + offSuffix(Store.settings.searchExaOn)
         val exaBtn = rowBtnLike()
@@ -363,14 +401,13 @@ class SettingsActivity : Activity() {
                 exaBtn.text = exaLabel()
             }
         }
-        root.addView(tickRow(exaBtn, Store.settings.searchExaOn, { exaLabel() }) { c -> Store.settings.searchExaOn = c },
+        add(tickRow(exaBtn, Store.settings.searchExaOn, { exaLabel() }) { c -> Store.settings.searchExaOn = c },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        root.addView(Ui.tv(this, "Tickbox = API on/off (the key is kept). APIs run one at a time and the first success stops the chain, so a search spends only one provider\u2019s quota; auto rotates the starting point so quota spreads evenly. \u201cFast\u201d above runs them in parallel instead (every API is called). DuckDuckGo stays the free fallback. Free keys: brave.com/search/api, serper.dev (2,500 free queries), exa.ai (10 USD monthly credit).", 12f, Ui.DIM))
 
         // v1.3.0 wishlist item 7: image compression choice.
         section("Images")
         section("Backup")
-        root.addView(rowBtn("Export everything to a file") {
+        add(rowBtn("Export everything to a file") {
             val name = "lightchat-backup-" +
                 SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date()) + ".json"
             val i = Intent(Intent.ACTION_CREATE_DOCUMENT)
@@ -379,7 +416,7 @@ class SettingsActivity : Activity() {
             i.putExtra(Intent.EXTRA_TITLE, name)
             startActivityForResult(i, reqExport)
         })
-        root.addView(rowBtn("Import a backup file") {
+        add(rowBtn("Import a backup file") {
             val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
             i.addCategory(Intent.CATEGORY_OPENABLE)
             i.type = "*/*"
@@ -396,14 +433,14 @@ class SettingsActivity : Activity() {
             "Memory (MemKit)" to MemoryActivity::class.java,
             "Logs" to LogsActivity::class.java)) {
             val cls = pair.second
-            root.addView(rowBtn("Open " + pair.first) {
+            add(rowBtn("Open " + pair.first) {
                 startActivity(Intent(this, cls))
             })
         }
 
         section("About")
-        root.addView(Ui.tv(this, "LightChat " + BuildInfo.VERSION_NAME, 14f, Ui.TEXT))
-        root.addView(Ui.tv(this, "bd.desertfox.lightchat", 12f, Ui.DIM))
+        add(Ui.tv(this, "LightChat " + BuildInfo.VERSION_NAME, 14f, Ui.TEXT))
+        add(Ui.tv(this, "bd.desertfox.lightchat", 12f, Ui.DIM))
 
         section("Danger zone")
         val dz = Button(this)
@@ -426,7 +463,7 @@ class SettingsActivity : Activity() {
                 Ui.toast(this, "Deleted. Fresh start.")
             }
         }
-        root.addView(dz, LinearLayout.LayoutParams(
+        add(dz, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         refreshDefault()
@@ -446,6 +483,28 @@ class SettingsActivity : Activity() {
                 Store.settings.theme = value
                 Store.save()
                 Ui.applyTheme(value, this)
+                recreate()
+            }
+        }
+        row.addView(b, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).also {
+            it.setMargins(Ui.dp(this, 3), 0, Ui.dp(this, 3), 0)
+        })
+    }
+
+    /** v1.3.7 item 42: the same chip picker, for the visual style. */
+    private fun styleChip(row: LinearLayout, label: String, value: String) {
+        val b = Button(this)
+        b.text = label
+        b.textSize = 13f
+        b.isAllCaps = false
+        val active = Store.settings.themeStyle == value
+        b.setTextColor(if (active) Ui.ACCENT_TEXT else Ui.TEXT)
+        b.background = Ui.round(if (active) Ui.ACCENT else Ui.SURFACE, 20f)
+        b.setOnClickListener {
+            if (Store.settings.themeStyle != value) {
+                Store.settings.themeStyle = value
+                Store.save()
+                Ui.applyTheme(Store.settings.theme, this)
                 recreate()
             }
         }

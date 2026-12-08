@@ -48,6 +48,8 @@ object Ui {
     var INPUT_BG = 0xFF151718.toInt()
     var BORDER = 0xFF202425.toInt()
     var themeMode = "dark"
+    /** v1.3.7 item 42: bubble corner radius — the Material style rounds more. */
+    var bubbleRadiusDp = 20
     /** v1.2.6 item 21, reworked in v1.2.8 item 28: the theme each Activity
      *  was BUILT with, tracked per instance. The old single global flag broke:
      *  Settings applying the new palette updated the global for every screen,
@@ -104,6 +106,34 @@ object Ui {
                 }
             } catch (e: Exception) { /* keep the built-in accent */ }
         }
+        // v1.3.7 item 42: the Material look — Material You tonal surfaces on
+        // top of the palette, bigger bubble radii, and a sender bubble tinted
+        // from the accent.
+        if (Store.settings.themeStyle == "material") {
+            if (dark) {
+                BG = 0xFF0F0E13.toInt(); SURFACE = 0xFF1D1B22.toInt(); SIDEBAR = 0xFF16151B.toInt()
+                TEXT = 0xFFE6E1E9.toInt(); DIM = 0xFF948F99.toInt(); BUBBLE = 0xFF26232E.toInt()
+                CODE_BG = 0xFF16151B.toInt(); INLINE_CODE_BG = 0xFF2A2733.toInt()
+                INPUT_BG = 0xFF1D1B22.toInt(); BORDER = 0xFF2A2733.toInt()
+            } else {
+                BG = 0xFFFEF7FF.toInt(); SURFACE = 0xFFFFFFFF.toInt(); SIDEBAR = 0xFFFFFFFF.toInt()
+                TEXT = 0xFF1D1B20.toInt(); DIM = 0xFF49454F.toInt(); BUBBLE = 0xFFF3EDF7.toInt()
+                CODE_BG = 0xFF1D1B20.toInt(); INLINE_CODE_BG = 0xFFECE6F0.toInt()
+                INPUT_BG = 0xFFFFFFFF.toInt(); BORDER = 0xFFE5E1E9.toInt()
+            }
+            BUBBLE_MINE = blend(ACCENT, if (dark) BG else SURFACE, if (dark) 0.80f else 0.84f)
+            bubbleRadiusDp = 26
+        } else {
+            bubbleRadiusDp = 20
+        }
+    }
+
+    /** v1.3.7: blend colour a toward b by t (0..1), per channel. */
+    fun blend(a: Int, b: Int, t: Float): Int {
+        fun ch(c: Int, s: Int) = (c shr s) and 0xFF
+        fun mix(x: Int, y: Int) = Math.round(x + (y - x) * t).coerceIn(0, 255)
+        return (0xFF shl 24) or (mix(ch(a, 16), ch(b, 16)) shl 16) or
+            (mix(ch(a, 8), ch(b, 8)) shl 8) or mix(ch(a, 0), ch(b, 0))
     }
 
     fun dp(ctx: Context, n: Int): Int = Math.round(n * ctx.resources.displayMetrics.density)
@@ -296,7 +326,7 @@ class ChatAdapter(private val act: MainActivity, private val conv: Conversation)
         root.removeAllViews()
         val bubble = LinearLayout(act)
         bubble.orientation = LinearLayout.VERTICAL
-        bubble.background = Ui.round(Ui.BUBBLE_MINE, 20f)
+        bubble.background = Ui.round(Ui.BUBBLE_MINE, Ui.bubbleRadiusDp.toFloat())
         if (m.atts.isEmpty()) bubble.setPadding(Ui.dp(act, 14), Ui.dp(act, 9), Ui.dp(act, 14), Ui.dp(act, 9))
         else bubble.setPadding(Ui.dp(act, 6), Ui.dp(act, 6), Ui.dp(act, 6), Ui.dp(act, 6))
         for ((idx, a) in m.atts.withIndex()) {
@@ -410,7 +440,7 @@ class ChatAdapter(private val act: MainActivity, private val conv: Conversation)
         // tint (Ui.BUBBLE_MINE) so the two read apart at a glance.
         val bubble = LinearLayout(act)
         bubble.orientation = LinearLayout.VERTICAL
-        bubble.background = Ui.round(Ui.BUBBLE, 20f)
+        bubble.background = Ui.round(Ui.BUBBLE, Ui.bubbleRadiusDp.toFloat())
         bubble.setPadding(Ui.dp(act, 14), Ui.dp(act, 9), Ui.dp(act, 14), Ui.dp(act, 9))
 
         val blocks = blockCache[m]?.takeIf { it.first == m.content }?.second

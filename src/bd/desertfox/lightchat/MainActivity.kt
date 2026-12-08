@@ -571,11 +571,16 @@ internal var pendingFolderId = ""
             col.addView(l)
             col.setOnClickListener { onClick() }
             val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-            if (quickRow.childCount == 1) lp.marginStart = Ui.dp(this, 6)
+            if (quickRow.childCount >= 1) lp.marginStart = Ui.dp(this, 6)
             quickRow.addView(col, lp)
         }
         quickIcon("✚", "New chat") { newChat() }
         quickIcon("📁", "New folder") { newFolder() }
+        // v1.3.7 item 38: Logs back in the sidebar.
+        quickIcon("▤", "Logs") {
+            closeSidebar()
+            startActivity(android.content.Intent(this, LogsActivity::class.java))
+        }
         val qlp = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         qlp.setMargins(Ui.dp(this, 12), Ui.dp(this, 4), Ui.dp(this, 12), Ui.dp(this, 4))
@@ -817,16 +822,37 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
     fun editFrom(m: Msg) {
         val c = conv ?: return
         if (isStreaming()) { Ui.toast(this, "Stop the current reply first"); return }
-        // Item 11: edit → regenerate — the pure truncation lives in EditKit
-        // so the JVM suite can pin it; sending the edited text re-runs the
-        // stream from that point (existing behaviour, now verified).
-        val resend = EditKit.truncateForEdit(c.messages, m) ?: return
-        input.setText(resend.first)
-        pendingAtts.clear()
-        pendingAtts.addAll(resend.second)
-        refreshChips()
-        Store.touch(c); Store.saveChats(); renderChat()
-        input.requestFocus()
+        // v1.3.7 item 41: Edit opens a real editor on the sent message. Save
+        // replaces the message and everything after it, then re-sends at
+        // once; Cancel leaves the conversation untouched.
+        val et = EditText(this)
+        et.setText(m.content)
+        et.setTextColor(Ui.TEXT)
+        et.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        et.background = Ui.round(Ui.INPUT_BG, 10f)
+        et.setPadding(Ui.dp(this, 14), Ui.dp(this, 11), Ui.dp(this, 14), Ui.dp(this, 11))
+        et.inputType = android.text.InputType.TYPE_CLASS_TEXT or
+            android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
+        et.minLines = 3
+        et.gravity = Gravity.TOP
+        val wrap = android.widget.FrameLayout(this)
+        wrap.setPadding(Ui.dp(this, 20), Ui.dp(this, 8), Ui.dp(this, 20), 0)
+        wrap.addView(et)
+        Dialogs.beautify(android.app.AlertDialog.Builder(this)
+            .setTitle("Edit message")
+            .setView(wrap)
+            .setPositiveButton("Save & resend") { _, _ ->
+                val t = et.text.toString().trim()
+                if (t.isNotEmpty() && t != m.content) {
+                    val resend = EditKit.truncateForEdit(c.messages, m) ?: return@setPositiveButton
+                    val nm = Msg("user", t, System.currentTimeMillis(), -1)
+                    nm.atts.addAll(resend.second)
+                    c.messages.add(nm)
+                    Store.touch(c); Store.saveChats(); renderChat(); startStream()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show())
     }
 
     fun messageMenu(m: Msg) {

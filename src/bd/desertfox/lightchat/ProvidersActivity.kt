@@ -466,6 +466,9 @@ class ProvidersActivity : Activity() {
                         // v0.6.0: a later successful fetch clears the stale
                         // failure — no more spurious "Save anyway?" prompt.
                         lastTestFailed = false
+                        // v1.3.7 item 39: a fresh model list re-enables every
+                        // model this provider had marked "does not exist".
+                        Router.clearDead(probe.name)
                         Store.log("fetch models ok: " + models.size + " (" + probe.name + ")")
                         status.text = models.size.toString() + " models found"
                         status.setTextColor(0xFF7ED4A6.toInt())

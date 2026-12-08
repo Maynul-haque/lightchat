@@ -7,8 +7,8 @@ import org.json.JSONObject
  *  build.sh must be kept in sync (aapt2 link --version-code/--version-name);
  *  ChatClient.USER_AGENT and the Settings About line read this constant. */
 object BuildInfo {
-    const val VERSION_NAME = "1.3.6"
-    const val VERSION_CODE = 40
+    const val VERSION_NAME = "1.3.7"
+    const val VERSION_CODE = 41
 }
 
 class Provider(
@@ -399,6 +399,13 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
                  *  chat history crosses this many characters (~80% of an
                  *  assumed 8k-token window); 0 = compression off. */
                 var compBudgetChars: Int = CompKit.DEFAULT_BUDGET) {
+    /** v1.3.7 item 42: visual style — "classic" (ChatGPT-like neutral) or
+     *  "material" (Material You tonal surfaces, bigger radii). */
+    var themeStyle: String = "classic"
+    /** v1.3.7 item 39: models a provider permanently refused (404 "does not
+     *  exist" / "answers only ..."). The router skips them until the user
+     *  refreshes that provider's model list. Keyed by provider NAME. */
+    var deadModels: LinkedHashMap<String, MutableSet<String>> = LinkedHashMap()
     /** Item 13: deep research — explicit opt-in; runs every enabled provider
      *  and asks the model to cite its sources. Uses more quota per search. */
     var searchDeep: Boolean = false
@@ -447,6 +454,10 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
         .put("promptTemplates", JSONArray().apply { for (t in promptTemplates) put(t) })
         .put("imageQuality", imageQuality)
         .put("compBudgetChars", compBudgetChars)
+        .put("themeStyle", themeStyle)
+        .put("deadModels", JSONObject().apply {
+            for ((k, v) in deadModels) put(k, JSONArray().apply { for (m in v) put(m) })
+        })
         .put("serverTls", serverTls)
         .put("clientKeys", JSONArray().apply {
             for (k in clientKeys) put(k.toJson())
@@ -493,6 +504,22 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
             j.optString("imageQuality", "balanced")).apply {
             // Wishlist item 34: old config.json files have no budget — default.
             compBudgetChars = j.optInt("compBudgetChars", CompKit.DEFAULT_BUDGET)
+            // v1.3.7 items 39/42: dead-model registry + the style choice.
+            themeStyle = j.optString("themeStyle", "classic")
+            deadModels = LinkedHashMap()
+            val dmj = j.optJSONObject("deadModels")
+            if (dmj != null) {
+                val kit = dmj.keys()
+                while (kit.hasNext()) {
+                    val k = kit.next()
+                    try {
+                        val set = LinkedHashSet<String>()
+                        val arr = dmj.optJSONArray(k) ?: JSONArray()
+                        for (i in 0 until arr.length()) set.add(arr.optString(i))
+                        if (set.isNotEmpty()) deadModels[k] = set
+                    } catch (e: Exception) {}
+                }
+            }
             // Item 13: deep research is opt-in; old configs default to off.
             searchDeep = j.optBoolean("searchDeep", false)
             // Item 12: absent templates keep the built-in defaults.

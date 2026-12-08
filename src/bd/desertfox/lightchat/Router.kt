@@ -68,6 +68,7 @@ object Router {
         if (anyQuota(primary)) {
             for (m in primary.models) {
                 if (m == model) continue
+                if (isDead(Candidate(primary, m))) continue
                 if (out.size >= 12) return out
                 out.add(Candidate(primary, m))
             }
@@ -103,6 +104,7 @@ object Router {
         for (p in ordered) {
             for (m in p.models) {
                 if (p.allowed.isNotEmpty() && m !in p.allowed) continue
+                if (isDead(Candidate(p, m))) continue
                 if (out.size >= 12) return out
                 out.add(Candidate(p, m))
             }
@@ -192,6 +194,29 @@ object Router {
         return (modelCool[c.p.id + "|" + c.model] ?: 0L) > now
     }
 
+    /** v1.3.7 item 39: permanent dead-model registry, keyed by provider NAME
+     *  (the name the user sees and edits). A model the provider answers
+     *  "does not exist" for is not busy — a cooldown would just re-try it
+     *  every 90 s and burn ~13 s per message walking the dead chain. Dead
+     *  models are skipped by the router until the user refreshes that
+     *  provider's model list in the Providers screen. */
+    fun isDead(c: Candidate): Boolean =
+        Store.settings.deadModels[c.p.name]?.contains(c.model) == true
+
+    fun markDead(c: Candidate) {
+        val set = Store.settings.deadModels.getOrPut(c.p.name) { LinkedHashSet() }
+        if (set.add(c.model)) {
+            Store.log("failover: disabled " + c.p.name + " / " + c.model +
+                " (the provider says this model does not exist — removed until the model list is refreshed)")
+            Store.save()
+        }
+    }
+
+    /** A successful model-list fetch wipes the dead list for that provider. */
+    fun clearDead(providerName: String) {
+        if (Store.settings.deadModels.remove(providerName) != null) Store.save()
+    }
+
     /** Read the failure text and park the failed candidate for a while.
      *  Auth problems cool the whole provider; quota/credit problems cool the
      *  model for longer than a plain busy spike. */
@@ -202,6 +227,13 @@ object Router {
         val now = System.currentTimeMillis()
         val m = err.lowercase()
         val code = err.substringBefore(" —").trim()
+        // v1.3.7 item 39: a permanent "model does not exist" answer parks the
+        // model for good instead of a 90 s cooldown.
+        if (m.contains("does not exist") || m.contains("answers only") ||
+            m.contains("no such model") || m.contains("unknown model")) {
+            markDead(c)
+            return
+        }
         val multi = keyIdx >= 0 && c.p.keys.size > 1
         when {
             code == "401" || code == "403" || m.contains("cloudflare") -> {

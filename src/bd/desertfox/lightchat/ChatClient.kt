@@ -604,7 +604,7 @@ object ChatClient {
         while (idx < cands.size) {
             if (flag.stop.get()) { onDone("", -1); return }
             val cand = cands[idx]
-            if (Router.isCool(cand)) { idx++; continue }
+            if (Router.isCool(cand) || Router.isDead(cand)) { idx++; continue }
             val candId = cand.p.name + " / " + cand.model
             if (firstTried.isEmpty()) firstTried = candId
             // v1.2.0: rotate through this provider's keys before the candidate
@@ -684,7 +684,7 @@ object ChatClient {
                 else -> {
                     idx++
                     var next = -1
-                    for (j in idx until cands.size) if (!Router.isCool(cands[j])) { next = j; break }
+                    for (j in idx until cands.size) if (!Router.isCool(cands[j]) && !Router.isDead(cands[j])) { next = j; break }
                     if (next >= 0) {
                         switched = true
                         onSwitch("Provider busy — switching to " + cands[next].p.name +
