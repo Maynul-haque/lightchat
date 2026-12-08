@@ -39,16 +39,31 @@ object DocText {
     // ---- PDF ----
 
     private fun extractPdf(bytes: ByteArray, cap: Int = Attachments.TEXT_CAP): String? {
+        val segs = extractPdfSegments(bytes, cap) ?: return null
+        val res = segs.first.joinToString("\n").trim()
+        return if (res.isEmpty()) null else res
+    }
+
+    /** v1.3.8 item 43: the same extraction as extract, but one segment per
+     *  text-producing content stream, plus how many segments came from
+     *  compressed object streams. Most producers write one content stream
+     *  per page in page order, so the segment index approximates the page
+     *  number; RagKit uses that to pick which pages to render as images.
+     *  Returns (segments, objStm segment count); null when the PDF is
+     *  encrypted or yields no text. */
+    fun extractPdfSegments(bytes: ByteArray, cap: Int = Attachments.TEXT_CAP): Pair<List<String>, Int>? {
         // Encrypted PDFs cannot be read without the password.
         if (containsBytes(bytes, "/Encrypt".toByteArray(Charsets.US_ASCII))) return null
         val streamKw = "stream".toByteArray(Charsets.US_ASCII)
         val endKw = "endstream".toByteArray(Charsets.US_ASCII)
-        val out = StringBuilder()
+        val out = ArrayList<String>()
+        var objStm = 0
+        var built = 0
         var pos = 0
         while (true) {
             // P1-9: apply the cap during extraction, not after building the
             // full text of a 30 MB file.
-            if (out.length >= cap) break
+            if (built >= cap) break
             var sIdx = indexOf(bytes, streamKw, pos)
             if (sIdx < 0) break
             // Skip the "stream" inside "endstream".
@@ -78,10 +93,11 @@ object DocText {
                 if (dict.contains("/FlateDecode")) {
                     val content = inflate(raw)
                     if (content != null) {
-                        val t = stringsFromBytes(content, cap - out.length)
+                        val t = stringsFromBytes(content, cap - built)
                         if (t.isNotBlank()) {
-                            out.append(t)
-                            if (!t.endsWith("\n")) out.append('\n')
+                            out.add(t)
+                            objStm++
+                            built += t.length
                         }
                     }
                 }
@@ -92,17 +108,17 @@ object DocText {
                     raw // uncompressed content stream
                 } else null
                 if (content != null) {
-                    val t = textFromContent(content, cap - out.length)
+                    val t = textFromContent(content, cap - built)
                     if (t.isNotBlank()) {
-                        out.append(t)
-                        if (!t.endsWith("\n")) out.append('\n')
+                        out.add(t)
+                        built += t.length
                     }
                 }
             }
             pos = eIdx + endKw.size
         }
-        val res = out.toString().trim()
-        return if (res.isEmpty()) null else res
+        if (out.isEmpty()) return null
+        return Pair(out, objStm)
     }
 
     /** Scan raw bytes for (...) literal and <...> hex strings and decode them.

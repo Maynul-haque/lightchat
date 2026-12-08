@@ -310,7 +310,29 @@ object Attachments {
             // Item 14: a long document is chunked and only the excerpts that
             // match the question are sent; short texts and blank questions
             // keep the old whole-text behaviour (RagKit returns null).
-            val rag = RagKit.contextFor(question, txt, a.name)
+            // v1.3.8 item 43: for a long PDF the pages whose text best
+            // matches the question are also rendered as page images, so
+            // tables and figures from anywhere in the document are seen,
+            // not just the first pages a scanned PDF gets.
+            var imagesAttached = false
+            if (a.kind == "pdf" && pagesAllowed && question.isNotBlank() &&
+                txt.length > RagKit.WHOLE_TEXT_MAX) {
+                val segs = segmentsFor(a)
+                if (segs != null) {
+                    val total = if (a.totalPages > 0) a.totalPages
+                        else PdfPages.pageCount(File(homeDir(), a.path))
+                    if (total > 0) {
+                        if (a.totalPages <= 0) a.totalPages = total
+                        val sel = RagKit.selectPages(question, segs.first, total,
+                            segs.second * 2 > segs.first.size)
+                        if (sel != null) {
+                            val r = pagesFor(a, sel)
+                            if (r.second.isNotEmpty()) { a.sentPages = true; imagesAttached = true }
+                        }
+                    }
+                }
+            }
+            val rag = RagKit.contextFor(question, txt, a.name, imagesAttached)
             if (rag != null) {
                 sb.append(rag)
             } else {
@@ -321,17 +343,45 @@ object Attachments {
         }
     }
 
-    /** Page images for a scanned PDF, rendered once and cached on the Att. */
-    private fun pagesFor(a: Att): Pair<Int, List<String>> {
+    /** Page images for a scanned PDF, rendered once and cached on the Att.
+     *  v1.3.8 item 43: with [pages] set, the cached render is reused only
+     *  when it covers exactly those pages; a new question re-selects, and
+     *  stale page files from the earlier selection are removed. */
+    private fun pagesFor(a: Att, pages: List<Int>? = null): Pair<Int, List<String>> {
         val f = File(homeDir(), a.path)
         if (!f.exists()) return Pair(0, emptyList())
-        if (a.pagePaths.isNotEmpty() && a.pagePaths.all { File(homeDir(), it).exists() })
-            return Pair(if (a.totalPages > 0) a.totalPages else a.pagePaths.size, a.pagePaths)
-        val r = PdfPages.render(f, a.id, homeDir())
+        if (pages == null) {
+            if (a.pagePaths.isNotEmpty() && a.pagePaths.all { File(homeDir(), it).exists() })
+                return Pair(if (a.totalPages > 0) a.totalPages else a.pagePaths.size, a.pagePaths)
+        } else {
+            val have = a.pagePaths.mapNotNull {
+                it.substringAfterLast("_p", "").substringBefore('.').toIntOrNull() }
+            if (have.sorted() == pages && a.pagePaths.all { File(homeDir(), it).exists() })
+                return Pair(if (a.totalPages > 0) a.totalPages else pages.size, a.pagePaths)
+            for (p in a.pagePaths) try { File(homeDir(), p).delete() } catch (e: Exception) {}
+            a.pagePaths.clear()
+        }
+        val r = PdfPages.render(f, a.id, homeDir(), pages)
         a.pagePaths.clear()
         a.pagePaths.addAll(r.second)
         a.totalPages = r.first
         return r
+    }
+
+    /** v1.3.8 item 43: per-content-stream text of a PDF, cached per Att.id.
+     *  The cap is much larger than the send cap: ranking pages anywhere in
+     *  the document needs the whole document's text. */
+    private val segCache = HashMap<String, Pair<List<String>, Int>>()
+    private fun segmentsFor(a: Att): Pair<List<String>, Int>? {
+        segCache[a.id]?.let { return it }
+        val bytes = try {
+            val f = File(homeDir(), a.path)
+            if (f.exists()) f.readBytes() else null
+        } catch (e: Exception) { null }
+        if (bytes == null) return null
+        val segs = DocText.extractPdfSegments(bytes, 1_500_000) ?: return null
+        segCache[a.id] = segs
+        return segs
     }
 
     /** Extracted text for a PDF/DOCX attachment, cached per Att.id (P1-3). */
@@ -398,7 +448,9 @@ object Attachments {
                 .put("image_url", JSONObject().put("url", "data:" + a.mime + ";base64," + b64)))
         }
         // v1.2.4 item 17: the rendered pages of a scanned PDF ride along as images.
-        for (a in m.atts) if (a.kind == "pdf") for (pg in a.pagePaths) {
+        // v1.3.8 item 43: allowPages=false (the retry after a provider
+        // rejected the images) must not re-attach the pages either.
+        for (a in m.atts) if (a.kind == "pdf" && allowPages) for (pg in a.pagePaths) {
             val b64 = b64Cached(Att(pg, pg, "image/jpeg", pg, 0, "image")) ?: continue
             arr.put(JSONObject().put("type", "image_url")
                 .put("image_url", JSONObject().put("url", "data:image/jpeg;base64," + b64)))

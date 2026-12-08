@@ -15,22 +15,37 @@ object PdfPages {
     const val MAX_PAGES = 16
     const val MAX_DIM = 1568
 
-    /** Renders up to MAX_PAGES pages into [outDir] as <attId>_p<n>.jpg.
-     *  Returns (total page count, rendered file names); an empty list on any
-     *  failure (encrypted or corrupt PDF). */
-    fun render(pdfFile: File, attId: String, outDir: File): Pair<Int, List<String>> {
+    /** Page count of [pdfFile]; 0 on any failure. Used by the item 43 page
+     *  selection to map text segments onto real page numbers. */
+    fun pageCount(pdfFile: File): Int {
+        return try {
+            ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
+                PdfRenderer(pfd).use { it.pageCount }
+            }
+        } catch (e: Exception) { 0 }
+    }
+
+    /** Renders pages into [outDir] as <attId>_p<n>.jpg — the first MAX_PAGES
+     *  pages when [pages] is null, exactly the listed 1-based pages otherwise
+     *  (v1.3.8 item 43: the pages the question selected). Returns (total page
+     *  count, rendered file names); an empty list on any failure (encrypted
+     *  or corrupt PDF). */
+    fun render(pdfFile: File, attId: String, outDir: File,
+               pages: List<Int>? = null): Pair<Int, List<String>> {
         val out = ArrayList<String>()
         var total = 0
         try {
             ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
                 PdfRenderer(pfd).use { r ->
                     total = r.pageCount
-                    val n = Math.min(r.pageCount, MAX_PAGES)
+                    val list: List<Int> = if (pages != null)
+                        pages.filter { it in 1..r.pageCount }.distinct().sorted()
+                    else (1..Math.min(r.pageCount, MAX_PAGES)).toList()
                     // v1.2.8 item 27: big PDFs render at 1216px to keep the
                     // multi-page payload inside normal request limits.
-                    val dim = if (r.pageCount > 8) 1216f else MAX_DIM.toFloat()
-                    for (i in 0 until n) {
-                        r.openPage(i).use { pg ->
+                    val dim = if (list.size > 8) 1216f else MAX_DIM.toFloat()
+                    for (p in list) {
+                        r.openPage(p - 1).use { pg ->
                             val w = pg.width
                             val h = pg.height
                             val m = Math.max(w, h)
@@ -44,7 +59,7 @@ object PdfPages {
                             try {
                                 Canvas(bmp).drawColor(Color.WHITE)
                                 pg.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                                val f = File(outDir, attId + "_p" + (i + 1) + ".jpg")
+                                val f = File(outDir, attId + "_p" + p + ".jpg")
                                 FileOutputStream(f).use { bmp.compress(Bitmap.CompressFormat.JPEG, 80, it) }
                                 out.add(f.name)
                             } finally {
@@ -61,7 +76,8 @@ object PdfPages {
         }
         // v1.2.6 item 20: the log now shows whether page images were made —
         // "attach extract failed" alone said nothing about the page fallback.
-        Store.log("pdf pages: rendered " + out.size + "/" + total + " pages for " + pdfFile.name)
+        Store.log("pdf pages: rendered " + out.size + "/" + total + " pages for " + pdfFile.name +
+            (if (pages != null) " (question-selected)" else ""))
         return Pair(total, out)
     }
 }
