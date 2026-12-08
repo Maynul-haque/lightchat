@@ -23,19 +23,21 @@ KOTLINC_HOME="${KOTLINC_HOME:-$ANDROID_SDK/kotlinc}"
 export JAVA_HOME="$JDK17"
 export PATH="$JAVA_HOME/bin:$PATH"
 
-BT="$ANDROID_SDK/bt/android-14"
+# Item 7 (fork): every tool location can be overridden so CI can point the
+# same script at its own layout; the defaults stay this workspace's.
+BT="${BUILD_TOOLS:-$ANDROID_SDK/bt/android-14}"
 AAPT2="$BT/aapt2"
 D8="$BT/d8"
 ZIPALIGN="$BT/zipalign"
 APKSIGNER="$BT/apksigner"
-ANDROID_JAR="$ANDROID_SDK/platform/android-$API/android.jar"
+ANDROID_JAR="${ANDROID_JAR:-$ANDROID_SDK/platform/android-$API/android.jar}"
 KOTLINC="$KOTLINC_HOME/bin/kotlinc"
-STDLIB="$KOTLINC_HOME/lib/kotlin-stdlib.jar"
+STDLIB="${STDLIB:-$KOTLINC_HOME/lib/kotlin-stdlib.jar}"
 # the org.json jar: json.jar if present, else json-20231013.jar
-JSON="$ANDROID_SDK/dl/json.jar"
-[ -e "$JSON" ] || JSON="$ANDROID_SDK/dl/json-20231013.jar"
-OKHTTP="$ANDROID_SDK/dl/okhttp-4.12.0.jar"
-OKIO="$ANDROID_SDK/dl/okio-jvm-3.6.0.jar"
+JSON="${JSON:-$ANDROID_SDK/dl/json.jar}"
+[ -e "$JSON" ] || JSON="${JSON:-$ANDROID_SDK/dl/json-20231013.jar}"
+OKHTTP="${OKHTTP:-$ANDROID_SDK/dl/okhttp-4.12.0.jar}"
+OKIO="${OKIO:-$ANDROID_SDK/dl/okio-jvm-3.6.0.jar}"
 
 # P2-3: fail loudly naming the missing tool instead of a cryptic half-build.
 for t in "$AAPT2" "$D8" "$ZIPALIGN" "$APKSIGNER" "$ANDROID_JAR" "$KOTLINC" "$STDLIB" "$JSON" "$OKHTTP" "$OKIO"; do
