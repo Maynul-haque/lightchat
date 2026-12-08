@@ -184,12 +184,13 @@ class SettingsActivity : Activity() {
 
         // v1.3.0 wishlist item 1: search providers, date filter, credentials.
         section("Web search")
-        val providers = arrayOf("auto", "ddg", "brave", "searxng", "tavily")
+        val providers = arrayOf("auto", "ddg", "brave", "tavily", "serper", "exa")
         fun provLabel(v: String) = when (v) {
             "auto" -> "Search provider: Auto (keys first, then DuckDuckGo)"
             "ddg" -> "Search provider: DuckDuckGo"
             "brave" -> "Search provider: Brave (fallback DuckDuckGo)"
-            "searxng" -> "Search provider: SearXNG (fallback DuckDuckGo)"
+            "serper" -> "Search provider: Serper.dev (fallback DuckDuckGo)"
+            "exa" -> "Search provider: Exa (fallback DuckDuckGo)"
             else -> "Search provider: Tavily (fallback DuckDuckGo)"
         }
         val provBtn = rowBtnLike()
@@ -220,6 +221,24 @@ class SettingsActivity : Activity() {
             dateBtn.text = dateLabel(dateFilters[i])
         }
         root.addView(dateBtn, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        // v1.3.4: search speed. Credit saver (default) runs the enabled API
+        // providers one at a time so a search spends only ONE provider's
+        // quota; the parallel race is opt-in for speed at the cost of N
+        // quotas per search.
+        fun raceLabel(v: Boolean) = if (v)
+            "Search speed: Fast (parallel race, uses every API's quota)"
+        else
+            "Search speed: Credit saver (one API at a time)"
+        val raceBtn = rowBtnLike()
+        raceBtn.text = raceLabel(Store.settings.searchParallelRace)
+        raceBtn.setOnClickListener {
+            Store.settings.searchParallelRace = !Store.settings.searchParallelRace
+            Store.save()
+            raceBtn.text = raceLabel(Store.settings.searchParallelRace)
+        }
+        root.addView(raceBtn, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         fun keyLabel(set: Boolean, what: String) =
@@ -263,31 +282,31 @@ class SettingsActivity : Activity() {
         }
         root.addView(tickRow(tavilyBtn, Store.settings.searchTavilyOn, { tavilyLabel() }) { c -> Store.settings.searchTavilyOn = c },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        fun searxLabel() = if (Store.settings.searchSearxUrl.isBlank()) "SearXNG server URL: not set"
-            else "SearXNG server URL: " + Store.settings.searchSearxUrl + offSuffix(Store.settings.searchSearxOn)
-        val searxBtn = rowBtnLike()
-        searxBtn.text = searxLabel()
-        searxBtn.setOnClickListener {
-            keyDialog("SearXNG server URL (https://\u2026)", Store.settings.searchSearxUrl) {
-                Store.settings.searchSearxUrl = it
+        fun serperLabel() = keyLabel(Store.settings.searchSerperKey.isNotBlank(), "Serper.dev API key") + offSuffix(Store.settings.searchSerperOn)
+        val serperBtn = rowBtnLike()
+        serperBtn.text = serperLabel()
+        serperBtn.setOnClickListener {
+            keyDialog("Serper.dev API key", Store.settings.searchSerperKey) {
+                Store.settings.searchSerperKey = it
                 Store.save()
-                searxBtn.text = searxLabel()
+                serperBtn.text = serperLabel()
             }
         }
-        root.addView(tickRow(searxBtn, Store.settings.searchSearxOn, { searxLabel() }) { c -> Store.settings.searchSearxOn = c },
+        root.addView(tickRow(serperBtn, Store.settings.searchSerperOn, { serperLabel() }) { c -> Store.settings.searchSerperOn = c },
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        val searxKeyBtn = rowBtnLike()
-        searxKeyBtn.text = keyLabel(Store.settings.searchSearxKey.isNotBlank(), "SearXNG API key")
-        searxKeyBtn.setOnClickListener {
-            keyDialog("SearXNG API key (optional)", Store.settings.searchSearxKey) {
-                Store.settings.searchSearxKey = it
+        fun exaLabel() = keyLabel(Store.settings.searchExaKey.isNotBlank(), "Exa API key") + offSuffix(Store.settings.searchExaOn)
+        val exaBtn = rowBtnLike()
+        exaBtn.text = exaLabel()
+        exaBtn.setOnClickListener {
+            keyDialog("Exa API key", Store.settings.searchExaKey) {
+                Store.settings.searchExaKey = it
                 Store.save()
-                searxKeyBtn.text = keyLabel(Store.settings.searchSearxKey.isNotBlank(), "SearXNG API key")
+                exaBtn.text = exaLabel()
             }
         }
-        root.addView(searxKeyBtn, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        root.addView(Ui.tv(this, "Tickbox = API on/off (the key is kept). Enabled APIs run in PARALLEL and the first useful answer wins, so one dead key no longer adds its whole timeout. Auto rotates between them so quota spreads evenly; DuckDuckGo stays the fallback. Get a free Brave key at brave.com/search/api.", 12f, Ui.DIM))
+        root.addView(tickRow(exaBtn, Store.settings.searchExaOn, { exaLabel() }) { c -> Store.settings.searchExaOn = c },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        root.addView(Ui.tv(this, "Tickbox = API on/off (the key is kept). APIs run one at a time and the first success stops the chain, so a search spends only one provider\u2019s quota; auto rotates the starting point so quota spreads evenly. \u201cFast\u201d above runs them in parallel instead (every API is called). DuckDuckGo stays the free fallback. Free keys: brave.com/search/api, serper.dev (2,500 free queries), exa.ai (10 USD monthly credit).", 12f, Ui.DIM))
 
         // v1.3.0 wishlist item 7: image compression choice.
         section("Images")

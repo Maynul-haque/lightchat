@@ -115,16 +115,18 @@ fun main() {
     // 13. search providers (wishlist item 1)
     run {
         // chain: auto with credentials in priority order, then ddg
-        val auto = WebSearch.SearchCfg("auto", "bk", "tk", "https://s.example", "sk", "week")
-        check("chain-auto", WebSearch.chainFor(auto) == listOf("brave", "tavily", "searxng", "ddg"))
+        val auto = WebSearch.SearchCfg("auto", "bk", "tk", "spk", "exk", "week")
+        check("chain-auto", WebSearch.chainFor(auto) == listOf("brave", "tavily", "serper", "exa", "ddg"))
         val autoPartial = WebSearch.SearchCfg("auto", "", "", "", "", "")
         check("chain-auto-ddg-only", WebSearch.chainFor(autoPartial) == listOf("ddg"))
         val fixed = WebSearch.SearchCfg("tavily", "tk", "tk", "", "", "")
         check("chain-fixed-fallback", WebSearch.chainFor(fixed) == listOf("tavily", "ddg"))
         check("chain-ddg-never-twice", WebSearch.chainFor(WebSearch.SearchCfg("ddg")) == listOf("ddg"))
         // wishlist item 36: a ticked-off API is skipped, key or no key
-        val noBrave = WebSearch.SearchCfg("auto", "bk", "tk", "https://s.example", "sk", "week", braveOn = false)
-        check("chain-disabled-brave", WebSearch.chainFor(noBrave) == listOf("tavily", "searxng", "ddg"))
+        val noBrave = WebSearch.SearchCfg("auto", "bk", "tk", "spk", "exk", "week", braveOn = false)
+        check("chain-disabled-brave", WebSearch.chainFor(noBrave) == listOf("tavily", "serper", "exa", "ddg"))
+        val noSerper = WebSearch.SearchCfg("auto", "bk", "tk", "spk", "exk", "week", serperOn = false)
+        check("chain-disabled-serper", WebSearch.chainFor(noSerper) == listOf("brave", "tavily", "exa", "ddg"))
         val fixedOff = WebSearch.SearchCfg("brave", "bk", "", "", "", "", braveOn = false)
         check("chain-fixed-disabled", WebSearch.chainFor(fixedOff) == listOf("ddg"))
         // wishlist 37 helper + the query normaliser
@@ -138,13 +140,25 @@ fun main() {
         val br = WebSearch.parseBrave(braveJson)
         check("brave-parse", br.size == 2 && br[0].title == "A" && br[0].snippet == "first")
         check("brave-parse-bad", WebSearch.parseBrave("not json").isEmpty())
-        // tavily / searx JSON parse
+        // tavily / serper / exa JSON parse
         val tavJson = """{"results":[
             {"title":"T1","url":"https://t1.example","content":"c1"},
             {"title":"T2","url":"https://t2.example","content":"c2"}]}"""
         val tv = WebSearch.parseTavily(tavJson)
         check("tavily-parse", tv.size == 2 && tv[1].snippet == "c2")
-        check("searx-parse", WebSearch.parseSearx(tavJson).size == 2)
+        val serperJson = """{"organic":[
+            {"title":"S1","link":"https://s1.example","snippet":"sp1"},
+            {"title":"S2","link":"https://s2.example","snippet":"sp2"}]}"""
+        val sp = WebSearch.parseSerper(serperJson)
+        check("serper-parse", sp.size == 2 && sp[0].snippet == "sp1" &&
+            sp[0].url == "https://s1.example")
+        check("serper-parse-bad", WebSearch.parseSerper("not json").isEmpty())
+        val exaJson = """{"results":[
+            {"title":"E1","url":"https://e1.example","text":"ex1"},
+            {"title":"E2","url":"https://e2.example","summary":"sm2"}]}"""
+        val ex = WebSearch.parseExa(exaJson)
+        check("exa-parse", ex.size == 2 && ex[0].snippet == "ex1" && ex[1].snippet == "sm2")
+        check("exa-parse-bad", WebSearch.parseExa("[]").isEmpty())
         check("tavily-parse-bad", WebSearch.parseTavily("[]").isEmpty())
         // cap: dedupe by url minus scheme/query, 8 max, snippet clip
         val many = (1..10).map { WebResult("T$it", "s", "https://x.example/r$it") }
@@ -159,20 +173,25 @@ fun main() {
         // settings round-trip for the six new fields
         val st = Settings("sp", "dp", "dm")
         st.searchProvider = "brave"; st.searchBraveKey = "k1"
-        st.searchTavilyKey = "k2"; st.searchSearxUrl = "https://sx.example"
-        st.searchSearxKey = "k3"; st.searchDateFilter = "month"
+        st.searchTavilyKey = "k2"; st.searchSerperKey = "k3"
+        st.searchExaKey = "k4"; st.searchDateFilter = "month"
         st.searchBraveOn = false
+        st.searchSerperOn = false
+        st.searchParallelRace = true
         val back = Settings.from(st.toJson())
         check("searchcfg-roundtrip", back.searchProvider == "brave" && back.searchBraveKey == "k1" &&
-            back.searchTavilyKey == "k2" && back.searchSearxUrl == "https://sx.example" &&
-            back.searchSearxKey == "k3" && back.searchDateFilter == "month" &&
-            !back.searchBraveOn && back.searchTavilyOn && back.searchSearxOn)
+            back.searchTavilyKey == "k2" && back.searchSerperKey == "k3" &&
+            back.searchExaKey == "k4" && back.searchDateFilter == "month" &&
+            !back.searchBraveOn && back.searchTavilyOn &&
+            !back.searchSerperOn && back.searchExaOn &&
+            back.searchParallelRace)
         val oldJ = org.json.JSONObject().put("systemPrompt", "s")
             .put("defaultProviderId", "p").put("defaultModel", "m")
         val fromOld = Settings.from(oldJ)
         check("searchcfg-old-config", fromOld.searchProvider == "auto" &&
             fromOld.searchDateFilter == "" && fromOld.searchBraveKey == "" &&
-            fromOld.searchBraveOn && fromOld.searchTavilyOn && fromOld.searchSearxOn)
+            fromOld.searchBraveOn && fromOld.searchTavilyOn && fromOld.searchSerperOn &&
+            fromOld.searchExaOn && !fromOld.searchParallelRace)
         // cfgFrom mirrors the settings into a SearchCfg
         check("cfg-from", WebSearch.cfgFrom(back).provider == "brave")
     }

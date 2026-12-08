@@ -27,23 +27,28 @@ class WebResult(val title: String, val snippet: String, val url: String)
 object WebSearch {
     /** v1.3.0 wishlist item 1: which search provider runs first and what it
      *  needs. provider: "auto" (every credentialed provider in order, then
-     *  DuckDuckGo), or a fixed "ddg"/"brave"/"searxng"/"tavily" choice — a
+     *  DuckDuckGo), or a fixed "ddg"/"brave"/"tavily"/"serper"/"exa" choice — a
      *  fixed choice still keeps DuckDuckGo as the last-resort fallback, per
      *  the wishlist text. dateFilter: "", "day", "week", "month" or "year".
      *  Pure data: JVM tests build one directly without touching Store. */
     class SearchCfg(val provider: String = "auto", val braveKey: String = "",
-                    val tavilyKey: String = "", val searxUrl: String = "",
-                    val searxKey: String = "", val dateFilter: String = "",
+                    val tavilyKey: String = "", val serperKey: String = "",
+                    val exaKey: String = "", val dateFilter: String = "",
                     /* Wishlist item 36: a ticked-off API is skipped without
                      * deleting its key. */
                     val braveOn: Boolean = true,
                     val tavilyOn: Boolean = true,
-                    val searxOn: Boolean = true)
+                    val serperOn: Boolean = true,
+                    val exaOn: Boolean = true,
+                    /* Opt-in parallel race: faster, but every enabled API
+                     * gets called each search, so it burns N quotas at once.
+                     * Credit saver (sequential) is the default. */
+                    val race: Boolean = false)
 
     /** P1-1: the doc promise and the code now agree — 8 results max. */
     private const val MAX_RESULTS = 8
     private const val MAX_CHARS = 10000
-    private const val TIMEOUT_MS = 10000L
+    private const val TIMEOUT_MS = 6000L
 
     private val A_TAG = Pattern.compile(
         "<a[^>]+class=\"result__a\"[^>]*href=\"([^\"]+)\"[^>]*>(.*?)</a>", Pattern.DOTALL)
@@ -76,25 +81,28 @@ object WebSearch {
         cache[q] = System.currentTimeMillis() to r
     }
 
-    /** The provider order for [cfg]: "auto" = Brave, Tavily, SearXNG for
-     *  whichever has its credential, then DuckDuckGo; a fixed choice runs
+    /** The provider order for [cfg]: "auto" = Brave, Tavily, Serper, Exa
+     *  for whichever has its credential, then DuckDuckGo; a fixed choice runs
      *  that provider first and keeps DuckDuckGo as the fallback (wishlist
      *  item 1: "DuckDuckGo stays only as fallback"). Public for tests. */
     fun chainFor(cfg: SearchCfg): List<String> {
         val out = ArrayList<String>()
         val braveOk = cfg.braveOn && cfg.braveKey.isNotBlank()
         val tavilyOk = cfg.tavilyOn && cfg.tavilyKey.isNotBlank()
-        val searxOk = cfg.searxOn && cfg.searxUrl.isNotBlank()
+        val serperOk = cfg.serperOn && cfg.serperKey.isNotBlank()
+        val exaOk = cfg.exaOn && cfg.exaKey.isNotBlank()
         when (cfg.provider) {
             "auto" -> {
                 if (braveOk) out.add("brave")
                 if (tavilyOk) out.add("tavily")
-                if (searxOk) out.add("searxng")
+                if (serperOk) out.add("serper")
+                if (exaOk) out.add("exa")
                 out.add("ddg")
             }
             "ddg" -> out.add("ddg")
             "brave" -> { if (braveOk) out.add("brave"); out.add("ddg") }
-            "searxng" -> { if (searxOk) out.add("searxng"); out.add("ddg") }
+            "serper" -> { if (serperOk) out.add("serper"); out.add("ddg") }
+            "exa" -> { if (exaOk) out.add("exa"); out.add("ddg") }
             "tavily" -> { if (tavilyOk) out.add("tavily"); out.add("ddg") }
             else -> out.add("ddg")
         }
@@ -128,7 +136,12 @@ object WebSearch {
             api.drop(off) + api.take(off)
         } else api
         var kind = "network"
-        if (rotated.isNotEmpty()) {
+        // Credit saver is the DEFAULT: providers run one at a time and the
+        // first success stops the chain, so a search spends exactly ONE
+        // provider's quota. Rotation still moves the starting point each
+        // search so the load spreads. The parallel race is opt-in (Settings);
+        // it is faster but every enabled API is called on every search.
+        if (cfg.race && api.size > 1) {
             val t0 = System.currentTimeMillis()
             val r = raceApi(rotated, q, cfg)
             if (r.first.isNotEmpty()) {
@@ -140,6 +153,20 @@ object WebSearch {
             // A provider skipped for lack of its credential must not mask a
             // real failure further down the chain.
             if (r.third != "nokey") kind = r.third
+        } else {
+            for (name in rotated) {
+                val attempt = try { runProvider(name, q, cfg) }
+                    catch (e: Exception) {
+                        TraceLog.log("search", "fail " + name + ": " + e.javaClass.simpleName)
+                        emptyList<WebResult>() to "network"
+                    }
+                if (attempt.first.isNotEmpty()) {
+                    TraceLog.log("search", "done results=" + attempt.first.size + " via " + name)
+                    cachePut(cacheKey, attempt.first)
+                    return Outcome(attempt.first, null)
+                }
+                if (attempt.second != "nokey") kind = attempt.second
+            }
         }
         if (chain.contains("ddg")) {
             val attempt = try { ddg(q, cfg.dateFilter) }
@@ -171,10 +198,11 @@ object WebSearch {
         return if (cut > 80) t.substring(0, cut) else t.substring(0, 200)
     }
 
-    /** The speed fix: run the API providers in parallel and take the first
-     *  that returns results. Chain order breaks ties between finished
+    /** Opt-in fast mode: run the API providers in parallel and take the
+     *  first that returns results. Chain order breaks ties between finished
      *  providers; losers are daemon threads that finish on their own and
-     *  are ignored. Returns (results, winnerName, fail-kind). */
+     *  are ignored. Costs one quota per enabled API. Returns
+     *  (results, winnerName, fail-kind). */
     private fun raceApi(names: List<String>, q: String, cfg: SearchCfg): Triple<List<WebResult>, String, String> {
         val outcomes = HashMap<String, Pair<List<WebResult>, String>>()
         val lock = Object()
@@ -212,7 +240,8 @@ object WebSearch {
         when (name) {
             "brave" -> brave(q, cfg)
             "tavily" -> tavily(q, cfg)
-            "searxng" -> searx(q, cfg)
+            "serper" -> serper(q, cfg)
+            "exa" -> exa(q, cfg)
             else -> ddg(q, cfg.dateFilter)
         }
 
@@ -223,8 +252,9 @@ object WebSearch {
      *  object free of Store dependencies (JVM tests stay runnable). */
     fun cfgFrom(s: Settings): SearchCfg = SearchCfg(
         s.searchProvider, s.searchBraveKey, s.searchTavilyKey,
-        s.searchSearxUrl, s.searchSearxKey, s.searchDateFilter,
-        s.searchBraveOn, s.searchTavilyOn, s.searchSearxOn)
+        s.searchSerperKey, s.searchExaKey, s.searchDateFilter,
+        s.searchBraveOn, s.searchTavilyOn, s.searchSerperOn, s.searchExaOn,
+        s.searchParallelRace)
 
 
     private fun fetch(url: String, headers: Map<String, String> = emptyMap(),
@@ -290,26 +320,52 @@ object WebSearch {
         return if (rs.isEmpty()) Pair(emptyList(), "none") else Pair(cap(rs), "")
     }
 
-    /** Self-hosted SearXNG: /search?q=&format=json with an optional Bearer
-     *  key and time_range day/week/month/year. A malformed base URL is a
-     *  misconfiguration ("nokey") rather than a network lie. */
-    private fun searx(q: String, cfg: SearchCfg): Pair<List<WebResult>, String> {
-        var base = cfg.searxUrl.trim()
-        if (base.isBlank()) return Pair(emptyList(), "nokey")
-        while (base.endsWith("/")) base = base.substring(0, base.length - 1)
-        if (!base.startsWith("http://") && !base.startsWith("https://")) {
-            return Pair(emptyList(), "nokey")
+    /** Serper.dev (google.serper.dev): POST /search, the key rides the
+     *  X-API-KEY header, {q, num} body, tbs=qdr:* for the date filter.
+     *  Blank key = skipped ("nokey"), so the chain falls through. */
+    private fun serper(q: String, cfg: SearchCfg): Pair<List<WebResult>, String> {
+        if (cfg.serperKey.isBlank()) return Pair(emptyList(), "nokey")
+        val j = org.json.JSONObject()
+            .put("q", q)
+            .put("num", MAX_RESULTS)
+        when (cfg.dateFilter) {
+            "day" -> j.put("tbs", "qdr:d")
+            "week" -> j.put("tbs", "qdr:w")
+            "month" -> j.put("tbs", "qdr:m")
+            "year" -> j.put("tbs", "qdr:y")
         }
-        val fresh = when (cfg.dateFilter) {
-            "day", "week", "month", "year" -> "&time_range=" + cfg.dateFilter
-            else -> ""
+        val body = fetch("https://google.serper.dev/search",
+            mapOf("X-API-KEY" to cfg.serperKey), j.toString())
+            ?: return Pair(emptyList(), "network")
+        val rs = parseSerper(body)
+        return if (rs.isEmpty()) Pair(emptyList(), "none") else Pair(cap(rs), "")
+    }
+
+    /** Exa (api.exa.ai): POST /search, the key rides the x-api-key header,
+     *  numResults + startPublishedDate for the date filter; the contents
+     *  block asks for a 600-char text snippet so the reply stays small. */
+    private fun exa(q: String, cfg: SearchCfg): Pair<List<WebResult>, String> {
+        if (cfg.exaKey.isBlank()) return Pair(emptyList(), "nokey")
+        val j = org.json.JSONObject()
+            .put("query", q)
+            .put("numResults", MAX_RESULTS)
+            .put("contents", org.json.JSONObject().put("text",
+                org.json.JSONObject().put("maxCharacters", 600)))
+        when (cfg.dateFilter) {
+            "day", "week", "month", "year" -> {
+                val days = if (cfg.dateFilter == "day") 1
+                    else if (cfg.dateFilter == "week") 7
+                    else if (cfg.dateFilter == "month") 30 else 365
+                val df = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+                df.timeZone = java.util.TimeZone.getTimeZone("UTC")
+                j.put("startPublishedDate",
+                    df.format(java.util.Date(System.currentTimeMillis() - days * 86400000L)))
+            }
         }
-        val url = base + "/search?q=" + URLEncoder.encode(q, "UTF-8") +
-            "&format=json&language=en" + fresh
-        val headers = if (cfg.searxKey.isNotBlank())
-            mapOf("Authorization" to "Bearer " + cfg.searxKey) else emptyMap()
-        val body = fetch(url, headers) ?: return Pair(emptyList(), "network")
-        val rs = parseSearx(body)
+        val body = fetch("https://api.exa.ai/search",
+            mapOf("x-api-key" to cfg.exaKey), j.toString())
+            ?: return Pair(emptyList(), "network")
+        val rs = parseExa(body)
         return if (rs.isEmpty()) Pair(emptyList(), "none") else Pair(cap(rs), "")
     }
 
@@ -383,10 +439,36 @@ object WebSearch {
         return out
     }
 
-    /** Parse a SearXNG JSON reply: {results:[{title,url,content}]} — the same
-     *  shape Tavily returns, but a separate parser keeps failure handling
-     *  independent (some instances add extra top-level keys). */
-    fun parseSearx(json: String): List<WebResult> = parseTavily(json)
+    /** Parse a Serper reply: {organic:[{title,link,snippet}]}. */
+    fun parseSerper(json: String): List<WebResult> {
+        val out = ArrayList<WebResult>()
+        try {
+            val arr = org.json.JSONObject(json).optJSONArray("organic") ?: return out
+            for (i in 0 until arr.length()) {
+                val r = arr.optJSONObject(i) ?: continue
+                val t = r.optString("title").trim(); val u = r.optString("link").trim()
+                if (t.isEmpty() || u.isEmpty()) continue
+                out.add(WebResult(t, r.optString("snippet").trim(), u))
+            }
+        } catch (e: Exception) { }
+        return out
+    }
+
+    /** Parse an Exa reply: {results:[{title,url,text|summary}]}. */
+    fun parseExa(json: String): List<WebResult> {
+        val out = ArrayList<WebResult>()
+        try {
+            val arr = org.json.JSONObject(json).optJSONArray("results") ?: return out
+            for (i in 0 until arr.length()) {
+                val r = arr.optJSONObject(i) ?: continue
+                val t = r.optString("title").trim(); val u = r.optString("url").trim()
+                if (t.isEmpty() || u.isEmpty()) continue
+                val sum = r.optString("summary").trim()
+                out.add(WebResult(t, if (sum.isNotEmpty()) sum else r.optString("text").trim(), u))
+            }
+        } catch (e: Exception) { }
+        return out
+    }
 
     /** The 8-result / 10000-char cap, applied to API results the same way
      *  parse() caps its scraped HTML results (P1-1). */

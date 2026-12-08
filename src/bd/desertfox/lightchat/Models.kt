@@ -7,8 +7,8 @@ import org.json.JSONObject
  *  build.sh must be kept in sync (aapt2 link --version-code/--version-name);
  *  ChatClient.USER_AGENT and the Settings About line read this constant. */
 object BuildInfo {
-    const val VERSION_NAME = "1.3.3"
-    const val VERSION_CODE = 36
+    const val VERSION_NAME = "1.3.4"
+    const val VERSION_CODE = 37
 }
 
 class Provider(
@@ -376,17 +376,21 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
                 var searchBraveKey: String = "",
                 /** Tavily API key (api.tavily.com). */
                 var searchTavilyKey: String = "",
-                /** Self-hosted SearXNG base URL, e.g. https://search.home.lan. */
-                var searchSearxUrl: String = "",
-                /** Optional SearXNG auth (Bearer) for instances behind a login. */
-                var searchSearxKey: String = "",
+                /** Serper.dev API key (google.serper.dev). */
+                var searchSerperKey: String = "",
+                /** Exa API key (api.exa.ai). */
+                var searchExaKey: String = "",
                 /** Freshness filter: "" (any), "day", "week", "month" or "year". */
                 var searchDateFilter: String = "",
                 /** Wishlist item 36: each API can be switched off with a
                  *  tickbox without deleting its key. */
                 var searchBraveOn: Boolean = true,
                 var searchTavilyOn: Boolean = true,
-                var searchSearxOn: Boolean = true,
+                var searchSerperOn: Boolean = true,
+                var searchExaOn: Boolean = true,
+                /** v1.3.4: opt-in parallel race. Off = credit saver, one
+                 *  provider at a time, first success stops the chain. */
+                var searchParallelRace: Boolean = false,
                 /** v1.3.0 wishlist item 7: image compression before send —
                  *  "original", "high", "balanced" (default, the old behaviour)
                  *  or "small". */
@@ -420,12 +424,14 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
         .put("searchProvider", searchProvider)
         .put("searchBraveKey", searchBraveKey)
         .put("searchTavilyKey", searchTavilyKey)
-        .put("searchSearxUrl", searchSearxUrl)
-        .put("searchSearxKey", searchSearxKey)
+        .put("searchSerperKey", searchSerperKey)
+        .put("searchExaKey", searchExaKey)
         .put("searchDateFilter", searchDateFilter)
         .put("searchBraveOn", searchBraveOn)
         .put("searchTavilyOn", searchTavilyOn)
-        .put("searchSearxOn", searchSearxOn)
+        .put("searchSerperOn", searchSerperOn)
+        .put("searchExaOn", searchExaOn)
+        .put("searchParallelRace", searchParallelRace)
         .put("imageQuality", imageQuality)
         .put("compBudgetChars", compBudgetChars)
         .put("serverTls", serverTls)
@@ -463,12 +469,14 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
             j.optString("searchProvider", "auto"),
             j.optString("searchBraveKey", ""),
             j.optString("searchTavilyKey", ""),
-            j.optString("searchSearxUrl", ""),
-            j.optString("searchSearxKey", ""),
+            j.optString("searchSerperKey", ""),
+            j.optString("searchExaKey", ""),
             j.optString("searchDateFilter", ""),
             j.optBoolean("searchBraveOn", true),
             j.optBoolean("searchTavilyOn", true),
-            j.optBoolean("searchSearxOn", true),
+            j.optBoolean("searchSerperOn", true),
+            j.optBoolean("searchExaOn", true),
+            j.optBoolean("searchParallelRace", false),
             j.optString("imageQuality", "balanced")).apply {
             // Wishlist item 34: old config.json files have no budget — default.
             compBudgetChars = j.optInt("compBudgetChars", CompKit.DEFAULT_BUDGET)
