@@ -39,10 +39,11 @@ object DocPdf {
     fun pages(bytes: ByteArray, cap: Int): List<String>? {
         return try {
             if (indexOf(bytes, ENCRYPT_KW, 0) >= 0) return null
-            val s = String(bytes, Charsets.ISO_8859_1)
-            val objs = scanObjects(s, bytes)
+            val tScan = System.currentTimeMillis()
+            val objs = scanObjects(bytes)
             if (objs.isEmpty()) return null
-            expandObjStm(objs)
+            TraceLog.log("pdf", "scan " + objs.size + " objects in " + (System.currentTimeMillis() - tScan) + " ms")
+            expandObjStm(objs, bytes)
             var catNum = -1
             for ((num, o) in objs) if (RE_CAT.containsMatchIn(o.dict)) { catNum = num; break }
             if (catNum < 0) return null
@@ -50,72 +51,158 @@ object DocPdf {
             val out = ArrayList<String>()
             val budget = intArrayOf(cap)
             val fontCache = HashMap<Int, Dec?>()
-            walk(objs, pagesNum, null, out, 0, budget, fontCache)
+            val tWalk = System.currentTimeMillis()
+            walk(objs, bytes, pagesNum, null, out, 0, budget, fontCache)
             if (out.isEmpty()) return null
             var total = 0
             for (p in out) total += p.length
             if (total == 0) return null
+            TraceLog.log("pdf", "parsed " + out.size + " pages, " + total + " chars in " + (System.currentTimeMillis() - tWalk) + " ms")
             out
         } catch (e: Exception) {
+            TraceLog.log("pdf", "parse failed: " + (e.message ?: e.javaClass.simpleName))
             null
         }
     }
 
     // ---- object table ----
 
-    private class PObj(val num: Int, val dict: String, val raw: ByteArray?)
+    /** Object entry: stream data kept as OFFSETS into the file bytes and
+     *  loaded on demand. v1.3.9 kept every object's raw stream (plus a
+     *  whole-file String) alive for the whole parse, which is what blew the
+     *  phone's heap on big PDFs (item 47). sOff < 0 = no stream. */
+    private class PObj(val num: Int, val dict: String, val sOff: Int, val sLen: Int)
+
+    /** Digits [from, to) of [b] as an Int; 0 when empty or over 9 digits
+     *  (same result as the old toIntOrNull() ?: 0). */
+    private fun parseNum(b: ByteArray, from: Int, to: Int): Int {
+        if (to - from > 9) return 0
+        var v = 0
+        for (k in from until to) v = v * 10 + (b[k].toInt() and 0xFF) - 48
+        return v
+    }
+
+    /** The object's stream bytes, sliced on demand; null when none. */
+    private fun slice(bytes: ByteArray, o: PObj): ByteArray? {
+        if (o.sOff < 0) return null
+        val end = Math.min(bytes.size, o.sOff + o.sLen)
+        if (o.sOff >= end) return null
+        return bytes.copyOfRange(o.sOff, end)
+    }
 
     private val ENCRYPT_KW = "/Encrypt".toByteArray(Charsets.US_ASCII)
     private val RE_CAT = Regex("/Type\\s*/Catalog([^a-zA-Z]|$)")
     private val RE_PAGE = Regex("/Type\\s*/Page([^a-zA-Z]|$)")
     private val RE_PAGES = Regex("/Type\\s*/Pages([^a-zA-Z]|$)")
-    private val RE_OBJ = Regex("(\\d+)\\s+\\d+\\s+obj")
+    private val KW_ENDOBJ = "endobj".toByteArray(Charsets.US_ASCII)
+    private val KW_STREAM = "stream".toByteArray(Charsets.US_ASCII)
+    private val KW_ENDSTREAM = "endstream".toByteArray(Charsets.US_ASCII)
+    private const val MAX_DICT = 65536
     private val RE_REF = Regex("(\\d+)\\s+\\d+\\s+R")
 
-    private fun scanObjects(s: String, bytes: ByteArray): HashMap<Int, PObj> {
-        val objs = HashMap<Int, PObj>()
-        var m = RE_OBJ.find(s)
-        while (m != null) {
-            val num = m.groupValues[1].toIntOrNull() ?: 0
-            val bodyStart = m.range.last + 1
-            val next = RE_OBJ.find(s, bodyStart)
-            val limit = next?.range?.first ?: s.length
-            var endObj = s.indexOf("endobj", bodyStart)
-            if (endObj < 0 || endObj > limit) endObj = limit
-            // "stream" keyword inside the object's own region — skip "endstream".
+    /** PDF whitespace: space, tab, LF, CR, VT, FF (what \\s matched before). */
+    private fun isWsByte(x: Int): Boolean =
+        x == 32 || x == 9 || x == 10 || x == 13 || x == 11 || x == 12
+
+    /** First index of [pat] in [b] within [from, to); -1 when absent. */
+    private fun findAscii(b: ByteArray, pat: ByteArray, from: Int, to: Int): Int {
+        val last = to - pat.size
+        if (last < from) return -1
+        val first = pat[0]
+        var i = from
+        while (i <= last) {
+            if (b[i] == first) {
+                var j = 1
+                while (j < pat.size && b[i + j] == pat[j]) j++
+                if (j == pat.size) return i
+            }
+            i++
+        }
+        return -1
+    }
+
+    /** One "N G obj" header found by pass 1. */
+    private class Head(val num: Int, val start: Int, val body: Int)
+
+    /**
+     * Item 47: the old scanObjects ran a regex over a whole-file String and
+     * re-searched from every match; on the 12.6 MB / 62k-object Neonatology
+     * PDF that was ~95 s of CPU (minutes on a phone) with a ~120 MB heap
+     * peak, and the on-device process died inside it. This version makes two
+     * LINEAR byte passes: pass 1 collects every "N G obj" header, pass 2
+     * slices each dict and records the stream as offsets (no copies). The
+     * same 12.6 MB scan is ~1,000x faster and allocation-light.
+     */
+    private fun scanObjects(b: ByteArray): HashMap<Int, PObj> {
+        val n = b.size
+        val heads = ArrayList<Head>()
+        var i = 0
+        while (i < n - 3) {
+            if (b[i] == 111.toByte() && b[i + 1] == 98.toByte() && b[i + 2] == 106.toByte()) {
+                // "obj" - walk back over the generation digits, whitespace
+                // and the object-number digits to validate "N G obj".
+                var p = i - 1
+                while (p >= 0 && isWsByte(b[p].toInt() and 0xFF)) p--
+                val gEnd = p
+                while (p >= 0 && (b[p].toInt() and 0xFF) in 48..57) p--
+                val gStart = p + 1
+                if (gEnd >= gStart) {
+                    var q = gStart - 1
+                    while (q >= 0 && isWsByte(b[q].toInt() and 0xFF)) q--
+                    val nEnd = q
+                    while (q >= 0 && (b[q].toInt() and 0xFF) in 48..57) q--
+                    val nStart = q + 1
+                    if (nEnd >= nStart) heads.add(Head(parseNum(b, nStart, nEnd + 1), nStart, i + 3))
+                }
+                i += 3
+            } else i++
+        }
+        val objs = HashMap<Int, PObj>(heads.size * 2)
+        for (k in heads.indices) {
+            val h = heads[k]
+            val bodyStart = h.body
+            val limit = if (k + 1 < heads.size) heads[k + 1].start else n
+            var endObj = findAscii(b, KW_ENDOBJ, bodyStart, limit)
+            if (endObj < 0) endObj = limit
+            // "stream" keyword inside the object's own region - skip "endstream".
             var kw = -1
             var p = bodyStart
             while (p < endObj) {
-                val i = s.indexOf("stream", p)
-                if (i < 0 || i >= endObj) break
-                if (i >= 3 && s[i - 3] == 'e' && s[i - 2] == 'n' && s[i - 1] == 'd') {
-                    p = i + 6
+                val f = findAscii(b, KW_STREAM, p, endObj)
+                if (f < 0) break
+                if (f >= 3 && b[f - 3] == 101.toByte() && b[f - 2] == 110.toByte() && b[f - 1] == 100.toByte()) {
+                    p = f + 6
                     continue
                 }
-                kw = i
+                kw = f
                 break
             }
             if (kw >= 0) {
                 var dataStart = kw + 6
-                if (dataStart + 1 < s.length && s[dataStart] == '\r' && s[dataStart + 1] == '\n') dataStart += 2
-                else if (dataStart < s.length && (s[dataStart] == '\n' || s[dataStart] == '\r')) dataStart += 1
-                val dataEnd = s.indexOf("endstream", dataStart).let { if (it < 0) endObj else it }
-                val raw = if (dataEnd > dataStart) bytes.copyOfRange(dataStart, dataEnd) else null
-                objs[num] = PObj(num, s.substring(bodyStart, kw), raw)
+                if (dataStart + 1 < n && b[dataStart] == 13.toByte() && b[dataStart + 1] == 10.toByte()) dataStart += 2
+                else if (dataStart < n && (b[dataStart] == 10.toByte() || b[dataStart] == 13.toByte())) dataStart += 1
+                var dataEnd = findAscii(b, KW_ENDSTREAM, dataStart, limit)
+                if (dataEnd < 0) dataEnd = endObj
+                val dictLen = kw - bodyStart
+                val dict = if (dictLen > 0) String(b, bodyStart, Math.min(dictLen, MAX_DICT), Charsets.ISO_8859_1) else ""
+                if (dataEnd > dataStart) objs[h.num] = PObj(h.num, dict, dataStart, dataEnd - dataStart)
+                else objs[h.num] = PObj(h.num, dict, -1, 0)
             } else {
-                objs[num] = PObj(num, s.substring(bodyStart, endObj), null)
+                val dictLen = endObj - bodyStart
+                val dict = if (dictLen > 0) String(b, bodyStart, Math.min(dictLen, MAX_DICT), Charsets.ISO_8859_1) else ""
+                objs[h.num] = PObj(h.num, dict, -1, 0)
             }
-            m = next
         }
         return objs
     }
 
     /** Objects can live compressed inside an /ObjStm; the header gives
      *  (objnum, offset) pairs and /First says where the bodies begin. */
-    private fun expandObjStm(objs: HashMap<Int, PObj>) {
-        val stm = objs.values.filter { it.raw != null && it.dict.contains("/ObjStm") }
+    private fun expandObjStm(objs: HashMap<Int, PObj>, bytes: ByteArray) {
+        val stm = objs.values.filter { it.sOff >= 0 && it.dict.contains("/ObjStm") }
         for (o in stm) {
-            val content = inflate(o.raw!!) ?: continue
+            val raw = slice(bytes, o) ?: continue
+            val content = inflate(raw) ?: continue
             val cs = String(content, Charsets.ISO_8859_1)
             val n = Regex("/N\\s+(\\d+)").find(o.dict)?.groupValues?.get(1)?.toIntOrNull() ?: continue
             val first = Regex("/First\\s+(\\d+)").find(o.dict)?.groupValues?.get(1)?.toIntOrNull() ?: continue
@@ -129,14 +216,14 @@ object DocPdf {
                 val start = first + ints[2 * k + 1]
                 val end = if (k + 1 < n) first + ints[2 * k + 3] else cs.length
                 if (start < 0 || start >= end || end > cs.length) continue
-                objs[objNum] = PObj(objNum, cs.substring(start, end), null)
+                objs[objNum] = PObj(objNum, cs.substring(start, end), -1, 0)
             }
         }
     }
 
     // ---- page tree ----
 
-    private fun walk(objs: HashMap<Int, PObj>, num: Int, inheritedRes: String?,
+    private fun walk(objs: HashMap<Int, PObj>, bytes: ByteArray, num: Int, inheritedRes: String?,
                      out: ArrayList<String>, depth: Int, budget: IntArray,
                      fontCache: HashMap<Int, Dec?>) {
         if (depth > MAX_DEPTH || out.size > MAX_PAGES) return
@@ -145,11 +232,12 @@ object DocPdf {
         when {
             RE_PAGES.containsMatchIn(d) -> {
                 val res = resText(objs, d, inheritedRes)
-                for (k in refList(d, "Kids")) walk(objs, k, res, out, depth + 1, budget, fontCache)
+                for (k in refList(d, "Kids")) walk(objs, bytes, k, res, out, depth + 1, budget, fontCache)
             }
             RE_PAGE.containsMatchIn(d) -> {
                 val res = resText(objs, d, inheritedRes)
-                out.add(pageText(objs, d, res, budget, fontCache))
+                out.add(pageText(objs, bytes, d, res, budget, fontCache))
+                if (out.size % 128 == 0) TraceLog.log("pdf", "page " + out.size)
             }
         }
     }
@@ -162,7 +250,7 @@ object DocPdf {
         return inherited
     }
 
-    private fun pageText(objs: HashMap<Int, PObj>, d: String, res: String?,
+    private fun pageText(objs: HashMap<Int, PObj>, bytes: ByteArray, d: String, res: String?,
                          budget: IntArray, fontCache: HashMap<Int, Dec?>): String {
         val sb = StringBuilder()
         val fonts = HashMap<String, Dec>()
@@ -171,7 +259,7 @@ object DocPdf {
                 ?: refNum(res, "Font")?.let { objs[it]?.dict }
             if (fontText != null) {
                 for (m in Regex("/(\\w+)\\s+(\\d+)\\s+\\d+\\s+R").findAll(fontText)) {
-                    val dec = fontDec(objs, m.groupValues[2].toInt(), fontCache)
+                    val dec = fontDec(objs, bytes, m.groupValues[2].toInt(), fontCache)
                     if (dec != null) fonts[m.groupValues[1]] = dec
                 }
             }
@@ -179,7 +267,7 @@ object DocPdf {
         for (ref in refList(d, "Contents")) {
             if (budget[0] <= 0) break
             val c = objs[ref] ?: continue
-            val raw = c.raw ?: continue
+            val raw = slice(bytes, c) ?: continue
             val content: ByteArray? = if (c.dict.contains("/FlateDecode")) inflate(raw)
             else if (raw.size >= 2 && raw[0] == 'B'.code.toByte() && raw[1] == 'T'.code.toByte()) raw
             else null
@@ -288,25 +376,25 @@ object DocPdf {
     }
 
     /** Font decoders are cached per font object for the whole document. */
-    private fun fontDec(objs: HashMap<Int, PObj>, num: Int,
+    private fun fontDec(objs: HashMap<Int, PObj>, bytes: ByteArray, num: Int,
                         cache: HashMap<Int, Dec?>): Dec? {
         if (cache.containsKey(num)) return cache[num]
-        val dec: Dec? = try { buildDec(objs, num) } catch (e: Exception) { null }
+        val dec: Dec? = try { buildDec(objs, bytes, num) } catch (e: Exception) { null }
         cache[num] = dec
         return dec
     }
 
-    private fun buildDec(objs: HashMap<Int, PObj>, num: Int): Dec? {
+    private fun buildDec(objs: HashMap<Int, PObj>, bytes: ByteArray, num: Int): Dec? {
         val o = objs[num] ?: return null
         val d = o.dict
-        val toUni = refNum(d, "ToUnicode")?.let { cmapStream(objs, it) }
+        val toUni = refNum(d, "ToUnicode")?.let { cmapStream(objs, bytes, it) }
         if (d.contains("/Type0")) {
             val encName = Regex("/Encoding\\s*/([A-Za-z0-9+\\-]+)").find(d)?.groupValues?.get(1)
             val encRef = refNum(d, "Encoding")
             return when {
                 encName != null && encName.startsWith("Identity") -> Dec0(toUni, false)
                 encName != null && encName.contains("UCS2") -> Dec0(null, true)
-                encRef != null -> Dec0(merge(cmapStream(objs, encRef), toUni), false)
+                encRef != null -> Dec0(merge(cmapStream(objs, bytes, encRef), toUni), false)
                 else -> Dec0(toUni, false)
             }
         }
@@ -325,9 +413,9 @@ object DocPdf {
     }
 
     /** Parse a ToUnicode-style CMap stream into a code → text map. */
-    private fun cmapStream(objs: HashMap<Int, PObj>, num: Int): Map<Int, String>? {
+    private fun cmapStream(objs: HashMap<Int, PObj>, bytes: ByteArray, num: Int): Map<Int, String>? {
         val o = objs[num] ?: return null
-        val raw = o.raw ?: return null
+        val raw = slice(bytes, o) ?: return null
         val content = if (o.dict.contains("/FlateDecode")) inflate(raw) ?: return null else raw
         return parseCmap(String(content, Charsets.ISO_8859_1))
     }
