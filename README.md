@@ -23,7 +23,7 @@ A tiny, fast, ChatGPT-style AI chat client for Android. Bring your own API key a
 
 **Files & attachments**
 - Attach files, images, or camera photos
-- Built-in PDF and DOCX text extraction — no external libraries
+- Built-in PDF and DOCX text extraction — hand-rolled parsers
 - Scanned / garbled PDFs are detected automatically and sent as page images instead
 - Attachments show size caps and safe file names
 
@@ -51,7 +51,7 @@ A tiny, fast, ChatGPT-style AI chat client for Android. Bring your own API key a
 ./build.sh
 ```
 
-Requires JDK 17, kotlinc, and Android SDK build tools (aapt2, d8, zipalign, apksigner). Paths are configured at the top of the script. No Gradle, no dependency downloads — the build is a plain Kotlin compile, so it stays reproducible and fast.
+Requires JDK 17, kotlinc, and Android SDK build tools (aapt2, d8, zipalign, apksigner). Paths are configured at the top of the script. No Gradle — the build is a plain Kotlin compile, so it stays reproducible and fast. Dependencies are fetched on the first build: OkHttp 4.12.0, org.json, and androidx RecyclerView 1.2.1 (with its support jars) from Google Maven.
 
 ## Releases
 

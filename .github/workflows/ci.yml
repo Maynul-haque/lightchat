@@ -30,6 +30,18 @@ jobs:
           curl -sL -o /tmp/jars/okhttp-4.12.0.jar https://repo1.maven.org/maven2/com/squareup/okhttp3/okhttp/4.12.0/okhttp-4.12.0.jar
           curl -sL -o /tmp/jars/okio-jvm-3.6.0.jar https://repo1.maven.org/maven2/com/squareup/okio/okio-jvm/3.6.0/okio-jvm-3.6.0.jar
 
+      - name: Download androidx jars (item 9: RecyclerView)
+        run: |
+          GM=https://dl.google.com/android/maven2
+          curl -fsSL -o /tmp/ax-recyclerview.aar $GM/androidx/recyclerview/recyclerview/1.2.1/recyclerview-1.2.1.aar
+          curl -fsSL -o /tmp/ax-core.aar $GM/androidx/core/core/1.3.1/core-1.3.1.aar
+          curl -fsSL -o /tmp/ax-customview.aar $GM/androidx/customview/customview/1.0.0/customview-1.0.0.aar
+          curl -fsSL -o /tmp/jars/collection-1.0.0.jar $GM/androidx/collection/collection/1.0.0/collection-1.0.0.jar
+          curl -fsSL -o /tmp/jars/annotation-1.1.0.jar $GM/androidx/annotation/annotation/1.1.0/annotation-1.1.0.jar
+          for n in recyclerview core customview; do
+            python3 -c "import zipfile; z=zipfile.ZipFile('/tmp/ax-'+'$n'+'.aar'); open('/tmp/jars/androidx-'+"$n"+'.jar','wb').write(z.read('classes.jar'))"
+          done
+
       - name: Install Android platform jar (compile target)
         run: |
           curl -sL -o /tmp/cmdtools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
@@ -51,7 +63,7 @@ jobs:
       - name: Run JVM tests
         run: |
           CP="/tmp/out:$(ls /tmp/jars/*.jar | tr '\n' ':')/tmp/kotlinc/kotlinc/lib/kotlin-stdlib.jar:$ANDROID_JAR"
-          for n in TestMain TestMain7 TestMain8 TestMain9 TestMain10 TestMain11 TestMain12 TestMain13 TestMain16; do
+          for n in TestMain TestMain7 TestMain8 TestMain9 TestMain10 TestMain11 TestMain12 TestMain13 TestMain16 TestMain17; do
             echo "== $n =="
             java -cp "$CP" bd.desertfox.lightchat.${n}Kt
           done

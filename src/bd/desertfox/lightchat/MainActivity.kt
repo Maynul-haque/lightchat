@@ -17,7 +17,6 @@ import org.json.JSONArray
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.InputMethodManager
-import android.widget.AbsListView
 import android.widget.Button
 import android.widget.EditText
 import android.widget.FrameLayout
@@ -25,11 +24,13 @@ import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.TextView
 import android.widget.Toolbar
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
 
 class MainActivity : Activity() {
 
     private lateinit var content: LinearLayout
-    private lateinit var chatList: ListView
+    private lateinit var chatList: RecyclerView
     // v1.2.10 item 2: in-chat search state.
     private var searchBar: LinearLayout? = null
     private var searchEt: EditText? = null
@@ -321,24 +322,26 @@ class MainActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         // Chat list
-        chatList = ListView(this)
-        chatList.divider = null
-        chatList.dividerHeight = 0
+        chatList = RecyclerView(this)
         chatList.setPadding(Ui.dp(this, 16), Ui.dp(this, 6), Ui.dp(this, 16), Ui.dp(this, 6))
         chatList.clipToPadding = false
         chatList.setBackgroundColor(Ui.BG)
         chatList.visibility = View.GONE
+        // Item 9 (fork): RecyclerView with LinearLayoutManager. Animations are
+        // off so a notify on every stream tick never spawns add/move animations.
+        chatList.layoutManager = LinearLayoutManager(this)
+        chatList.itemAnimator = null
         // P1-2: track whether the user scrolled away from the bottom, so the
         // floating ↓ button can appear instead of a forced scroll.
-        chatList.setOnScrollListener(object : AbsListView.OnScrollListener {
-            override fun onScrollStateChanged(v: AbsListView?, s: Int) {}
-            override fun onScroll(v: AbsListView?, first: Int, visible: Int, total: Int) {
+        chatList.addOnScrollListener(object : RecyclerView.OnScrollListener() {
+            override fun onScrolled(rv: RecyclerView, dx: Int, dy: Int) {
                 // v0.5.1: scrollDownBtn is created later in buildUi() — the
                 // listener must tolerate it not existing yet.
                 val btn = scrollDownBtn ?: return
                 if (!isStreaming()) { btn.visibility = View.GONE; return }
-                val atBottom = first + visible >= total
-                btn.visibility = if (atBottom) View.GONE else View.VISIBLE
+                val lm = chatList.layoutManager as? LinearLayoutManager
+                val last = lm?.findLastVisibleItemPosition() ?: -1
+                btn.visibility = if (chatAtBottom(last, chatAdapter?.count ?: 0)) View.GONE else View.VISIBLE
             }
         })
         val listLp = LinearLayout.LayoutParams(
@@ -709,7 +712,7 @@ class MainActivity : Activity() {
         conv = c
         closeSidebar()
         renderChat()
-        chatList.post { chatList.setSelection((chatAdapter?.count ?: 1) - 1) }
+        chatList.post { scrollPos((chatAdapter?.count ?: 1) - 1) }
         hideKeyboard()
     }
 
@@ -766,7 +769,7 @@ class MainActivity : Activity() {
         if (searchHits.isEmpty()) return
         val n = searchHits.size
         searchIdx = ((searchIdx + step) % n + n) % n
-        chatList.setSelection(searchHits[searchIdx])
+        scrollPos(searchHits[searchIdx])
         searchLabel?.text = (searchIdx + 1).toString() + "/" + n
     }
 
@@ -1830,9 +1833,14 @@ class MainActivity : Activity() {
         chatList.post { startStream() }
     }
 
+    // Item 9 (fork): jump to an absolute row on the RecyclerView chat list.
+    private fun scrollPos(pos: Int) {
+        (chatList.layoutManager as? LinearLayoutManager)?.scrollToPosition(pos)
+    }
+
     private fun scrollToBottom() {
         scrollDownBtn?.visibility = View.GONE
-        chatList.post { chatList.setSelection((chatAdapter?.count ?: 1) - 1) }
+        chatList.post { scrollPos((chatAdapter?.count ?: 1) - 1) }
     }
 
     private fun scheduleUi() {
@@ -1859,12 +1867,13 @@ class MainActivity : Activity() {
         val adapter = chatAdapter ?: return
         val lastPos = adapter.count - 1
         if (lastPos < 0) return
-        val first = chatList.firstVisiblePosition
-        val last = chatList.lastVisiblePosition
-        val atBottom = last >= lastPos
+        val lm = chatList.layoutManager as? LinearLayoutManager
+        val first = lm?.findFirstVisibleItemPosition() ?: -1
+        val last = lm?.findLastVisibleItemPosition() ?: -1
+        val atBottom = chatAtBottom(last, lastPos + 1)
         if (lastPos in first..last) {
             val row = chatList.getChildAt(lastPos - first)
-            adapter.getView(lastPos, row, chatList)
+            adapter.repaint(lastPos, row)
         }
         if (isStreaming()) {
             if (atBottom) scrollToBottom()

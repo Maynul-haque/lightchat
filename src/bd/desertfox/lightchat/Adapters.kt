@@ -15,6 +15,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.BaseAdapter
+import androidx.recyclerview.widget.RecyclerView
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
@@ -182,30 +183,48 @@ object Ui {
 }
 
 /** Chat message list. View types: 0 user bubble, 1 assistant, 2 note / error. */
-class ChatAdapter(private val act: MainActivity, private val conv: Conversation) : BaseAdapter() {
+/** Item 9 (fork): pure helpers for the RecyclerView chat list, kept top-level
+ *  so the JVM suite can test them without Android UI classes. */
+fun viewTypeOf(role: String): Int = when (role) {
+    "user" -> 0
+    "assistant" -> 1
+    else -> 2
+}
+
+fun chatAtBottom(lastVisible: Int, itemCount: Int): Boolean =
+    itemCount > 0 && lastVisible >= 0 && lastVisible >= itemCount - 1
+
+class ChatAdapter(private val act: MainActivity, private val conv: Conversation) : RecyclerView.Adapter<ChatAdapter.VH>() {
 
     // P1-1: cache the parsed markdown blocks per message, invalidated when
     // the content changes — a streaming reply was re-parsed every 150 ms.
     private val blockCache = WeakHashMap<Msg, Pair<String, List<Markdown.Block>>>()
-    override fun getCount(): Int = conv.messages.size
-    override fun getItem(position: Int): Msg = conv.messages[position]
-    override fun getItemId(position: Int): Long = position.toLong()
-    override fun getViewTypeCount(): Int = 3
-    override fun getItemViewType(position: Int): Int = when (conv.messages[position].role) {
-        "user" -> 0
-        "assistant" -> 1
-        else -> 2
+    // Item 9 (fork): RecyclerView.Adapter. All per-role view builders below
+    // are unchanged — they still build into one reused LinearLayout per row.
+    val count: Int get() = itemCount
+    override fun getItemCount(): Int = conv.messages.size
+    inner class VH(val root: LinearLayout) : RecyclerView.ViewHolder(root)
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH =
+        VH(LinearLayout(act).also {
+            it.orientation = LinearLayout.VERTICAL
+            it.setPadding(0, Ui.dp(act, 4), 0, Ui.dp(act, 4))
+        })
+    override fun onBindViewHolder(h: VH, position: Int) {
+        bindView(conv.messages[position], h.root, position)
     }
-
-    override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-        val m = conv.messages[position]
-        return when (m.role) {
-            "user" -> userView(m, convertView)
-            "assistant" -> assistantView(m, position, convertView)
-            "note" -> noteView(m, convertView)
-            else -> errorView(m, convertView)
-        }
+    /** Item 9: repaint one row in place (the streaming path) without a full
+     *  notifyDataSetChanged pass. Same dispatch the old getView used. */
+    fun repaint(position: Int, row: View?) {
+        val m = conv.messages.getOrNull(position) ?: return
+        if (row != null) bindView(m, row, position)
     }
+    private fun bindView(m: Msg, view: View?, position: Int): View = when (m.role) {
+        "user" -> userView(m, view)
+        "assistant" -> assistantView(m, position, view)
+        "note" -> noteView(m, view)
+        else -> errorView(m, view)
+    }
+    override fun getItemViewType(position: Int): Int = viewTypeOf(conv.messages[position].role)
 
     /** v1.2.1: make [1]-style citations tappable — each number opens its
      *  web-search source URL. Sources ride on the message as
@@ -411,7 +430,7 @@ class ChatAdapter(private val act: MainActivity, private val conv: Conversation)
         // P0-1: thinking indicator while the placeholder is still blank, and
         // a streaming cursor while text is arriving (last message only) —
         // both live inside the bubble now, so it visibly grows while streaming.
-        if (act.isStreaming() && position == getCount() - 1) {
+        if (act.isStreaming() && position == itemCount - 1) {
             if (m.content.isBlank()) {
                 // Wishlist item 8: pulsing dots while the model thinks.
                 bubble.addView(thinkingDots())

@@ -46,6 +46,44 @@ for t in "$AAPT2" "$D8" "$ZIPALIGN" "$APKSIGNER" "$ANDROID_JAR" "$KOTLINC" "$STD
   fi
 done
 command -v java >/dev/null || { echo "MISSING TOOL: java (JDK17=$JDK17)"; exit 1; }
+# Item 9 (fork): androidx RecyclerView vendored as plain jars under
+# $ANDROID_SDK/dl/ax. The first build downloads the AARs/jars from Google
+# Maven and extracts classes.jar + the default-locale res/values once;
+# later builds reuse them. Library drawables and translations are dead
+# weight for this app, so only res/values is kept.
+GM="${AX_MAVEN:-https://dl.google.com/android/maven2}"
+AX_DIR="$ANDROID_SDK/dl/ax"
+mkdir -p "$AX_DIR"
+for spec in "recyclerview:1.2.1" "core:1.3.1" "customview:1.0.0"; do
+  n="${spec%%:*}"; v="${spec##*:}"
+  if [ ! -e "$AX_DIR/$n.jar" ]; then
+    echo "== fetch androidx $n $v =="
+    curl -fsSL -o "$AX_DIR/$n.aar" "$GM/androidx/$n/$v/$n-$v.aar" \
+      || { echo "MISSING TOOL: androidx $n-$v AAR (download failed; set AX_MAVEN to a reachable mirror)"; exit 1; }
+    python3 - "$AX_DIR" "$n" <<'PYAX'
+import zipfile, os, sys
+d, n = sys.argv[1], sys.argv[2]
+z = zipfile.ZipFile(os.path.join(d, n + ".aar"))
+z.extract("classes.jar", d)
+os.replace(os.path.join(d, "classes.jar"), os.path.join(d, n + ".jar"))
+rd = os.path.join(d, n + "-res", "res", "values")
+os.makedirs(rd, exist_ok=True)
+for x in z.namelist():
+    if x.startswith("res/values/") and not x.endswith("/") and "/" not in x[len("res/values/"):]:
+        with open(os.path.join(rd, os.path.basename(x)), "wb") as fh:
+            fh.write(z.read(x))
+PYAX
+  fi
+done
+for spec in "collection:1.0.0" "annotation:1.1.0"; do
+  n="${spec%%:*}"; v="${spec##*:}"
+  if [ ! -e "$AX_DIR/$n.jar" ]; then
+    curl -fsSL -o "$AX_DIR/$n.jar" "$GM/androidx/$n/$v/$n-$v.jar" \
+      || { echo "MISSING TOOL: androidx $n-$v jar (download failed)"; exit 1; }
+  fi
+done
+AXCP="$AX_DIR/recyclerview.jar:$AX_DIR/core.jar:$AX_DIR/customview.jar:$AX_DIR/collection.jar:$AX_DIR/annotation.jar"
+
 command -v jar >/dev/null || { echo "MISSING TOOL: jar (in the JDK bin)"; exit 1; }
 
 REPO_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -65,18 +103,39 @@ mkdir -p build/classes
 echo "== aapt2 compile =="
 $AAPT2 compile --dir res -o build/res.zip
 
+# Item 9 (fork): the androidx libs carry their own attrs/styleables —
+# compile each res/values dir and link it together with the app res.
+AX_RESZIPS=""
+for d in "$AX_DIR"/*-res/res; do
+  [ -d "$d" ] || continue
+  lib="$(basename "$(dirname "$d")" -res)"
+  z="build/ax-res-$lib.zip"
+  $AAPT2 compile --dir "$d" -o "$z"
+  AX_RESZIPS="$AX_RESZIPS $z"
+done
+
 echo "== aapt2 link =="
 $AAPT2 link -o build/base.apk -I $ANDROID_JAR \
-  --manifest AndroidManifest.xml build/res.zip \
+  --manifest AndroidManifest.xml build/res.zip $AX_RESZIPS \
   --min-sdk-version 24 --target-sdk-version ${TARGET_SDK:-35} \
   --version-code "$VER_CODE" --version-name "$VER_NAME" \
   --java build/gen
 
+# Item 9 (fork): androidx classes reference their own package's R (e.g.
+# androidx.recyclerview.R.styleable.RecyclerView). The merged app R holds
+# every merged entry, so emit one per-lib copy under its real package.
+echo "== androidx R =="
+for p in androidx.recyclerview androidx.core androidx.customview androidx.collection androidx.annotation; do
+  pd="build/gen/$(echo "$p" | tr '.' '/')"
+  mkdir -p "$pd"
+  sed "s/^package bd\.desertfox\.lightchat;/package $p;/" build/gen/bd/desertfox/lightchat/R.java > "$pd/R.java"
+done
+
 echo "== kotlinc =="
 $KOTLINC -jvm-target 17 \
-  -cp "$ANDROID_JAR:$JSON:$OKHTTP:$OKIO" \
+  -cp "$ANDROID_JAR:$JSON:$OKHTTP:$OKIO:$AXCP" \
   -d build/classes \
-  src/bd/desertfox/lightchat/*.kt build/gen/bd/desertfox/lightchat/R.java > build/kotlinc.log 2>&1
+  src/bd/desertfox/lightchat/*.kt build/gen/bd/desertfox/lightchat/R.java build/gen/androidx/*/R.java > build/kotlinc.log 2>&1
 if grep -q "error:" build/kotlinc.log; then
   echo "KOTLINC ERRORS:"; cat build/kotlinc.log; exit 1
 fi
@@ -86,7 +145,48 @@ echo "== jar =="
 jar cf build/app.jar -C build/classes .
 
 echo "== d8 =="
-$D8 --min-api 24 --lib $ANDROID_JAR --output build build/app.jar $STDLIB $OKHTTP $OKIO
+# Item 9 (fork): dex only the androidx classes the app actually reaches
+# (constant-pool closure from the compiled app classes) — the full
+# androidx.core jar would add ~1 MB of dead dex for classes never called.
+echo "== slim androidx =="
+python3 - "$AX_DIR" <<'PYAXSLIM'
+import zipfile, re, os, sys
+ax = sys.argv[1]
+def classrefs(data):
+    return set(m.group().decode() for m in re.finditer(rb"androidx/[A-Za-z0-9_/$]+", data))
+def jar_classes(jar):
+    z = zipfile.ZipFile(jar)
+    return {n[:-6]: z.read(n) for n in z.namelist() if n.endswith(".class")}
+universe = {}
+for n in ["recyclerview", "core", "customview"]:
+    universe.update(jar_classes(os.path.join(ax, n + ".jar")))
+app = jar_classes("build/app.jar")
+refs = set()
+for data in app.values():
+    for r in classrefs(data):
+        if r in universe: refs.add(r)
+seen = set(); frontier = list(refs)
+while frontier:
+    c = frontier.pop()
+    if c in seen or c not in universe: continue
+    seen.add(c)
+    for r in classrefs(universe[c]):
+        if r in universe and r not in seen: frontier.append(r)
+leak = [c for c in seen for r in classrefs(universe[c]) if r in universe and r not in seen]
+if leak: raise SystemExit("slim closure broken: " + ", ".join(leak[:5]))
+print("slim androidx: kept %d of %d classes" % (len(seen), len(universe)))
+for n in ["recyclerview", "core", "customview"]:
+    z = zipfile.ZipFile(os.path.join(ax, n + ".jar"))
+    with zipfile.ZipFile(os.path.join(ax, n + "-slim.jar"), "w", zipfile.ZIP_DEFLATED) as o:
+        for nm in z.namelist():
+            if nm.endswith(".class"):
+                if nm[:-6] in seen: o.writestr(nm, z.read(nm))
+            else: o.writestr(nm, z.read(nm))
+PYAXSLIM
+
+$D8 --min-api 24 --lib $ANDROID_JAR --output build build/app.jar $STDLIB $OKHTTP $OKIO \
+  $AX_DIR/recyclerview-slim.jar $AX_DIR/core-slim.jar $AX_DIR/customview-slim.jar \
+  $AX_DIR/collection.jar $AX_DIR/annotation.jar
 
 echo "== package =="
 cd build
