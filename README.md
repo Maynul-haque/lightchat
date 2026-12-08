@@ -1,6 +1,6 @@
 # LightChat
 
-A tiny, fast, ChatGPT-style AI chat client for Android. Bring your own API key and talk to any OpenAI-compatible provider — the whole app is about **3.9 MB**, built with zero third-party libraries.
+A tiny, fast, ChatGPT-style AI chat client for Android. Bring your own API key and talk to any OpenAI-compatible provider — the whole app is about **4 MB**, built with zero third-party libraries.
 
 ## Why LightChat
 
@@ -17,6 +17,9 @@ A tiny, fast, ChatGPT-style AI chat client for Android. Bring your own API key a
 - Message actions: copy, edit, regenerate; Retry clears the old error before retrying
 - Enter sends, Shift+Enter makes a new line
 - Selectable text everywhere
+- Wider reply bubble — long answers use nearly the full screen width
+- Auto context compression: when a chat crosses the context budget (Settings, default ~24k chars), older messages are folded into a background summary call; the first message and the last four stay verbatim, and a failed summary call falls back to the plain history. Set 0 to disable
+- Auto-retry on resume: a stream that died while the app was backgrounded is retried once when you come back
 
 **Files & attachments**
 - Attach files, images, or camera photos
@@ -40,6 +43,7 @@ A tiny, fast, ChatGPT-style AI chat client for Android. Bring your own API key a
 **Trust & debugging**
 - Crash-safe saves with corrupt-file backups
 - On-screen Logs screen with a shareable `debug.log` trace
+- Failed provider responses are not a dead end: the first 200 characters of an unparseable response body are logged to the trace
 
 ## Build
 
