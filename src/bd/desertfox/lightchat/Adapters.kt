@@ -69,20 +69,41 @@ object Ui {
                 android.content.res.Configuration.UI_MODE_NIGHT_NO
             else -> true
         }
+        // Modernisation: Material 3 surface colours on the same dark theme.
         if (dark) {
-            BG = 0xFF0A0A0A.toInt(); SURFACE = 0xFF151718.toInt(); SIDEBAR = 0xFF121415.toInt()
-            TEXT = 0xFFF3F4F6.toInt(); DIM = 0xFF8A8A8A.toInt(); BUBBLE = 0xFF1F2428.toInt()
-            BUBBLE_MINE = 0xFF1C3B33.toInt()
-            CODE_BG = 0xFF0D0D0D.toInt(); INLINE_CODE_BG = 0xFF202425.toInt()
-            INPUT_BG = 0xFF151718.toInt(); BORDER = 0xFF202425.toInt()
+            BG = 0xFF131218.toInt(); SURFACE = 0xFF1D1B20.toInt(); SIDEBAR = 0xFF17161B.toInt()
+            TEXT = 0xFFF3F4F6.toInt(); DIM = 0xFF9A929E.toInt(); BUBBLE = 0xFF26232B.toInt()
+            BUBBLE_MINE = 0xFF1E3A34.toInt()
+            CODE_BG = 0xFF17161C.toInt(); INLINE_CODE_BG = 0xFF2B2930.toInt()
+            INPUT_BG = 0xFF1D1B20.toInt(); BORDER = 0xFF2B2930.toInt()
         } else {
-            BG = 0xFFF5F5F5.toInt(); SURFACE = 0xFFFFFFFF.toInt(); SIDEBAR = 0xFFFFFFFF.toInt()
-            TEXT = 0xFF111827.toInt(); DIM = 0xFF6B7280.toInt(); BUBBLE = 0xFFE5E7EB.toInt()
-            BUBBLE_MINE = 0xFFB0DBD0.toInt()
-            CODE_BG = 0xFF1F2937.toInt(); INLINE_CODE_BG = 0xFFE5E7EB.toInt()
-            INPUT_BG = 0xFFFFFFFF.toInt(); BORDER = 0xFFE5E7EB.toInt()
+            BG = 0xFFFDFBFF.toInt(); SURFACE = 0xFFFFFFFF.toInt(); SIDEBAR = 0xFFFFFFFF.toInt()
+            TEXT = 0xFF1C1B1F.toInt(); DIM = 0xFF49454F.toInt(); BUBBLE = 0xFFECE6F0.toInt()
+            BUBBLE_MINE = 0xFFCDE8DE.toInt()
+            CODE_BG = 0xFF211F26.toInt(); INLINE_CODE_BG = 0xFFECE6F0.toInt()
+            INPUT_BG = 0xFFFFFFFF.toInt(); BORDER = 0xFFE5E1E9.toInt()
         }
         ACCENT = 0xFF10B981.toInt(); ACCENT_TEXT = 0xFF04241A.toInt(); ERROR = 0xFFDC2626.toInt()
+        // Modernisation: Material 3 dynamic colour on Android 12+ - the accent
+        // takes its hue from the system wallpaper. One WallpaperManager read
+        // per theme build, no new dependency; anything older or unavailable
+        // keeps the built-in emerald.
+        if (android.os.Build.VERSION.SDK_INT >= 31) {
+            try {
+                val wm = ctx.getSystemService(android.app.WallpaperManager::class.java)
+                val p = wm?.getWallpaperColors(android.app.WallpaperManager.FLAG_SYSTEM)
+                    ?.primaryColor
+                if (p != null) {
+                    val hsv = FloatArray(3)
+                    android.graphics.Color.colorToHSV(p.toArgb(), hsv)
+                    hsv[1] = if (dark) Math.min(hsv[1] + 0.15f, 0.6f)
+                             else Math.max(hsv[1] - 0.1f, 0.25f)
+                    hsv[2] = if (dark) Math.max(hsv[2], 0.72f) else Math.min(hsv[2], 0.55f)
+                    ACCENT = android.graphics.Color.HSVToColor(hsv)
+                    ACCENT_TEXT = if (dark) 0xFF101418.toInt() else 0xFFFFFFFF.toInt()
+                }
+            } catch (e: Exception) { /* keep the built-in accent */ }
+        }
     }
 
     fun dp(ctx: Context, n: Int): Int = Math.round(n * ctx.resources.displayMetrics.density)
@@ -275,14 +296,14 @@ class ChatAdapter(private val act: MainActivity, private val conv: Conversation)
         root.removeAllViews()
         val bubble = LinearLayout(act)
         bubble.orientation = LinearLayout.VERTICAL
-        bubble.background = Ui.round(Ui.BUBBLE_MINE, 16f)
+        bubble.background = Ui.round(Ui.BUBBLE_MINE, 20f)
         if (m.atts.isEmpty()) bubble.setPadding(Ui.dp(act, 14), Ui.dp(act, 9), Ui.dp(act, 14), Ui.dp(act, 9))
         else bubble.setPadding(Ui.dp(act, 6), Ui.dp(act, 6), Ui.dp(act, 6), Ui.dp(act, 6))
         for ((idx, a) in m.atts.withIndex()) {
             val v = attView(a)
             val lp = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-            if (idx > 0) lp.setMargins(0, Ui.dp(act, 6), 0, 0)
+            if (idx > 0) lp.setMargins(0, Ui.dp(act, 10), 0, 0)
             bubble.addView(v, lp)
         }
         if (m.content.isNotBlank()) {
@@ -389,7 +410,7 @@ class ChatAdapter(private val act: MainActivity, private val conv: Conversation)
         // tint (Ui.BUBBLE_MINE) so the two read apart at a glance.
         val bubble = LinearLayout(act)
         bubble.orientation = LinearLayout.VERTICAL
-        bubble.background = Ui.round(Ui.BUBBLE, 16f)
+        bubble.background = Ui.round(Ui.BUBBLE, 20f)
         bubble.setPadding(Ui.dp(act, 14), Ui.dp(act, 9), Ui.dp(act, 14), Ui.dp(act, 9))
 
         val blocks = blockCache[m]?.takeIf { it.first == m.content }?.second

@@ -89,6 +89,7 @@ class SettingsActivity : Activity() {
         themeChip(chips, "System", "system")
         root.addView(chips)
 
+        section("Chat")
         section("System prompt")
         sysEt = EditText(this)
         sysEt.setText(Store.settings.systemPrompt)
@@ -160,8 +161,49 @@ class SettingsActivity : Activity() {
                 }
             }.start()
         })
+        val qualities = arrayOf("original", "high", "balanced", "small")
+        fun qualityLabel(v: String) = when (v) {
+            "original" -> "Image quality: Original (no re-encode)"
+            "high" -> "Image quality: High (2048px, 90%)"
+            "balanced" -> "Image quality: Balanced (1568px, 85%)"
+            else -> "Image quality: Small (1024px, 70%)"
+        }
+        val qBtn = rowBtnLike()
+        qBtn.text = qualityLabel(Store.settings.imageQuality)
+        qBtn.setOnClickListener {
+            val i = (qualities.indexOf(Store.settings.imageQuality) + 1) % qualities.size
+            Store.settings.imageQuality = qualities[i]
+            Store.save()
+            qBtn.text = qualityLabel(qualities[i])
+        }
+        root.addView(qBtn, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        root.addView(Ui.tv(this, "Applies to images picked or photographed from now on. Balanced keeps uploads light for vision models.", 12f, Ui.DIM))
+
+        // Wishlist item 34: the auto-compression budget, in characters. The
+        // 80%-of-context-window rule the big agents use, emulated: the free
+        // providers never expose the real window, so a character budget is
+        // the honest approximation. 0 turns compression off entirely.
+        var compBtn: Button? = null
+        fun compLabel() = "Compression budget: " +
+            (if (Store.settings.compBudgetChars == 0) "off"
+             else Store.settings.compBudgetChars.toString() + " chars")
+        compBtn = rowBtn(compLabel()) {
+            keyDialog("Compression budget in characters (0 = off)",
+                Store.settings.compBudgetChars.toString()) { v ->
+                val n = v.toIntOrNull() ?: 0
+                Store.settings.compBudgetChars = n.coerceIn(0, 200_000)
+                Store.save()
+                compBtn?.text = compLabel()
+            }
+        }
+        root.addView(compBtn, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        root.addView(Ui.tv(this, "When a chat's history crosses this budget, older turns fold into one summary (the first message and the newest 4 stay verbatim). Default 24000 \u2248 80% of an 8k-token window.", 12f, Ui.DIM))
+
+        // Tidy-up: power-user toggles grouped under Advanced.
         // v1.2.4 item 18: tool calling on/off.
-        section("Tools")
+        section("Advanced")
         val toolsBtn = Button(this)
         toolsBtn.textSize = 14f
         toolsBtn.setTextColor(Ui.TEXT)
@@ -183,7 +225,7 @@ class SettingsActivity : Activity() {
         root.addView(toolsBtn, tlp)
 
         // v1.3.0 wishlist item 1: search providers, date filter, credentials.
-        section("Web search")
+        section("Search")
         val providers = arrayOf("auto", "ddg", "brave", "tavily", "serper", "exa")
         fun provLabel(v: String) = when (v) {
             "auto" -> "Search provider: Auto (keys first, then DuckDuckGo)"
@@ -327,47 +369,6 @@ class SettingsActivity : Activity() {
 
         // v1.3.0 wishlist item 7: image compression choice.
         section("Images")
-        val qualities = arrayOf("original", "high", "balanced", "small")
-        fun qualityLabel(v: String) = when (v) {
-            "original" -> "Image quality: Original (no re-encode)"
-            "high" -> "Image quality: High (2048px, 90%)"
-            "balanced" -> "Image quality: Balanced (1568px, 85%)"
-            else -> "Image quality: Small (1024px, 70%)"
-        }
-        val qBtn = rowBtnLike()
-        qBtn.text = qualityLabel(Store.settings.imageQuality)
-        qBtn.setOnClickListener {
-            val i = (qualities.indexOf(Store.settings.imageQuality) + 1) % qualities.size
-            Store.settings.imageQuality = qualities[i]
-            Store.save()
-            qBtn.text = qualityLabel(qualities[i])
-        }
-        root.addView(qBtn, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        root.addView(Ui.tv(this, "Applies to images picked or photographed from now on. Balanced keeps uploads light for vision models.", 12f, Ui.DIM))
-
-        // Wishlist item 34: the auto-compression budget, in characters. The
-        // 80%-of-context-window rule the big agents use, emulated: the free
-        // providers never expose the real window, so a character budget is
-        // the honest approximation. 0 turns compression off entirely.
-        section("Context compression")
-        var compBtn: Button? = null
-        fun compLabel() = "Compression budget: " +
-            (if (Store.settings.compBudgetChars == 0) "off"
-             else Store.settings.compBudgetChars.toString() + " chars")
-        compBtn = rowBtn(compLabel()) {
-            keyDialog("Compression budget in characters (0 = off)",
-                Store.settings.compBudgetChars.toString()) { v ->
-                val n = v.toIntOrNull() ?: 0
-                Store.settings.compBudgetChars = n.coerceIn(0, 200_000)
-                Store.save()
-                compBtn?.text = compLabel()
-            }
-        }
-        root.addView(compBtn, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        root.addView(Ui.tv(this, "When a chat's history crosses this budget, older turns fold into one summary (the first message and the newest 4 stay verbatim). Default 24000 \u2248 80% of an 8k-token window.", 12f, Ui.DIM))
-
         section("Backup")
         root.addView(rowBtn("Export everything to a file") {
             val name = "lightchat-backup-" +
@@ -384,6 +385,21 @@ class SettingsActivity : Activity() {
             i.type = "*/*"
             startActivityForResult(i, reqImport)
         })
+
+        // Tidy-up: the sidebar keeps chats, folders, search and new-chat
+        // only - these screens open from Settings now.
+        section("Screens")
+        for (pair in arrayOf(
+            "Routing" to RoutingActivity::class.java,
+            "Analytics" to AnalyticsActivity::class.java,
+            "Providers" to ProvidersActivity::class.java,
+            "Memory (MemKit)" to MemoryActivity::class.java,
+            "Logs" to LogsActivity::class.java)) {
+            val cls = pair.second
+            root.addView(rowBtn("Open " + pair.first) {
+                startActivity(Intent(this, cls))
+            })
+        }
 
         section("About")
         root.addView(Ui.tv(this, "LightChat " + BuildInfo.VERSION_NAME, 14f, Ui.TEXT))

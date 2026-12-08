@@ -609,57 +609,16 @@ internal var pendingFolderId = ""
         sidebarPanel.addView(chatsList, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
-        val routeBtn = sideButton("Routing")
-        routeBtn.setOnClickListener {
-            closeSidebar()
-            startActivity(android.content.Intent(this, RoutingActivity::class.java))
-        }
-        sidebarPanel.addView(routeBtn, bottomButtonLp())
-        val anBtn = sideButton("Analytics")
-        anBtn.setOnClickListener {
-            closeSidebar()
-            startActivity(android.content.Intent(this, AnalyticsActivity::class.java))
-        }
-        sidebarPanel.addView(anBtn, bottomButtonLp())
-        val provBtn = sideButton("Providers")
-        provBtn.setOnClickListener {
-            closeSidebar()
-            startActivity(android.content.Intent(this, ProvidersActivity::class.java))
-        }
-        sidebarPanel.addView(provBtn, bottomButtonLp())
-        // v1.2.1: the model catalog moved here from the bottom bar.
-        val modelsBtn = sideButton("Models")
-        modelsBtn.setOnClickListener {
-            closeSidebar()
-            startActivity(android.content.Intent(this, ModelsActivity::class.java))
-        }
-        sidebarPanel.addView(modelsBtn, bottomButtonLp())
-        // Wishlist item 10: the persistent-memory screen.
-        val memBtn = sideButton("Memory")
-        memBtn.setOnClickListener {
-            closeSidebar()
-            startActivity(android.content.Intent(this, MemoryActivity::class.java))
-        }
-        sidebarPanel.addView(memBtn, bottomButtonLp())
-        val logRow = LinearLayout(this)
-        logRow.orientation = LinearLayout.HORIZONTAL
-        logRow.gravity = Gravity.CENTER_VERTICAL
-        val logBtn = sideButton("Logs")
-        logBtn.setOnClickListener {
-            closeSidebar()
-            startActivity(android.content.Intent(this, LogsActivity::class.java))
-        }
-        logRow.addView(logBtn, LinearLayout.LayoutParams(
-            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        // v1.2.2: the settings gear sits beside Logs, bottom right of the sidebar.
-        val gear = Ui.tv(this, "⚙", 22f, Ui.TEXT)
+        // Tidy-up: the sidebar keeps chats, folders, search and new-chat
+        // only. Routing, Analytics, Providers, Models, Memory and Logs open
+        // from Settings (Screens section) and the bottom bar now.
+        val gear = Ui.tv(this, "\u2699", 22f, Ui.TEXT)
         gear.setPadding(Ui.dp(this, 14), Ui.dp(this, 10), Ui.dp(this, 20), Ui.dp(this, 10))
         gear.setOnClickListener {
             closeSidebar()
             startActivity(android.content.Intent(this, SettingsActivity::class.java))
         }
-        logRow.addView(gear)
-        sidebarPanel.addView(logRow, bottomButtonLp())
+        sidebarPanel.addView(gear, bottomButtonLp())
 
         sidebarPanel.translationX = -panelWidth.toFloat()
     }
