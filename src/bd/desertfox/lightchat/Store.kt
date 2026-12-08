@@ -311,9 +311,23 @@ object Store {
                 for (snapTry in 0 until 3) {
                     try {
                         chatSnap = chats.map { c ->
-                            Conversation(c.id, c.title, c.providerId, c.modelId, c.createdAt, c.updatedAt,
-                                c.messages.map { m -> Msg(m.role, m.content, m.ts, m.tokens, ArrayList(m.atts)) }.toMutableList(),
-                                c.folderId)
+                            // v1.3.2: the snapshot must carry EVERY persisted
+                            // field. The v1.3.1 snapshot dropped srcs (web-search
+                            // citations), queued (offline outbox) and pinned, so
+                            // any save while those were set wiped them after a
+                            // restart. Wishlist item 34 adds the comp fields.
+                            val cc = Conversation(c.id, c.title, c.providerId, c.modelId,
+                                c.createdAt, c.updatedAt,
+                                c.messages.map { m ->
+                                    val mm = Msg(m.role, m.content, m.ts, m.tokens, ArrayList(m.atts))
+                                    mm.srcs.addAll(m.srcs)
+                                    mm.queued = m.queued
+                                    mm
+                                }.toMutableList(),
+                                c.folderId, c.pinned)
+                            cc.compSummary = c.compSummary
+                            cc.compThrough = c.compThrough
+                            cc
                         }
                         break
                     } catch (e: ConcurrentModificationException) {

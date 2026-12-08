@@ -293,6 +293,28 @@ class SettingsActivity : Activity() {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         root.addView(Ui.tv(this, "Applies to images picked or photographed from now on. Balanced keeps uploads light for vision models.", 12f, Ui.DIM))
 
+        // Wishlist item 34: the auto-compression budget, in characters. The
+        // 80%-of-context-window rule the big agents use, emulated: the free
+        // providers never expose the real window, so a character budget is
+        // the honest approximation. 0 turns compression off entirely.
+        section("Context compression")
+        var compBtn: Button? = null
+        fun compLabel() = "Compression budget: " +
+            (if (Store.settings.compBudgetChars == 0) "off"
+             else Store.settings.compBudgetChars.toString() + " chars")
+        compBtn = rowBtn(compLabel()) {
+            keyDialog("Compression budget in characters (0 = off)",
+                Store.settings.compBudgetChars.toString()) { v ->
+                val n = v.toIntOrNull() ?: 0
+                Store.settings.compBudgetChars = n.coerceIn(0, 200_000)
+                Store.save()
+                compBtn?.text = compLabel()
+            }
+        }
+        root.addView(compBtn, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        root.addView(Ui.tv(this, "When a chat's history crosses this budget, older turns fold into one summary (the first message and the newest 4 stay verbatim). Default 24000 \u2248 80% of an 8k-token window.", 12f, Ui.DIM))
+
         section("Backup")
         root.addView(rowBtn("Export everything to a file") {
             val name = "lightchat-backup-" +

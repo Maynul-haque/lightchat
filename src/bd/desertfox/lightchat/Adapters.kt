@@ -358,9 +358,10 @@ class ChatAdapter(private val act: MainActivity, private val conv: Conversation)
         }
         root.removeAllViews()
 
-        // Wishlist item 6: Messenger-style bubbles — the reply now sits in
-        // its own rounded bubble, left-aligned with a right margin mirroring
-        // the sender bubble's 56 dp; the sender side took the faint emerald
+        // Wishlist item 6: Messenger-style bubbles — the reply sits in its
+        // own rounded bubble, left-aligned. Wishlist item 32: the reply side
+        // is wider — a 24 dp right margin (the sender keeps 56 dp) gives long
+        // replies more room; the sender side took the faint emerald
         // tint (Ui.BUBBLE_MINE) so the two read apart at a glance.
         val bubble = LinearLayout(act)
         bubble.orientation = LinearLayout.VERTICAL
@@ -427,7 +428,10 @@ class ChatAdapter(private val act: MainActivity, private val conv: Conversation)
         if (bubble.childCount > 0) {
             val blp = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-            blp.marginEnd = Ui.dp(act, 56)
+            // Wishlist item 32: 56 dp mirrored the sender's margin and
+            // wasted a third of the row on long replies — 24 dp keeps a
+            // gutter but gives the reply the room back.
+            blp.marginEnd = Ui.dp(act, 24)
             root.addView(bubble, blp)
             bubble.setOnLongClickListener { act.messageMenu(m); true }
         }

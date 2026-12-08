@@ -223,6 +223,7 @@ object ChatClient {
         TraceLog.log("net", "stream start provider=" + p.name + " model=" + model +
             " history=" + history.size + (if (responses) " mode=responses" else ""))
         var sawFirstChunk = false
+        var lastEvent = ""
         var resp: Response? = null
         var firstMs = STREAM_DEADLINE_MS
         val sb = StringBuilder()
@@ -276,8 +277,11 @@ object ChatClient {
                 // answer a plain JSON completion. Serve that as one delta
                 // instead of dying with "invalid response".
                 if ((r.header("Content-Type") ?: "").contains("application/json")) {
+                    // Wishlist item 33: the raw 200 body is kept outside the
+                    // parse try so an unparseable one can be logged below.
+                    val rawBody = try { bodyText(r, MAX_BODY) } catch (e: Exception) { "" }
                     try {
-                        val j = JSONObject(bodyText(r, MAX_BODY))
+                        val j = JSONObject(rawBody)
                         val jerr = j.optJSONObject("error")
                         if (jerr != null) {
                             val m = jerr.optString("message").ifEmpty { jerr.optString("code", "error") }
@@ -309,7 +313,13 @@ object ChatClient {
                         val us = j.optJSONObject("usage")
                         if (us != null) { val t = us.optInt("total_tokens", -1); if (t > 0) tokens = t }
                         }
-                    } catch (e: Exception) {}
+                    } catch (e: Exception) {
+                        // Wishlist item 33: an unparseable 200 body is logged
+                        // (first 200 chars) so the provider's junk is visible
+                        // in the trace instead of vanishing into a dead end.
+                        if (rawBody.isNotBlank())
+                            TraceLog.log("net", "unparseable 200 body: " + rawBody.take(200))
+                    }
                     if (sb.isBlank()) { onError("Invalid response from provider", ""); return }
                     TraceLog.log("net", "stream done (json body) tokens=" + tokens + " chars=" + sb.length)
                     onDone(sb.toString(), tokens)
@@ -349,13 +359,19 @@ object ChatClient {
                         event = p
                     }
                     val payload = event
+                    lastEvent = event
                     if (!sawFirstChunk) {
                         sawFirstChunk = true
                         TraceLog.log("net", "stream first chunk")
                         try { source.timeout().timeout(if (responses) RESP_IDLE_MS else READ_MS, TimeUnit.MILLISECONDS) } catch (e: Exception) {}
                         try { call.timeout().timeout(if (responses) RESP_IDLE_MS else READ_MS, TimeUnit.MILLISECONDS) } catch (e: Exception) {}
                     }
-                    val j = try { JSONObject(payload) } catch (e: Exception) { continue }
+                    // Wishlist item 33: an event the JSON parser rejects is
+                    // logged (first 200 chars) instead of vanishing silently.
+                    val j = try { JSONObject(payload) } catch (e: Exception) {
+                        TraceLog.log("net", "unparseable event: " + payload.take(200))
+                        continue
+                    }
                     val err = j.optJSONObject("error")
                     if (err != null) {
                         failed = true
@@ -470,7 +486,10 @@ object ChatClient {
                     sb.append(hEnd)
                     onDelta(hEnd.toString())
                 }
-                if (sb.isBlank()) { onError("Invalid response from provider", ""); return }
+                if (sb.isBlank()) {
+                    TraceLog.log("net", "stream empty — last event: " + lastEvent.take(200))
+                    onError("Invalid response from provider", ""); return
+                }
                 TraceLog.log("net", "stream done tokens=" + tokens + " chars=" + sb.length)
                 onDone(sb.toString(), tokens)
             } else {
@@ -686,6 +705,27 @@ object ChatClient {
             })
         if (!latch.await(150, java.util.concurrent.TimeUnit.SECONDS)) err = "no response in 150s"
         return Pair(sb.toString(), err)
+    }
+
+    /** Wishlist item 34: one blocking summary call for context compression.
+     *  Reuses the full streaming machinery (provider handling, codex mode,
+     *  timeouts); returns null on ANY failure so the caller falls back to the
+     *  plain history — nothing is lost. Call from a worker thread. */
+    fun summarize(p: Provider, model: String, history: List<Msg>, prev: CompKit.State?): String? {
+        val flag = StopFlag()
+        var out: String? = null
+        try {
+            streamChat(p, model, "You compress chat history. Reply with the summary text only.",
+                listOf(Msg("user", CompKit.summarizePrompt(history, prev), System.currentTimeMillis())),
+                flag, onDelta = {},
+                onDone = { full, _ -> out = full.trim() },
+                onError = { _, _ -> out = null })
+        } catch (e: Exception) {
+            TraceLog.log("net", "compaction summary error: " + e.javaClass.simpleName +
+                ": " + (e.message ?: ""))
+            return null
+        }
+        return out?.takeIf { it.isNotBlank() }?.take(CompKit.SUMMARY_CAP)
     }
 
     /** Strict probe: a real non-empty reply passes; 429 passes (proves entitlement).

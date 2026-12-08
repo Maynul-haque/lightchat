@@ -7,8 +7,8 @@ import org.json.JSONObject
  *  build.sh must be kept in sync (aapt2 link --version-code/--version-name);
  *  ChatClient.USER_AGENT and the Settings About line read this constant. */
 object BuildInfo {
-    const val VERSION_NAME = "1.3.1"
-    const val VERSION_CODE = 34
+    const val VERSION_NAME = "1.3.2"
+    const val VERSION_CODE = 35
 }
 
 class Provider(
@@ -256,7 +256,12 @@ class Conversation(
     val messages: MutableList<Msg> = ArrayList(),
     var folderId: String = "",
     /** v1.2.10 item 2: pinned chats hold a section at the top of the sidebar. */
-    var pinned: Boolean = false
+    var pinned: Boolean = false,
+    /** Wishlist item 34: rolling context-compression state. compSummary is
+     *  the latest LLM summary of the older turns; compThrough is how many
+     *  leading chat messages it covers (-1 = no summary yet). */
+    var compSummary: String = "",
+    var compThrough: Int = -1
 ) {
     fun toJson(): JSONObject {
         val o = JSONObject()
@@ -268,6 +273,10 @@ class Conversation(
         o.put("updatedAt", updatedAt)
         o.put("folderId", folderId)
         o.put("pinned", pinned)
+        // Wishlist item 34: compaction state — written only when set, so
+        // old chats.json files and fresh chats stay byte-identical in shape.
+        if (compSummary.isNotEmpty()) o.put("compSummary", compSummary)
+        if (compThrough >= 0) o.put("compThrough", compThrough)
         val a = JSONArray()
         // P1-7: blank assistant placeholders (streaming that never produced
         // text, or a stream interrupted before any text) are never persisted.
@@ -293,6 +302,9 @@ class Conversation(
             c.folderId = j.optString("folderId", "")
             // v1.2.10 item 2: old chats.json files have no "pinned" — false.
             c.pinned = j.optBoolean("pinned", false)
+            // Wishlist item 34: old chats.json files have no compaction state.
+            c.compSummary = j.optString("compSummary", "")
+            c.compThrough = j.optInt("compThrough", -1)
             return c
         }
     }
@@ -373,7 +385,11 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
                 /** v1.3.0 wishlist item 7: image compression before send —
                  *  "original", "high", "balanced" (default, the old behaviour)
                  *  or "small". */
-                    var imageQuality: String = "balanced") {
+                    var imageQuality: String = "balanced",
+                /** Wishlist item 34: auto context compression fires when the
+                 *  chat history crosses this many characters (~80% of an
+                 *  assumed 8k-token window); 0 = compression off. */
+                var compBudgetChars: Int = CompKit.DEFAULT_BUDGET) {
     /** Wishlist item 8: HTTPS on the LAN server (self-signed cert). */
     var serverTls: Boolean = false
     /** Wishlist item 8: per-client LAN-server keys; the unified key stays
@@ -403,6 +419,7 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
         .put("searchSearxKey", searchSearxKey)
         .put("searchDateFilter", searchDateFilter)
         .put("imageQuality", imageQuality)
+        .put("compBudgetChars", compBudgetChars)
         .put("serverTls", serverTls)
         .put("clientKeys", JSONArray().apply {
             for (k in clientKeys) put(k.toJson())
@@ -442,6 +459,8 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
             j.optString("searchSearxKey", ""),
             j.optString("searchDateFilter", ""),
             j.optString("imageQuality", "balanced")).apply {
+            // Wishlist item 34: old config.json files have no budget — default.
+            compBudgetChars = j.optInt("compBudgetChars", CompKit.DEFAULT_BUDGET)
             serverTls = j.optBoolean("serverTls", false)
             clientKeys = ArrayList()
             val ka = j.optJSONArray("clientKeys")

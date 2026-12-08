@@ -59,6 +59,11 @@ class MainActivity : Activity() {
     private var conv: Conversation? = null
     private var chatAdapter: ChatAdapter? = null
     private var flag: StopFlag? = null
+    // Wishlist item 35: a stream that died while the app was away retries
+    // ONCE when the user comes back — Android freezes background processes
+    // and kills the socket (v1.3.1 TRACE: "Software caused connection abort").
+    private var paused = false
+    private var autoRetryPending = false
     // v0.6.0 (Batch B): sidebar search query; "" = show date-grouped list.
     private var sidebarQuery = ""
     // v0.6.0: collapsed folder ids (in-memory); folder for the next new chat.
@@ -1579,6 +1584,45 @@ class MainActivity : Activity() {
                     }
                 }
             }
+            // Wishlist item 34: auto context compression. When the chat's
+            // history crosses the character budget (Settings), the older turns
+            // fold into ONE summary call; the first user message and the last
+            // 4 stay verbatim and the summary rides in the system prompt. A
+            // failed summary call falls back to the plain history — nothing
+            // is lost, the per-request trim below still applies.
+            var sendHistory = history
+            var compSys = ""
+            try {
+                val budget = Store.settings.compBudgetChars
+                if (CompKit.overBudget(history, budget)) {
+                    val st = if (c.compSummary.isBlank()) null
+                             else CompKit.State(c.compSummary, c.compThrough)
+                    if (CompKit.needsSummary(history, st, budget)) {
+                        val t0 = System.currentTimeMillis()
+                        val sum = ChatClient.summarize(p, model, history, st)
+                        if (sum != null) {
+                            c.compSummary = sum
+                            c.compThrough = CompKit.coveredThrough(history)
+                            Store.touch(c)
+                            Store.saveChats()
+                            TraceLog.log("app", "compaction: summary " + sum.length +
+                                " chars in " + (System.currentTimeMillis() - t0) + " ms")
+                        } else {
+                            TraceLog.log("app", "compaction: summary call failed — sending plain history")
+                        }
+                    }
+                    val eff = if (c.compSummary.isBlank()) null
+                              else CompKit.State(c.compSummary, c.compThrough)
+                    if (eff != null && eff.through >= 0) {
+                        compSys = CompKit.summaryBlock(eff.summary)
+                        sendHistory = CompKit.keptMsgs(history)
+                        TraceLog.log("app", "compaction: sending " + sendHistory.size +
+                            " msgs of " + history.size + " (budget " + budget + ")")
+                    }
+                }
+            } catch (e: Exception) {
+                TraceLog.log("app", "compaction error: " + e.javaClass.simpleName)
+            }
             // P0-1: the delta piece used to be ignored (onDelta = { scheduleUi() }),
             // so the placeholder stayed blank until the whole reply arrived.
             // Append each piece on the UI thread, then repaint only the last row.
@@ -1612,9 +1656,9 @@ class MainActivity : Activity() {
                 // the model to answer from the results it already has, so the
                 // loop always ends in an answer, not in a round-cap error.
                 val lastRound = defs != null && rounds >= ToolKit.MAX_ROUNDS
-                val sys = system + (if (promptMode) ToolKit.promptBlock() else "") +
+                val sys = system + compSys + (if (promptMode) ToolKit.promptBlock() else "") +
                     (if (lastRound) ToolKit.finalNudge() else "")
-                ChatClient.streamAuto(p, model, Store.settings.autoFailover, sys, history, f,
+                ChatClient.streamAuto(p, model, Store.settings.autoFailover, sys, sendHistory, f,
                     tools = if (lastRound) null else defs, tail = tail,
                     promptTools = promptMode, allowPages = allowPages,
                     onDelta = { piece ->
@@ -1742,6 +1786,9 @@ class MainActivity : Activity() {
 
     private fun failStream(msg: String, partial: String = "") {
         Store.log("chat error — " + msg)
+        // Wishlist item 35: died while the user was away — remember it so
+        // onResume can retry ONCE when they come back.
+        if (paused) autoRetryPending = true
         val shown = friendlyChatError(msg)
         val c = conv ?: return
         flag = null
@@ -1901,6 +1948,8 @@ class MainActivity : Activity() {
             recreate()
             return
         }
+        val wasPaused = paused
+        paused = false
         TraceLog.log("app", "onResume")
         refreshSidebar()
         chatAdapter?.notifyDataSetChanged()
@@ -1909,10 +1958,17 @@ class MainActivity : Activity() {
         // the app is back in front with a working network.
         netUp = netUp()
         if (netUp) flushOutbox()
+        // Wishlist item 35: the stream died while we were away — one silent
+        // retry now that the user is back and the process is foregrounded.
+        if (wasPaused && autoRetryPending && !isStreaming() && netUp) {
+            autoRetryPending = false
+            if (conv?.messages?.lastOrNull()?.role == "error") retryLast()
+        }
     }
 
     override fun onPause() {
         super.onPause()
+        paused = true
         Store.saveNow()
     }
 }
