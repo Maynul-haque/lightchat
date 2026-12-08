@@ -8,7 +8,7 @@ import org.json.JSONObject
  *  ChatClient.USER_AGENT and the Settings About line read this constant. */
 object BuildInfo {
     const val VERSION_NAME = "1.3.5"
-    const val VERSION_CODE = 38
+    const val VERSION_CODE = 39
 }
 
 class Provider(

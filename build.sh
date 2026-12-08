@@ -141,6 +141,15 @@ if grep -q "error:" build/kotlinc.log; then
 fi
 cat build/kotlinc.log
 
+# Item 9 (fork): kotlinc only READS .java sources for symbol resolution, it
+# never emits their .class files. The R classes (app + per-androidx-package)
+# must exist in the dex at runtime — the androidx library code loads its own
+# R$styleable. Compile them with javac into the same classes dir.
+echo "== javac R =="
+$JAVA_HOME/bin/javac -nowarn -classpath $ANDROID_JAR -d build/classes \
+  build/gen/bd/desertfox/lightchat/R.java build/gen/androidx/*/R.java \
+  > build/javac.log 2>&1 || { echo "JAVAC ERRORS:"; cat build/javac.log; exit 1; }
+
 echo "== jar =="
 jar cf build/app.jar -C build/classes .
 
