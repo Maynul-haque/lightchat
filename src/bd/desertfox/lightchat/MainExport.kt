@@ -1,0 +1,130 @@
+package bd.desertfox.lightchat
+
+import android.app.Activity
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.text.TextUtils
+import android.util.TypedValue
+import android.view.Gravity
+import org.json.JSONArray
+import android.view.View
+import android.view.ViewGroup
+import android.view.inputmethod.InputMethodManager
+import android.widget.Button
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ListView
+import android.widget.TextView
+import android.widget.Toolbar
+import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.recyclerview.widget.RecyclerView
+/* Item 8: MainActivity split — export. Pure structure move, no behaviour
+ * change: these are the same method bodies as extension functions on
+ * MainActivity so every private member stays reachable via `internal`. */
+
+internal fun MainActivity.exportMenu(c: Conversation) {
+    Dialogs.beautify(android.app.AlertDialog.Builder(this)
+        .setTitle("Export \"" + c.title.ifBlank { "(untitled)" } + "\" as…")
+        .setItems(arrayOf("Markdown (.md)", "PDF")) { _, w ->
+            if (w == 0) exportChatMarkdown(c) else exportChatPdf(c)
+        }
+        .setNegativeButton("Cancel", null).show())
+}
+
+/** v1.2.10 item 2: the whole chat as a .md file in Downloads. */
+internal fun MainActivity.exportChatMarkdown(c: Conversation) {
+    try {
+        val name = System.currentTimeMillis().toString() + "_" +
+            ChatExport.slug(c.title) + ".md"
+        val f = java.io.File(OutputKit.downloadsDir(this), name)
+        f.writeText(ChatExport.markdown(c, java.util.Date()))
+        Ui.toast(this, "Saved " + f.name)
+        Store.log("chat exported: " + f.name + " " + Attachments.sizeLabel(f.length()))
+    } catch (e: Exception) { Ui.toast(this, "Export failed: " + e.message) }
+}
+
+/** v1.2.10 item 2: the whole chat as a paginated PDF (built-in
+ *  PdfDocument, no library — the app stays lightweight). Long messages
+ *  continue line-by-line across pages instead of being clipped. */
+internal fun MainActivity.exportChatPdf(c: Conversation) {
+    try {
+        val W = 595; val H = 842; val M = 40f
+        val doc = android.graphics.pdf.PdfDocument()
+        var pageNo = 0
+        var page: android.graphics.pdf.PdfDocument.Page? = null
+        var canvas: android.graphics.Canvas? = null
+        var y = 0f
+        fun newPage() {
+            page?.let { doc.finishPage(it) }
+            pageNo++
+            page = doc.startPage(
+                android.graphics.pdf.PdfDocument.PageInfo.Builder(W, H, pageNo).create())
+            canvas = page!!.canvas
+            y = M
+        }
+        val tp = android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+        fun place(text: String, bold: Boolean, size: Float, color: Int, gap: Float) {
+            if (text.isEmpty()) return
+            tp.typeface = if (bold) android.graphics.Typeface.DEFAULT_BOLD
+                else android.graphics.Typeface.DEFAULT
+            tp.textSize = size
+            tp.color = color
+            val sl = android.text.StaticLayout.Builder
+                .obtain(text, 0, text.length, tp, (W - 2 * M).toInt())
+                .setAlignment(android.text.Layout.Alignment.ALIGN_NORMAL)
+                .setLineSpacing(2f, 1.0f).build()
+            var line = 0
+            while (line < sl.lineCount) {
+                if (page == null || y > H - M - 12f) newPage()
+                var fit = 1
+                while (line + fit < sl.lineCount &&
+                    y + (sl.getLineBottom(line + fit) - sl.getLineTop(line)) <= H - M) fit++
+                val top = sl.getLineTop(line)
+                val bottom = sl.getLineBottom(line + fit - 1)
+                canvas!!.save()
+                canvas!!.translate(M, y - top)
+                canvas!!.clipRect(0f, top.toFloat(), (W - 2 * M).toFloat(), bottom.toFloat())
+                sl.draw(canvas)
+                canvas!!.restore()
+                y += (bottom - top) + 4f
+                line += fit
+            }
+            y += gap
+        }
+        place(c.title.ifBlank { "Chat" }, true, 14f, 0xFF111111.toInt(), 10f)
+        val stamp = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US)
+            .format(java.util.Date())
+        place("Exported " + stamp +
+            (if (c.modelId.isNotBlank()) " · model " + c.modelId else ""),
+            false, 9f, 0xFF666666.toInt(), 12f)
+        for (m in c.messages) {
+            if (m.content.isBlank()) continue
+            when (m.role) {
+                "user" -> { place("You", true, 10f, 0xFF111111.toInt(), 2f)
+                    place(m.content, false, 10f, 0xFF222222.toInt(), 8f) }
+                "assistant" -> { place("Assistant", true, 10f, 0xFF111111.toInt(), 2f)
+                    place(m.content, false, 10f, 0xFF222222.toInt(), 8f) }
+                else -> place(m.content, false, 9f, 0xFF888888.toInt(), 6f)
+            }
+        }
+        doc.finishPage(page!!)
+        val name = System.currentTimeMillis().toString() + "_" +
+            ChatExport.slug(c.title) + ".pdf"
+        val f = java.io.File(OutputKit.downloadsDir(this), name)
+        f.outputStream().use { doc.writeTo(it) }
+        doc.close()
+        Ui.toast(this, "Saved " + f.name)
+        Store.log("chat exported: " + f.name + " " + Attachments.sizeLabel(f.length()))
+    } catch (e: Exception) { Ui.toast(this, "Export failed: " + e.message) }
+}
+
+/** Move a chat into a folder (or back to unfiled). No reordering: the
+ *  chat keeps its place in the list. */

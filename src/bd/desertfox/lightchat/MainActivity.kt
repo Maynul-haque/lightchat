@@ -38,7 +38,7 @@ class MainActivity : Activity() {
     private val searchHits = ArrayList<Int>()
     private var searchIdx = -1
     private lateinit var emptyState: LinearLayout
-    private lateinit var input: EditText
+internal lateinit var input: EditText
     private lateinit var sendBtn: TextView
     private lateinit var searchBtn: GlobeIcon
     // Batch C: manual web search — on for one message only, default off.
@@ -52,15 +52,15 @@ class MainActivity : Activity() {
     /** Shown in the model selector after a reply served by a switched-away
      *  model, until the user picks again or the next reply needs no switch. */
     private var activeModelNote: String? = null
-    private lateinit var scrim: View
-    private lateinit var sidebarPanel: LinearLayout
-    private lateinit var chatsList: ListView
+internal lateinit var scrim: View
+internal lateinit var sidebarPanel: LinearLayout
+internal lateinit var chatsList: ListView
     // v0.5.1: nullable — the chatList scroll listener is registered before
     // this view is created in buildUi(), so the listener must never assume
     // it is initialised (UninitializedPropertyAccessException on launch).
     private var scrollDownBtn: TextView? = null
 
-    private var conv: Conversation? = null
+internal var conv: Conversation? = null
     private var chatAdapter: ChatAdapter? = null
     private var flag: StopFlag? = null
     // Wishlist item 35: a stream that died while the app was away retries
@@ -69,10 +69,10 @@ class MainActivity : Activity() {
     private var paused = false
     private var autoRetryPending = false
     // v0.6.0 (Batch B): sidebar search query; "" = show date-grouped list.
-    private var sidebarQuery = ""
+internal var sidebarQuery = ""
     // v0.6.0: collapsed folder ids (in-memory); folder for the next new chat.
-    private val collapsedFolders = HashSet<String>()
-    private var pendingFolderId = ""
+internal val collapsedFolders = HashSet<String>()
+internal var pendingFolderId = ""
 
     private val uiHandler = Handler(Looper.getMainLooper())
     private var lastPaint = 0L
@@ -664,27 +664,6 @@ class MainActivity : Activity() {
         sidebarPanel.translationX = -panelWidth.toFloat()
     }
 
-    private fun sideButton(label: String): Button {
-        val b = Button(this)
-        b.text = label
-        b.textSize = 15f
-        b.setTextColor(Ui.TEXT)
-        b.gravity = Gravity.START or Gravity.CENTER_VERTICAL
-        b.background = null
-        b.isAllCaps = false
-        b.setPadding(Ui.dp(this, 20), Ui.dp(this, 12), Ui.dp(this, 12), Ui.dp(this, 12))
-        return b
-    }
-
-    private fun bottomButtonLp(): LinearLayout.LayoutParams {
-        val lp = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        lp.setMargins(0, 0, 0, 0)
-        return lp
-    }
-
-    // ---- chat rendering ----
-
     fun renderChat() {
         val c = conv
         if (c == null || c.messages.isEmpty()) {
@@ -700,13 +679,13 @@ class MainActivity : Activity() {
     }
 
     val pendingAtts = ArrayList<Att>()
-    private var camFile: java.io.File? = null
-    private var camId: String? = null
-    private val REQ_IMAGES = 101
-    private val REQ_CAMERA = 102
-    private val REQ_FILE = 103
-    private lateinit var chipsRow: LinearLayout
-    private lateinit var chipsScroll: android.widget.HorizontalScrollView
+internal var camFile: java.io.File? = null
+internal var camId: String? = null
+internal val REQ_IMAGES = 101
+internal val REQ_CAMERA = 102
+internal val REQ_FILE = 103
+internal lateinit var chipsRow: LinearLayout
+internal lateinit var chipsScroll: android.widget.HorizontalScrollView
 
     private fun updateToolbar() {
         activeModelNote?.let { modelBtn.text = it; return }
@@ -789,298 +768,8 @@ class MainActivity : Activity() {
         searchLabel?.text = (searchIdx + 1).toString() + "/" + n
     }
 
-    fun chatMenu(c: Conversation) {
-        // v1.2.10 item 2: pin/unpin and export join the chat menu.
-        val items = arrayOf("Rename", "Move to folder…",
-            if (c.pinned) "Unpin" else "Pin", "Export chat…", "Delete")
-        Dialogs.beautify(android.app.AlertDialog.Builder(this)
-            .setTitle(c.title.ifBlank { "(untitled)" })
-            .setItems(items) { _, which ->
-            when (which) {
-                0 -> Dialogs.input(this, "Rename chat", c.title) { t ->
-                    if (t.isNotEmpty()) { c.title = t; Store.save(); refreshSidebar() }
-                }
-                1 -> moveChatToFolder(c)
-                2 -> {
-                    c.pinned = !c.pinned
-                    Store.save()
-                    refreshSidebar()
-                    Ui.toast(this, if (c.pinned) "Pinned" else "Unpinned")
-                }
-                3 -> exportMenu(c)
-                else -> Dialogs.confirm(this, "Delete chat", "Delete \"" + c.title.ifBlank { "(untitled)" } + "\"?", "Delete") {
-                    for (mm in c.messages) Attachments.deleteAtts(mm.atts)
-                    Store.chats.remove(c)
-                    if (conv === c) conv = null
-                    Store.save()
-                    renderChat()
-                    refreshSidebar()
-                }
-            }
-            }.setNegativeButton("Cancel", null).show())
-    }
-
-    /** v1.2.10 item 2: pick the export format for a whole chat. */
-    private fun exportMenu(c: Conversation) {
-        Dialogs.beautify(android.app.AlertDialog.Builder(this)
-            .setTitle("Export \"" + c.title.ifBlank { "(untitled)" } + "\" as…")
-            .setItems(arrayOf("Markdown (.md)", "PDF")) { _, w ->
-                if (w == 0) exportChatMarkdown(c) else exportChatPdf(c)
-            }
-            .setNegativeButton("Cancel", null).show())
-    }
-
-    /** v1.2.10 item 2: the whole chat as a .md file in Downloads. */
-    private fun exportChatMarkdown(c: Conversation) {
-        try {
-            val name = System.currentTimeMillis().toString() + "_" +
-                ChatExport.slug(c.title) + ".md"
-            val f = java.io.File(OutputKit.downloadsDir(this), name)
-            f.writeText(ChatExport.markdown(c, java.util.Date()))
-            Ui.toast(this, "Saved " + f.name)
-            Store.log("chat exported: " + f.name + " " + Attachments.sizeLabel(f.length()))
-        } catch (e: Exception) { Ui.toast(this, "Export failed: " + e.message) }
-    }
-
-    /** v1.2.10 item 2: the whole chat as a paginated PDF (built-in
-     *  PdfDocument, no library — the app stays lightweight). Long messages
-     *  continue line-by-line across pages instead of being clipped. */
-    private fun exportChatPdf(c: Conversation) {
-        try {
-            val W = 595; val H = 842; val M = 40f
-            val doc = android.graphics.pdf.PdfDocument()
-            var pageNo = 0
-            var page: android.graphics.pdf.PdfDocument.Page? = null
-            var canvas: android.graphics.Canvas? = null
-            var y = 0f
-            fun newPage() {
-                page?.let { doc.finishPage(it) }
-                pageNo++
-                page = doc.startPage(
-                    android.graphics.pdf.PdfDocument.PageInfo.Builder(W, H, pageNo).create())
-                canvas = page!!.canvas
-                y = M
-            }
-            val tp = android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG)
-            fun place(text: String, bold: Boolean, size: Float, color: Int, gap: Float) {
-                if (text.isEmpty()) return
-                tp.typeface = if (bold) android.graphics.Typeface.DEFAULT_BOLD
-                    else android.graphics.Typeface.DEFAULT
-                tp.textSize = size
-                tp.color = color
-                val sl = android.text.StaticLayout.Builder
-                    .obtain(text, 0, text.length, tp, (W - 2 * M).toInt())
-                    .setAlignment(android.text.Layout.Alignment.ALIGN_NORMAL)
-                    .setLineSpacing(2f, 1.0f).build()
-                var line = 0
-                while (line < sl.lineCount) {
-                    if (page == null || y > H - M - 12f) newPage()
-                    var fit = 1
-                    while (line + fit < sl.lineCount &&
-                        y + (sl.getLineBottom(line + fit) - sl.getLineTop(line)) <= H - M) fit++
-                    val top = sl.getLineTop(line)
-                    val bottom = sl.getLineBottom(line + fit - 1)
-                    canvas!!.save()
-                    canvas!!.translate(M, y - top)
-                    canvas!!.clipRect(0f, top.toFloat(), (W - 2 * M).toFloat(), bottom.toFloat())
-                    sl.draw(canvas)
-                    canvas!!.restore()
-                    y += (bottom - top) + 4f
-                    line += fit
-                }
-                y += gap
-            }
-            place(c.title.ifBlank { "Chat" }, true, 14f, 0xFF111111.toInt(), 10f)
-            val stamp = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US)
-                .format(java.util.Date())
-            place("Exported " + stamp +
-                (if (c.modelId.isNotBlank()) " · model " + c.modelId else ""),
-                false, 9f, 0xFF666666.toInt(), 12f)
-            for (m in c.messages) {
-                if (m.content.isBlank()) continue
-                when (m.role) {
-                    "user" -> { place("You", true, 10f, 0xFF111111.toInt(), 2f)
-                        place(m.content, false, 10f, 0xFF222222.toInt(), 8f) }
-                    "assistant" -> { place("Assistant", true, 10f, 0xFF111111.toInt(), 2f)
-                        place(m.content, false, 10f, 0xFF222222.toInt(), 8f) }
-                    else -> place(m.content, false, 9f, 0xFF888888.toInt(), 6f)
-                }
-            }
-            doc.finishPage(page!!)
-            val name = System.currentTimeMillis().toString() + "_" +
-                ChatExport.slug(c.title) + ".pdf"
-            val f = java.io.File(OutputKit.downloadsDir(this), name)
-            f.outputStream().use { doc.writeTo(it) }
-            doc.close()
-            Ui.toast(this, "Saved " + f.name)
-            Store.log("chat exported: " + f.name + " " + Attachments.sizeLabel(f.length()))
-        } catch (e: Exception) { Ui.toast(this, "Export failed: " + e.message) }
-    }
-
-    /** Move a chat into a folder (or back to unfiled). No reordering: the
-     *  chat keeps its place in the list. */
-    private fun moveChatToFolder(c: Conversation) {
-        val names = ArrayList<String>()
-        val ids = ArrayList<String>()
-        if (c.folderId.isNotEmpty()) {
-            names.add("Remove from folder")
-            ids.add("")
-        }
-        for (f in Store.folders) {
-            if (f.id == c.folderId) continue
-            names.add(f.name)
-            ids.add(f.id)
-        }
-        if (names.isEmpty()) {
-            Ui.toast(this, "No folders yet — create one first")
-            return
-        }
-        Dialogs.beautify(android.app.AlertDialog.Builder(this)
-            .setTitle("Move \"" + c.title.ifBlank { "(untitled)" } + "\" to…")
-            .setItems(names.toTypedArray()) { _, w ->
-                c.folderId = ids[w]
-                Store.save()
-                refreshSidebar()
-            }
-            .setNegativeButton("Cancel", null).show())
-    }
-
-    fun toggleFolder(folderId: String) {
-        if (!collapsedFolders.add(folderId)) collapsedFolders.remove(folderId)
-        refreshSidebar()
-    }
-
-    fun newFolder() {
-        Dialogs.input(this, "New folder", "") { t ->
-            if (t.isEmpty()) return@input
-            Store.folders.add(Folder(java.util.UUID.randomUUID().toString(), t))
-            Store.save()
-            refreshSidebar()
-        }
-    }
-
-    fun folderMenu(f: Folder) {
-        val items = arrayOf("New chat here", "Rename folder", "Delete folder")
-        Dialogs.beautify(android.app.AlertDialog.Builder(this)
-            .setTitle(f.name)
-            .setItems(items) { _, which ->
-                when (which) {
-                    0 -> newChatInFolder(f.id)
-                    1 -> Dialogs.input(this, "Rename folder", f.name) { t ->
-                        if (t.isNotEmpty()) { f.name = t; Store.save(); refreshSidebar() }
-                    }
-                    2 -> Dialogs.confirm(this, "Delete folder",
-                        "Delete \"" + f.name + "\"? Its chats are kept — they move back to the unfiled list.",
-                        "Delete") {
-                        for (c in Store.chats) if (c.folderId == f.id) c.folderId = ""
-                        Store.folders.remove(f)
-                        collapsedFolders.remove(f.id)
-                        Store.save()
-                        refreshSidebar()
-                    }
-                }
-            }
-            .setNegativeButton("Cancel", null).show())
-    }
-
-    private fun refreshSidebar() {
-        val adapter = chatsList.adapter as? ChatsAdapter ?: return
-        adapter.rows = computeSidebarRows()
-        adapter.notifyDataSetChanged()
-    }
-
-    /** Sidebar rows for the current search query: a flat filtered list
-     *  while searching; otherwise folder sections on top, then unfiled
-     *  chats grouped under date headers. Store.chats is newest-first, so
-     *  groups come out in order. */
-    private fun computeSidebarRows(): List<SidebarRow> {
-        val q = sidebarQuery.trim().lowercase()
-        val rows = ArrayList<SidebarRow>()
-        if (q.isNotEmpty()) {
-            val hits = Store.chats.filter { it.title.lowercase().contains(q) }
-            rows.add(SidebarRow.Header("Search results (" + hits.size + ")"))
-            for (c in hits) rows.add(SidebarRow.Chat(c))
-            return rows
-        }
-        // v1.2.10 item 2: pinned chats hold a section at the very top and
-        // leave their normal folder/unfiled position.
-        val pinned = Store.chats.filter { it.pinned }
-        if (pinned.isNotEmpty()) {
-            rows.add(SidebarRow.Header("Pinned (" + pinned.size + ")"))
-            for (c in pinned) rows.add(SidebarRow.Chat(c))
-        }
-        for (f in Store.folders) {
-            val inFolder = Store.chats.filter { it.folderId == f.id && !it.pinned }
-            val expanded = !collapsedFolders.contains(f.id)
-            rows.add(SidebarRow.FolderHead(f, expanded, inFolder.size))
-            if (expanded) for (c in inFolder) rows.add(SidebarRow.Chat(c))
-        }
-        var lastLabel: String? = null
-        for (c in Store.chats) {
-            if (c.folderId.isNotEmpty() || c.pinned) continue
-            val label = dateGroupLabel(c.updatedAt)
-            if (label != lastLabel) {
-                rows.add(SidebarRow.Header(label))
-                lastLabel = label
-            }
-            rows.add(SidebarRow.Chat(c))
-        }
-        return rows
-    }
-
-    private fun dateGroupLabel(ts: Long): String {
-        val cal = java.util.Calendar.getInstance()
-        cal.set(java.util.Calendar.HOUR_OF_DAY, 0)
-        cal.set(java.util.Calendar.MINUTE, 0)
-        cal.set(java.util.Calendar.SECOND, 0)
-        cal.set(java.util.Calendar.MILLISECOND, 0)
-        val dayMs = 24L * 60 * 60 * 1000
-        val todayStart = cal.timeInMillis
-        return when {
-            ts >= todayStart -> "Today"
-            ts >= todayStart - dayMs -> "Yesterday"
-            ts >= todayStart - 7 * dayMs -> "Previous 7 days"
-            ts >= todayStart - 30 * dayMs -> "Previous 30 days"
-            else -> "Older"
-        }
-    }
-
-    // ---- sidebar ----
-
-    private fun openSidebar() {
-        // v1.2.2: opening the sidebar hides the keyboard.
-        val imm = getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
-        currentFocus?.let { imm.hideSoftInputFromWindow(it.windowToken, 0) }
-        scrim.visibility = View.VISIBLE
-        scrim.alpha = 0f
-        scrim.animate().alpha(1f).setDuration(180).start()
-        sidebarPanel.animate().translationX(0f).setDuration(200).start()
-    }
-
-    private fun closeSidebar() {
-        scrim.animate().alpha(0f).setDuration(180).withEndAction { scrim.visibility = View.GONE }.start()
-        sidebarPanel.animate().translationX(-sidebarPanel.width.toFloat()).setDuration(200).start()
-    }
-
     override fun onBackPressed() {
         if (scrim.visibility == View.VISIBLE) closeSidebar() else super.onBackPressed()
-    }
-
-    private fun hideKeyboard() {
-        try {
-            val im = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
-            im.hideSoftInputFromWindow(input.windowToken, 0)
-        } catch (e: Exception) {}
-    }
-
-    // ---- attachments ----
-
-    private fun urisFrom(data: android.content.Intent?): List<android.net.Uri> {
-        val out = ArrayList<android.net.Uri>()
-        val clip = data?.clipData
-        if (clip != null) for (i in 0 until clip.itemCount) out.add(clip.getItemAt(i).uri)
-        else data?.data?.let { out.add(it) }
-        return out
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: android.content.Intent?) {
@@ -1156,207 +845,6 @@ class MainActivity : Activity() {
         super.onDestroy()
     }
 
-    private fun importMany(uris: List<android.net.Uri>) {
-        if (uris.isEmpty()) return
-        Thread {
-            val got = ArrayList<Att>()
-            for (u in uris) Attachments.importUri(this, u)?.let { got.add(it) }
-            runOnUiThread {
-                Store.log("attach imported: " + got.size + " file(s)")
-                pendingAtts.addAll(got)
-                refreshChips()
-            }
-        }.start()
-    }
-
-    private fun refreshChips() {
-        chipsRow.removeAllViews()
-        if (pendingAtts.isEmpty()) { chipsScroll.visibility = View.GONE; return }
-        chipsScroll.visibility = View.VISIBLE
-        for (a in pendingAtts) chipsRow.addView(chipView(a))
-        chipsScroll.post { chipsScroll.fullScroll(android.view.View.FOCUS_RIGHT) }
-    }
-
-    private fun chipView(a: Att): View {
-        val row = LinearLayout(this)
-        row.orientation = LinearLayout.HORIZONTAL
-        row.gravity = Gravity.CENTER_VERTICAL
-        row.background = Ui.round(Ui.SURFACE, 12f)
-        row.setPadding(Ui.dp(this, 6), Ui.dp(this, 4), Ui.dp(this, 6), Ui.dp(this, 4))
-        if (a.kind == "image") {
-            val iv = android.widget.ImageView(this)
-            iv.setImageBitmap(Attachments.thumb(a.path, 72))
-            iv.setOnClickListener { viewImageDialog(a) }
-            row.addView(iv, LinearLayout.LayoutParams(Ui.dp(this, 36), Ui.dp(this, 36)))
-        } else {
-            row.addView(Ui.tv(this, "\uD83D\uDCC4", 15f, Ui.TEXT))
-        }
-        val name = Ui.tv(this, a.name, 12f, Ui.TEXT)
-        name.maxWidth = Ui.dp(this, 110)
-        name.setSingleLine(true)
-        name.ellipsize = android.text.TextUtils.TruncateAt.END
-        val nlp = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        nlp.marginStart = Ui.dp(this, 5)
-        row.addView(name, nlp)
-        val x = Ui.tv(this, "✕", 14f, Ui.DIM)
-        x.setPadding(Ui.dp(this, 6), 0, Ui.dp(this, 2), 0)
-        x.setOnClickListener { pendingAtts.remove(a); Attachments.deleteAtt(a); refreshChips() }
-        row.addView(x)
-        val lp = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        lp.marginEnd = Ui.dp(this, 6)
-        return row
-    }
-
-    fun viewImageDialog(a: Att) {
-        val f = java.io.File(Attachments.dir(this), a.path)
-        if (!f.exists()) { Ui.toast(this, "File missing"); return }
-        viewFileImageDialog(a.name, f.absolutePath)
-    }
-
-    private fun decodeSample(path: String, maxPx: Int): android.graphics.Bitmap? {
-        val opts = android.graphics.BitmapFactory.Options()
-        opts.inJustDecodeBounds = true
-        android.graphics.BitmapFactory.decodeFile(path, opts)
-        if (opts.outWidth <= 0) return null
-        var smp = 1
-        while (Math.max(opts.outWidth, opts.outHeight) / (smp * 2) >= maxPx) smp *= 2
-        opts.inSampleSize = smp
-        opts.inJustDecodeBounds = false
-        return android.graphics.BitmapFactory.decodeFile(path, opts)
-    }
-
-    fun viewFileImageDialog(name: String, absPath: String) {
-        // v0.6.0: decode off the UI thread (was a blocking decode in the
-        // dialog call). The dialog opens once the bitmap is ready.
-        Thread {
-            val bmp = decodeSample(absPath, 1600)
-            runOnUiThread {
-                if (bmp == null) { Ui.toast(this, "Could not decode image"); return@runOnUiThread }
-                val iv = android.widget.ImageView(this)
-                iv.setImageBitmap(bmp)
-                iv.adjustViewBounds = true
-                val mime = Attachments.mimeFromName(name).ifEmpty { "image/png" }
-                val b = android.app.AlertDialog.Builder(this)
-                b.setTitle(name).setView(iv)
-                b.setPositiveButton("Close", null)
-                b.setNeutralButton("Share") { _, _ -> shareFile(name, mime, absPath) }
-                if (android.os.Build.VERSION.SDK_INT >= 29) {
-                    b.setNegativeButton("Save") { _, _ -> saveImageFileToGallery(name, absPath) }
-                }
-                Dialogs.beautify(b.show())
-            }
-        }.start()
-    }
-
-    fun viewBitmapDialog(name: String, bmp: android.graphics.Bitmap) {
-        try {
-            val f = java.io.File(OutputKit.cacheDir(this), "share_" + System.currentTimeMillis() + ".png")
-            java.io.FileOutputStream(f).use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 95, it) }
-            viewFileImageDialog(name, f.absolutePath)
-        } catch (e: Exception) { Ui.toast(this, "Could not show image") }
-    }
-
-    /** Full-size view of an image the model produced. */
-    fun viewOutputImage(alt: String, url: String) {
-        val nm = alt.ifBlank { "image" }
-        if (url.startsWith("data:")) {
-            // P0-6: decode off the UI thread (was a blocking full-res decode).
-            OutputKit.loadDataUrl(this, url, 1600) { b ->
-                if (b == null) Ui.toast(this, "Could not decode image")
-                else viewBitmapDialog(nm, b)
-            }
-            return
-        }
-        val cached = OutputKit.cacheFile(this, url)
-        if (cached.exists() && cached.length() > 0) {
-            viewFileImageDialog(nm, cached.absolutePath)
-            return
-        }
-        Ui.toast(this, "Loading image…")
-        OutputKit.download(this, url) { f ->
-            if (f == null) Ui.toast(this, "Image load failed")
-            else viewFileImageDialog(nm, f.absolutePath)
-        }
-    }
-
-    private fun saveImageFileToGallery(name: String, absPath: String) {
-        if (android.os.Build.VERSION.SDK_INT < 29) { Ui.toast(this, "Needs Android 10+"); return }
-        try {
-            val values = android.content.ContentValues()
-            values.put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, name)
-            values.put(android.provider.MediaStore.Images.Media.MIME_TYPE,
-                Attachments.mimeFromName(name).ifEmpty { "image/png" })
-            values.put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/LightChat")
-            val u = contentResolver.insert(
-                android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-            if (u == null) { Ui.toast(this, "Save failed"); return }
-            contentResolver.openOutputStream(u)?.use { os ->
-                java.io.FileInputStream(absPath).use { it.copyTo(os) }
-            }
-            Ui.toast(this, "Saved to Pictures/LightChat")
-        } catch (e: Exception) { Ui.toast(this, "Save failed: " + e.message) }
-    }
-
-    private fun saveImageToGallery(a: Att) {
-        saveImageFileToGallery(a.name, java.io.File(Attachments.dir(this), a.path).absolutePath)
-    }
-
-    fun downloadAndOpen(url: String) {
-        Ui.toast(this, "Downloading…")
-        OutputKit.download(this, url) { f ->
-            if (f == null) { Ui.toast(this, "Download failed (see Logs)"); return@download }
-            val rel = f.absolutePath.removePrefix(filesDir.absolutePath + "/")
-            val uri = android.net.Uri.parse("content://bd.desertfox.lightchat.files/" + rel)
-            val i = android.content.Intent(android.content.Intent.ACTION_VIEW)
-            i.setDataAndType(uri, Attachments.mimeFromName(f.name).ifEmpty { "application/octet-stream" })
-            i.clipData = android.content.ClipData.newRawUri(f.name, uri)
-            i.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            try { startActivity(i) }
-            catch (e: Exception) { Ui.toast(this, "Saved " + f.name + " — no app to open it") }
-        }
-    }
-
-    fun saveCodeAsFile(code: String, lang: String) {
-        // v0.6.0: the extension comes from the model's lang string — sanitise
-        // it to [a-z0-9] (max 6) so "../" can never escape the downloads dir.
-        val ext = when (lang.trim().lowercase()) {
-            "kotlin", "kt" -> "kt"; "java" -> "java"; "python", "py" -> "py"
-            "javascript", "js" -> "js"; "typescript", "ts" -> "ts"; "json" -> "json"
-            "html" -> "html"; "css" -> "css"; "xml" -> "xml"
-            "bash", "sh", "shell" -> "sh"; "c" -> "c"; "cpp", "c++" -> "cpp"
-            "sql" -> "sql"; "markdown", "md" -> "md"; "yaml", "yml" -> "yml"
-            "" -> "txt"
-            else -> lang.trim().lowercase()
-                .filter { it in 'a'..'z' || it in '0'..'9' }.take(6).ifEmpty { "txt" }
-        }
-        try {
-            val f = java.io.File(OutputKit.downloadsDir(this),
-                System.currentTimeMillis().toString() + "_snippet." + ext)
-            f.writeText(code)
-            Ui.toast(this, "Saved " + f.name)
-            Store.log("code saved: " + f.name + " " + Attachments.sizeLabel(f.length()))
-        } catch (e: Exception) { Ui.toast(this, "Save failed: " + e.message) }
-    }
-
-    /** Wishlist item 9: write a reply to the downloads dir as .md (the
-     *  markdown source, unchanged) or .docx (DocxWriter conversion). The
-     *  filename comes from the reply's first line via the chat-export
-     *  slugger, capped, so it is readable and filesystem-safe. */
-    fun saveReplyFile(m: Msg, format: String) {
-        try {
-            val first = m.content.split('\n').firstOrNull { it.isNotBlank() } ?: "reply"
-            val stem = ChatExport.slug(first.trim().take(40)).ifEmpty { "reply" }
-            val name = stem + "." + format
-            val f = java.io.File(OutputKit.downloadsDir(this), name)
-            if (format == "docx") f.writeBytes(DocxWriter.build(m.content))
-            else f.writeText(m.content)
-            Ui.toast(this, "Saved " + f.name)
-            Store.log("reply saved: " + f.name + " " + Attachments.sizeLabel(f.length()))
-        } catch (e: Exception) { Ui.toast(this, "Save failed: " + e.message) }
-    }
-
     fun regenerateFrom(m: Msg) {
         val c = conv ?: return
         if (isStreaming()) { Ui.toast(this, "Stop the current reply first"); return }
@@ -1420,22 +908,6 @@ class MainActivity : Activity() {
     }
 
 
-
-    private fun shareAtt(a: Att) {
-        shareFile(a.name, a.mime, java.io.File(Attachments.dir(this), a.path).absolutePath)
-    }
-
-    private fun shareFile(name: String, mime: String, absPath: String) {
-        val rel = absPath.removePrefix(filesDir.absolutePath + "/")
-        val uri = android.net.Uri.parse("content://bd.desertfox.lightchat.files/" + rel)
-        val i = android.content.Intent(android.content.Intent.ACTION_SEND)
-        i.type = mime
-        i.putExtra(android.content.Intent.EXTRA_STREAM, uri)
-        i.clipData = android.content.ClipData.newRawUri(name, uri)
-        i.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        try { startActivity(android.content.Intent.createChooser(i, "Share " + name)) }
-        catch (e: Exception) { Ui.toast(this, "No app to share with") }
-    }
 
     private fun refreshSearchBtn() {
         searchBtn.on = searchEnabled
@@ -1928,44 +1400,6 @@ class MainActivity : Activity() {
      *  for every message. */
     /** Item 12: pick a prompt template; it is inserted at the cursor and
      *  never auto-sent. */
-    private fun templatesDialog() {
-        val ts = Store.settings.promptTemplates
-        val items = ArrayList(ts)
-        items.add("Edit template list")
-        Dialogs.beautify(android.app.AlertDialog.Builder(this)
-            .setTitle("Prompt templates")
-            .setItems(items.toTypedArray()) { d, w ->
-                d.dismiss()
-                if (w >= ts.size) editTemplatesDialog() else insertTemplate(ts[w])
-            }.show())
-    }
-
-    private fun insertTemplate(t: String) {
-        val ed = input.text
-        val at = input.selectionEnd.coerceIn(0, ed.length)
-        ed.insert(at, t)
-        input.setSelection(Math.min(ed.length, at + t.length))
-    }
-
-    /** Editable list: one template per --- separated block. */
-    private fun editTemplatesDialog() {
-        val box = android.widget.EditText(this)
-        box.setText(Store.settings.promptTemplates.joinToString("\n---\n"))
-        box.minLines = 6
-        Dialogs.beautify(android.app.AlertDialog.Builder(this)
-            .setTitle("Edit templates (separate with --- lines)")
-            .setView(box)
-            .setPositiveButton("Save") { _, _ ->
-                val parts = box.text.toString().split(Regex("\\n-{3,}\\n"))
-                Store.settings.promptTemplates = ArrayList(
-                    parts.map { it.trim('\n') }.filter { it.isNotBlank() })
-                Store.save()
-                Ui.toast(this, "Templates saved")
-            }
-            .setNegativeButton("Cancel", null)
-            .show())
-    }
-
     private fun applyAuto() {
         activeModelNote = null
         Store.settings.lastUsedModel = Router.AUTO
