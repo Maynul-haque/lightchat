@@ -796,10 +796,18 @@ object SidebarDiff {
  *  only the rows whose snapshot actually changed instead of every row. */
 class ChatsAdapter(private val act: MainActivity) : RecyclerView.Adapter<ChatsAdapter.VH>() {
     var rows: List<SidebarRow> = emptyList()
-    inner class VH(val root: LinearLayout) : RecyclerView.ViewHolder(root)
+    // Launch-crash fix (Dec 9): the ViewHolder must match the row TYPE —
+    // header rows are plain TextViews, the other rows are LinearLayouts.
+    // One LinearLayout for every type made headerView's `root as TextView`
+    // throw ClassCastException on the first bind (the sidebar is translated
+    // off-screen, not GONE, so its list lays out and binds at launch).
+    inner class VH(val root: View) : RecyclerView.ViewHolder(root)
     override fun getItemCount(): Int = rows.size
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH =
-        VH(LinearLayout(act).also {
+        if (viewType == 0) VH(TextView(act).also {
+            it.layoutParams = RecyclerView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }) else VH(LinearLayout(act).also {
             it.orientation = LinearLayout.VERTICAL
             it.layoutParams = RecyclerView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
@@ -834,6 +842,7 @@ class ChatsAdapter(private val act: MainActivity) : RecyclerView.Adapter<ChatsAd
 
     private fun headerView(label: String, root: View): View {
         val tv = root as TextView
+        tv.setPadding(Ui.dp(act, 16), Ui.dp(act, 10), Ui.dp(act, 8), Ui.dp(act, 4))
         tv.text = label
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
         tv.setTextColor(Ui.DIM)
