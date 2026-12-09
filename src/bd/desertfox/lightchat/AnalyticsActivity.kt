@@ -18,6 +18,8 @@ import java.util.Locale
  *  provider with its attempts, success rate, tokens and today's quota. */
 class AnalyticsActivity : Activity() {
     private lateinit var listHost: LinearLayout
+    /** v1.3.12 screenshot §10.5: the table's time range — "today" | "7d" | "all". */
+    private var range = "all"
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -44,6 +46,25 @@ class AnalyticsActivity : Activity() {
         val title = Ui.tv(this, "Analytics", 18f, Ui.TEXT)
         title.typeface = Typeface.DEFAULT_BOLD
         bar.addView(title)
+        // v1.3.12 screenshot §10.5: Clear analytics lives in the title bar.
+        bar.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        val clearBtn = Button(this)
+        clearBtn.text = "Clear"
+        clearBtn.setBackgroundResource(android.R.color.transparent)
+        clearBtn.setTextColor(Ui.ERROR)
+        clearBtn.isAllCaps = false
+        clearBtn.textSize = 14f
+        clearBtn.setOnClickListener {
+            Dialogs.confirm(this, "Clear analytics",
+                "Delete all usage stats and the per-model event log?", "Clear") {
+                Store.stats.clear()
+                synchronized(Store.events) { Store.events.clear() }
+                Store.save()
+                Ui.toast(this, "Analytics cleared")
+                rebuild()
+            }
+        }
+        bar.addView(clearBtn)
         root.addView(bar, ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         val scroll = ScrollView(this)
@@ -97,6 +118,104 @@ class AnalyticsActivity : Activity() {
             summary.paddingBottom)
         listHost.addView(summary)
 
+        // v1.3.12 screenshot §10.5: Today / 7d / All chips above the table.
+        val chips = LinearLayout(this)
+        chips.orientation = LinearLayout.HORIZONTAL
+        for (r in listOf("today" to "Today", "7d" to "7 days", "all" to "All")) {
+            val b = Button(this)
+            b.text = r.second
+            b.isAllCaps = false
+            b.textSize = 13f
+            b.minimumWidth = 0
+            val sel = range == r.first
+            b.setTextColor(if (sel) Ui.BG else Ui.TEXT)
+            b.background = Ui.round(if (sel) Ui.ACCENT else Ui.SURFACE, 16f)
+            b.setOnClickListener { range = r.first; rebuild() }
+            val lp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            lp.setMargins(0, Ui.dp(this, 4), Ui.dp(this, 8), 0)
+            chips.addView(b, lp)
+        }
+        listHost.addView(chips)
+
+        // Per-model table from the event log, in the chosen range.
+        val now = System.currentTimeMillis()
+        val dayMs = 24L * 60 * 60 * 1000
+        val cutoff = when (range) {
+            "today" -> { val c = java.util.Calendar.getInstance()
+                c.set(java.util.Calendar.HOUR_OF_DAY, 0); c.set(java.util.Calendar.MINUTE, 0)
+                c.set(java.util.Calendar.SECOND, 0); c.set(java.util.Calendar.MILLISECOND, 0)
+                c.timeInMillis }
+            "7d" -> now - 7 * dayMs
+            else -> 0L
+        }
+        val evs: List<UsageEvent> = synchronized(Store.events) { ArrayList(Store.events) }
+            .filter { it.ts >= cutoff }
+        val price = Store.settings.estPricePerM
+        if (evs.isEmpty()) {
+            listHost.addView(card("Per-model usage",
+                "No per-model events in this range yet — they start recording from this version."))
+        } else {
+            val c = LinearLayout(this)
+            c.orientation = LinearLayout.VERTICAL
+            c.background = Ui.round(Ui.SURFACE, 12f)
+            c.setPadding(Ui.dp(this, 14), Ui.dp(this, 12), Ui.dp(this, 14), Ui.dp(this, 12))
+            val lp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            lp.topMargin = Ui.dp(this, 8)
+            c.layoutParams = lp
+            val t = Ui.tv(this, "Per-model usage", 14f, Ui.TEXT)
+            t.typeface = Typeface.DEFAULT_BOLD
+            c.addView(t)
+            data class Key(val pid: String, val model: String)
+            val agg = LinkedHashMap<Key, IntArray>()  // attempts, successes, tokens
+            val latAgg = HashMap<Key, MutableList<Long>>()
+            for (e in evs) {
+                val k = Key(e.providerId, e.model)
+                val arr = agg.getOrPut(k) { IntArray(3) }
+                arr[0]++; if (e.ok) arr[1]++; arr[2] += e.tokens
+                if (e.ok && e.latMs > 0) latAgg.getOrPut(k) { ArrayList() }.add(e.latMs)
+            }
+            val ordered = agg.entries.sortedByDescending { it.value[0] }
+            for ((i, en) in ordered.withIndex()) {
+                if (i >= 15) {
+                    c.addView(Ui.tv(this, "+ " + (ordered.size - 15) + " more models", 11f, Ui.DIM))
+                    break
+                }
+                val k = en.key; val v = en.value
+                val pname = Store.providers.firstOrNull { it.id == k.pid }?.name ?: k.pid
+                val row = Ui.tv(this, pname + " / " + k.model, 13f, Ui.TEXT)
+                row.maxLines = 1
+                row.ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+                c.addView(row)
+                val lats = latAgg[k]
+                val lat = if (!lats.isNullOrEmpty()) " · " + String.format(Locale.US,
+                    "%.1fs", lats.sum() / lats.size / 1000.0) else ""
+                val est = if (price > 0 && v[2] > 0) " · est. $" + cost(v[2], price) else ""
+                c.addView(Ui.tv(this,
+                    v[0].toString() + " attempts · " + pct(v[1], v[0]) + " ok · " +
+                        v[2] + " tokens" + lat + est, 12f, Ui.DIM))
+            }
+            listHost.addView(c)
+        }
+
+        // Failures in range, newest first.
+        val fails = evs.filter { !it.ok }.sortedByDescending { it.ts }.take(20)
+        if (fails.isNotEmpty()) {
+            val body = StringBuilder()
+            val fmt = java.text.SimpleDateFormat("MMM d HH:mm", Locale.US)
+            for (f in fails) {
+                val pname = Store.providers.firstOrNull { it.id == f.providerId }?.name ?: f.providerId
+                if (body.isNotEmpty()) body.append("\n")
+                body.append(fmt.format(java.util.Date(f.ts))).append(" · ")
+                    .append(pname).append(" / ").append(f.model)
+                    .append(" — ").append(f.err.ifBlank { "failed" })
+            }
+            if (evs.count { !it.ok } > 20)
+                body.append("\n… and ").append(evs.count { !it.ok } - 20).append(" more")
+            listHost.addView(card("Failures (" + evs.count { !it.ok } + ")", body.toString()))
+        }
+
         val rows = Store.providers
             .filter { (Store.stats[it.id]?.attempts ?: 0) > 0 }
             .sortedByDescending { Store.stats[it.id]?.attempts ?: 0 }
@@ -108,9 +227,42 @@ class AnalyticsActivity : Activity() {
             val s = Store.stats[p.id]!!
             val lat = if (s.latMs > 0) " · " +
                 String.format(Locale.US, "%.1fs", s.latMs / 1000.0) else ""
-            listHost.addView(card(p.name,
+            val c = card(p.name,
                 pct(s.successes, s.attempts) + " success · " + s.attempts + " attempts · " +
-                    s.tokens + " tokens" + lat + quotaLine(p)))
+                    s.tokens + " tokens" + lat + quotaLine(p))
+            // v1.3.12 screenshot §10.5: Test and Open actions per provider.
+            val btnRow = LinearLayout(this)
+            btnRow.orientation = LinearLayout.HORIZONTAL
+            fun act(label: String, fn: () -> Unit) {
+                val b = Button(this)
+                b.text = label
+                b.isAllCaps = false
+                b.textSize = 12f
+                b.minimumWidth = 0
+                b.minimumHeight = 0
+                b.setTextColor(Ui.TEXT)
+                b.background = Ui.round(Ui.SURFACE, 8f)
+                b.setOnClickListener { fn() }
+                val lp = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 32))
+                lp.setMargins(0, Ui.dp(this, 6), Ui.dp(this, 8), 0)
+                btnRow.addView(b, lp)
+            }
+            act("Test") {
+                val m = p.models.firstOrNull()
+                if (m == null) Ui.toast(this, "No models to test — open the provider first")
+                else Thread {
+                    val r = ChatClient.testProvider(p, m)
+                    runOnUiThread { Ui.toast(this, p.name + " / " + m + ": " +
+                        (if (r.ok) "Ready" else "Failed — " + r.detail)) }
+                }.start()
+            }
+            act("Open") {
+                startActivity(android.content.Intent(this, ProvidersActivity::class.java)
+                    .putExtra("edit", p.id))
+            }
+            c.addView(btnRow)
+            listHost.addView(c)
         }
 
         // Wishlist item 4: per-chat token count and estimated cost. The price

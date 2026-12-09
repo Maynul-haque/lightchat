@@ -6,6 +6,7 @@ import android.content.Intent
 import android.util.TypedValue
 import android.widget.HorizontalScrollView
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
 import android.widget.BaseAdapter
 import android.widget.EditText
@@ -61,7 +62,7 @@ object Dialogs {
      *  sorted first within its provider's list. */
     fun modelPicker(act: Activity, currentModel: String = "", onPick: (Provider, String) -> Unit,
                     onAuto: (() -> Unit)? = null) {
-        var dlgRef: AlertDialog? = null
+        var dlgRef: android.app.Dialog? = null
         // rows: model (1, provider name under it) / fetch-hint (2) / Auto (3)
         class Row(val type: Int, val text: String, val provider: Provider?, val model: String?)
 
@@ -230,6 +231,12 @@ object Dialogs {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         // v1.2.2: the model list on top; the search box and the provider
         // strip sit in the popup's bottom bar.
+        // v1.3.12 §10.1: our own title row (plain Dialog, not AlertDialog).
+        val titleTv = Ui.tv(act, "Select model", 17f, Ui.TEXT)
+        titleTv.typeface = android.graphics.Typeface.DEFAULT_BOLD
+        titleTv.setPadding(Ui.dp(act, 20), Ui.dp(act, 16), Ui.dp(act, 20), Ui.dp(act, 8))
+        wrap.addView(titleTv, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         wrap.addView(list, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         val slp = LinearLayout.LayoutParams(
@@ -240,14 +247,35 @@ object Dialogs {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         hlp.setMargins(Ui.dp(act, 12), 0, Ui.dp(act, 12), Ui.dp(act, 6))
         wrap.addView(hscroll, hlp)
+        // §10.1: CANCEL pinned at the very bottom, a hairline above it.
+        val hair = View(act)
+        hair.setBackgroundColor(Ui.BORDER)
+        val hairLp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(act, 1))
+        hairLp.setMargins(Ui.dp(act, 12), Ui.dp(act, 4), Ui.dp(act, 12), 0)
+        wrap.addView(hair, hairLp)
+        val cancelBtn = Ui.tv(act, "CANCEL", 14f, Ui.TEXT)
+        cancelBtn.gravity = Gravity.CENTER
+        cancelBtn.typeface = android.graphics.Typeface.DEFAULT_BOLD
+        cancelBtn.setPadding(0, Ui.dp(act, 12), 0, Ui.dp(act, 12))
+        cancelBtn.setOnClickListener { dlgRef?.dismiss() }
+        wrap.addView(cancelBtn, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
-        val dlg = AlertDialog.Builder(act).setTitle("Select model").setView(wrap)
-            .setNegativeButton("Cancel", null).create()
+        // §10.1 root cause: AlertDialog's internal container is WRAP_CONTENT,
+        // so a MATCH_PARENT wrap with a weight-1f list never stretched — with
+        // 1-2 models the search box and chips floated mid-popup. A plain
+        // Dialog with an explicit 92%×85% window and a MATCH_PARENT content
+        // root stretches the list for real.
+        val dlg = android.app.Dialog(act)
         dlgRef = dlg
+        dlg.setContentView(wrap)
+        dlg.window?.apply {
+            setBackgroundDrawable(Ui.round(Ui.SURFACE, 18f))
+            setLayout((act.resources.displayMetrics.widthPixels * 0.92f).toInt(),
+                (act.resources.displayMetrics.heightPixels * 0.85f).toInt())
+        }
         dlg.show()
-        beautify(dlg)
-        dlg.window?.setLayout((act.resources.displayMetrics.widthPixels * 0.92f).toInt(),
-            (act.resources.displayMetrics.heightPixels * 0.85f).toInt())
         // v1.3.11 item 54: the provider whose model is selected centres in
         // the strip once the dialog is laid out.
         hscroll.post {

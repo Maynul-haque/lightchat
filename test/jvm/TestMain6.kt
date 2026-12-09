@@ -113,6 +113,9 @@ fun main() {
     Router.reset(); Store.stats.clear(); Store.providers.clear()
     val q1 = Provider("q1", "Full", "u", "k", mutableListOf("m")); q1.dailyLimit = 5
     q1.dailyDay = Router.todayUTC(); q1.dailyUsed = 5
+    // Bug hunt: v1.2.0 made per-key keyUsed the real quota gate (dailyUsed is
+    // only the display counter) — the test must exhaust the KEY, not the legacy field.
+    q1.keyUsed[0] = 5
     val q2 = Provider("q2", "Free", "u", "k", mutableListOf("m"))
     Store.providers.add(primary); Store.providers.add(q1); Store.providers.add(q2)
     Store.settings.routingStrategy = "priority"
@@ -153,7 +156,9 @@ fun main() {
     check6("server: unknown route 404", c6 == 404)
     Store.settings.unifiedKey = ""
     val (c7, _) = http6("http://127.0.0.1:8932/v1/models", "GET")
-    check6("server: blank unified key serves openly", c7 == 200, "code=$c7")
+    // Bug hunt: P0-4 made a blank key FAIL CLOSED (503) while the server
+    // runs — the old open-when-blank behavior is gone by design.
+    check6("server: blank unified key refused (fail-closed)", c7 == 503, "code=$c7")
     Store.settings.unifiedKey = "lc-suite6"
     check6("server: recent-request log filled", LanServer.recent().size >= 3,
         "n=${LanServer.recent().size}")

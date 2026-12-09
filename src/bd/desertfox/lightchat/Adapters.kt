@@ -90,7 +90,7 @@ object Ui {
         // takes its hue from the system wallpaper. One WallpaperManager read
         // per theme build, no new dependency; anything older or unavailable
         // keeps the built-in emerald.
-        if (android.os.Build.VERSION.SDK_INT >= 31) {
+        if (android.os.Build.VERSION.SDK_INT >= 31 && Store.settings.dynamicColor) {
             try {
                 val wm = ctx.getSystemService(android.app.WallpaperManager::class.java)
                 val p = wm?.getWallpaperColors(android.app.WallpaperManager.FLAG_SYSTEM)
@@ -138,10 +138,18 @@ object Ui {
 
     fun dp(ctx: Context, n: Int): Int = Math.round(n * ctx.resources.displayMetrics.density)
 
+    /** v1.3.12 perf §7.3: drawables are cached by (colour, radius) — a long
+     *  chat list previously created a fresh GradientDrawable per call. Callers
+     *  must not mutate the returned drawable (nothing does). */
+    private val roundCache = java.util.HashMap<Long, GradientDrawable>()
     fun round(color: Int, radiusDp: Float): GradientDrawable {
+        val key = (color.toLong() shl 32) or
+            (java.lang.Float.floatToIntBits(radiusDp).toLong() and 0xFFFFFFFFL)
+        roundCache[key]?.let { return it }
         val g = GradientDrawable()
         g.setColor(color)
         g.cornerRadius = radiusDp
+        roundCache[key] = g
         return g
     }
 
@@ -182,7 +190,7 @@ object Ui {
         bar.orientation = LinearLayout.HORIZONTAL
         bar.setBackgroundColor(if (themeMode == "light") 0xFFFFFFFF.toInt() else 0xFF0D0D0D.toInt())
         val labels = linkedMapOf("chat" to "Chat", "server" to "Server", "keys" to "Keys")
-        val glyphs = mapOf("chat" to "✳", "server" to "⇄", "keys" to "⚿")
+        // v1.3.12 §8.5: drawn vector icons on the bar — no font-glyph icons.
         for ((key, label) in labels) {
             val col = LinearLayout(act)
             col.orientation = LinearLayout.VERTICAL
@@ -190,9 +198,12 @@ object Ui {
             // v1.3.11 item 50: slimmer bottom bar.
             col.setPadding(0, dp(act, 4), 0, dp(act, 4))
             val active = key == current
-            val g = tv(act, glyphs[key] ?: "", 15f, if (active) ACCENT else DIM)
-            g.gravity = android.view.Gravity.CENTER
-            col.addView(g)
+            val icon: View = when (key) {
+                "chat" -> ChatIcon(act).apply { tint = if (active) ACCENT else DIM }
+                "server" -> SwapIcon(act).apply { tint = if (active) ACCENT else DIM }
+                else -> KeyIcon(act).apply { tint = if (active) ACCENT else DIM }
+            }
+            col.addView(icon, LinearLayout.LayoutParams(dp(act, 18), dp(act, 18)))
             val l = tv(act, label, 9f, if (active) ACCENT else DIM)
             l.gravity = android.view.Gravity.CENTER
             col.addView(l)
@@ -521,22 +532,22 @@ class ChatAdapter(private val act: MainActivity, private val conv: Conversation)
         }
 
         if (!act.isStreaming() && m.content.isNotBlank()) {
-            // v0.6.0: flat icon action row (ChatGPT-like) — plain TextView
-            // glyphs, no Button pills. Copy is \u29C9 (two joined
-            // squares); the old \u2B09 is an arrow, not a copy icon.
+            // v1.3.12 screenshot §10.3: the \u29C9 / \u21BB font glyphs read as
+            // broken squares on the realme system font — replaced with drawn
+            // vector icons in 48 dp tap targets, aligned with the bubble edge.
             val row = LinearLayout(act)
             row.orientation = LinearLayout.HORIZONTAL
             row.gravity = Gravity.CENTER_VERTICAL
-            val copy = actionIcon("\u29C9")
-            copy.setOnClickListener { Ui.copy(act, m.content) }
+            val copy = actionView(CopyIcon(act), "Copy")
+            copy.setOnClickListener {
+                Ui.copy(act, m.content)
+                Ui.toast(act, "Copied")
+            }
             row.addView(copy)
-            val regen = actionIcon("\u21BB")
-            val lp = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-            lp.marginStart = Ui.dp(act, 4)
-            lp.topMargin = Ui.dp(act, 6)
+            row.addView(View(act), LinearLayout.LayoutParams(Ui.dp(act, 8), 1))
+            val regen = actionView(RegenIcon(act), "Regenerate")
             regen.setOnClickListener { act.regenerateFrom(m) }
-            row.addView(regen, lp)
+            row.addView(regen)
             root.addView(row)
         }
 
@@ -666,21 +677,25 @@ class ChatAdapter(private val act: MainActivity, private val conv: Conversation)
         return wrap
     }
 
-    /** Flat icon action: a plain TextView glyph with a 32 dp touch target
-     *  (8 dp padding around a 16 sp glyph), no background, no pill. */
-    private fun actionIcon(label: String): TextView {
-        val t = TextView(act)
-        t.text = label
-        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-        t.setTextColor(Ui.DIM)
-        t.setPadding(Ui.dp(act, 8), Ui.dp(act, 8), Ui.dp(act, 8), Ui.dp(act, 8))
-        t.isClickable = true
-        t.minWidth = Ui.dp(act, 32)
-        t.minimumWidth = Ui.dp(act, 32)
-        t.minHeight = Ui.dp(act, 32)
-        t.minimumHeight = Ui.dp(act, 32)
-        t.gravity = Gravity.CENTER
-        return t
+    /** v1.3.12 §10.3: a drawn vector icon inside a 48 dp tap target, with a
+     *  light press state (alpha dip). No font glyph, no emoji, no PNG. */
+    private fun actionView(icon: View, desc: String): FrameLayout {
+        val w = FrameLayout(act)
+        icon.layoutParams = FrameLayout.LayoutParams(
+            Ui.dp(act, 24), Ui.dp(act, 24), Gravity.CENTER)
+        w.addView(icon)
+        w.contentDescription = desc
+        w.isClickable = true
+        w.minimumWidth = Ui.dp(act, 48)
+        w.minimumHeight = Ui.dp(act, 48)
+        w.setOnTouchListener { v, e ->
+            when (e.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> v.alpha = 0.55f
+                else -> v.alpha = 1f
+            }
+            false   // let the click still fire
+        }
+        return w
     }
 
     private fun codeView(code: Markdown.Code): View {
@@ -745,38 +760,80 @@ class ChatAdapter(private val act: MainActivity, private val conv: Conversation)
 sealed class SidebarRow {
     class Header(val label: String) : SidebarRow()
     class FolderHead(val folder: Folder, val expanded: Boolean, val count: Int) : SidebarRow()
-    class Chat(val conv: Conversation) : SidebarRow()
+    /** v1.3.12 icon task (sidebar step 2): two-line rows. The preview, the
+     *  model/date text and the open-chat highlight are snapshotted here so
+     *  DiffUtil sees a change when any of them moves. */
+    class Chat(val conv: Conversation, val preview: String, val model: String,
+               val dateText: String, val open: Boolean) : SidebarRow()
 }
 
-/** Sidebar conversation list rows, grouped by date (Today / Yesterday /
- *  Previous 7 days / Previous 30 days / Older) or filtered by search,
- *  with collapsible folder sections on top. */
-class ChatsAdapter(private val act: MainActivity) : BaseAdapter() {
-    var rows: List<SidebarRow> = emptyList()
-    private val fmt = SimpleDateFormat("MMM d", Locale.US)
+/** v1.3.12 icon task (sidebar step 6): pure row-equality rules for the
+ *  sidebar's DiffUtil callback, top-level so the JVM suite can test them
+ *  without Android UI classes. */
+object SidebarDiff {
+    fun sameItem(a: SidebarRow, b: SidebarRow): Boolean = when {
+        a is SidebarRow.Header && b is SidebarRow.Header -> a.label == b.label
+        a is SidebarRow.FolderHead && b is SidebarRow.FolderHead -> a.folder.id == b.folder.id
+        a is SidebarRow.Chat && b is SidebarRow.Chat -> a.conv.id == b.conv.id
+        else -> false
+    }
+    fun sameContent(a: SidebarRow, b: SidebarRow): Boolean = when {
+        a is SidebarRow.Header && b is SidebarRow.Header -> a.label == b.label
+        a is SidebarRow.FolderHead && b is SidebarRow.FolderHead ->
+            a.folder.id == b.folder.id && a.expanded == b.expanded &&
+            a.count == b.count && a.folder.name == b.folder.name
+        a is SidebarRow.Chat && b is SidebarRow.Chat ->
+            a.conv.id == b.conv.id && a.conv.title == b.conv.title &&
+            a.conv.pinned == b.conv.pinned && a.preview == b.preview &&
+            a.model == b.model && a.dateText == b.dateText && a.open == b.open
+        else -> false
+    }
+}
 
-    override fun getCount(): Int = rows.size
-    override fun getItem(position: Int): Any = rows[position]
-    override fun getItemId(position: Int): Long = position.toLong()
-    override fun getViewTypeCount(): Int = 3
+/** Sidebar conversation rows: date-grouped or search-filtered, with
+ *  collapsible folder sections on top. v1.3.12 icon task (sidebar step 6):
+ *  moved from ListView to RecyclerView + DiffUtil, so a refresh rebinding
+ *  only the rows whose snapshot actually changed instead of every row. */
+class ChatsAdapter(private val act: MainActivity) : RecyclerView.Adapter<ChatsAdapter.VH>() {
+    var rows: List<SidebarRow> = emptyList()
+    inner class VH(val root: LinearLayout) : RecyclerView.ViewHolder(root)
+    override fun getItemCount(): Int = rows.size
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH =
+        VH(LinearLayout(act).also {
+            it.orientation = LinearLayout.VERTICAL
+            it.layoutParams = RecyclerView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        })
     override fun getItemViewType(position: Int): Int = when (rows[position]) {
         is SidebarRow.Header -> 0
         is SidebarRow.FolderHead -> 1
-        is SidebarRow.Chat -> 2
+        else -> 2
     }
-
-    override fun getView(position: Int, convertView: View?, parent: ViewGroup): View {
-        return when (val r = rows[position]) {
-            is SidebarRow.Header -> headerView(r.label, convertView)
-            is SidebarRow.FolderHead -> folderHeadView(r, convertView)
-            is SidebarRow.Chat -> chatView(r.conv, convertView)
+    override fun onBindViewHolder(h: VH, position: Int) {
+        when (val r = rows[position]) {
+            is SidebarRow.Header -> headerView(r.label, h.root)
+            is SidebarRow.FolderHead -> folderHeadView(r, h.root)
+            is SidebarRow.Chat -> chatView(r, h.root)
         }
     }
 
-    private fun headerView(label: String, convertView: View?): View {
-        val tv = convertView as? TextView ?: TextView(act).also {
-            it.setPadding(Ui.dp(act, 16), Ui.dp(act, 12), Ui.dp(act, 12), Ui.dp(act, 4))
-        }
+    /** v1.3.12 icon task: one diff pass per refresh; changed rows only. */
+    fun submitList(next: List<SidebarRow>) {
+        val diff = androidx.recyclerview.widget.DiffUtil.calculateDiff(
+            object : androidx.recyclerview.widget.DiffUtil.Callback() {
+                override fun getOldListSize(): Int = rows.size
+                override fun getNewListSize(): Int = next.size
+                override fun areItemsTheSame(o: Int, n: Int): Boolean =
+                    SidebarDiff.sameItem(rows[o], next[n])
+                override fun areContentsTheSame(o: Int, n: Int): Boolean =
+                    SidebarDiff.sameContent(rows[o], next[n])
+            })
+        rows = next
+        diff.dispatchUpdatesTo(this)
+    }
+
+    private fun headerView(label: String, root: View): View {
+        val tv = root as TextView
         tv.text = label
         tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
         tv.setTextColor(Ui.DIM)
@@ -785,45 +842,99 @@ class ChatsAdapter(private val act: MainActivity) : BaseAdapter() {
         return tv
     }
 
-    private fun folderHeadView(r: SidebarRow.FolderHead, convertView: View?): View {
-        val root = convertView as? LinearLayout ?: LinearLayout(act).also {
-            it.orientation = LinearLayout.HORIZONTAL
-            it.gravity = Gravity.CENTER_VERTICAL
-            it.setPadding(Ui.dp(act, 16), Ui.dp(act, 10), Ui.dp(act, 12), Ui.dp(act, 10))
-        }
-        root.removeAllViews()
-        root.addView(Ui.tv(act, if (r.expanded) "▾ " else "▸ ", 13f, Ui.DIM))
+    private fun folderHeadView(r: SidebarRow.FolderHead, root: View): View {
+        val lin = root as LinearLayout
+        lin.removeAllViews()
+        lin.orientation = LinearLayout.HORIZONTAL
+        lin.gravity = Gravity.CENTER_VERTICAL
+        lin.minimumHeight = Ui.dp(act, 48)
+        lin.background = null
+        lin.setPadding(Ui.dp(act, 10), Ui.dp(act, 6), Ui.dp(act, 6), Ui.dp(act, 6))
+        val chev = ChevronIcon(act)
+        chev.up = r.expanded
+        chev.tint = Ui.DIM
+        lin.addView(chev, LinearLayout.LayoutParams(Ui.dp(act, 18), Ui.dp(act, 18)))
         val name = Ui.tv(act, r.folder.name, 14f, Ui.TEXT)
         name.typeface = Typeface.DEFAULT_BOLD
         name.maxLines = 1
         name.ellipsize = TextUtils.TruncateAt.END
-        root.addView(name, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        root.addView(Ui.tv(act, r.count.toString(), 12f, Ui.DIM))
-        root.setOnClickListener { act.toggleFolder(r.folder.id) }
-        root.setOnLongClickListener { act.folderMenu(r.folder); true }
-        return root
+        val nlp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        nlp.marginStart = Ui.dp(act, 6)
+        lin.addView(name, nlp)
+        lin.addView(Ui.tv(act, r.count.toString(), 12f, Ui.DIM))
+        // v1.3.12 icon task (sidebar step 5): a visible menu button —
+        // long-press stays as a shortcut but is no longer the only way.
+        val dots = DotsIcon(act)
+        dots.tint = Ui.DIM
+        dots.setPadding(Ui.dp(act, 14), Ui.dp(act, 14), Ui.dp(act, 14), Ui.dp(act, 14))
+        dots.setOnClickListener { act.folderMenu(r.folder) }
+        dots.contentDescription = "Folder menu"
+        val dlp = LinearLayout.LayoutParams(Ui.dp(act, 48), Ui.dp(act, 48))
+        dlp.marginStart = Ui.dp(act, 2)
+        lin.addView(dots, dlp)
+        lin.setOnClickListener { act.toggleFolder(r.folder.id) }
+        lin.setOnLongClickListener { act.folderMenu(r.folder); true }
+        return lin
     }
 
-    private fun chatView(c: Conversation, convertView: View?): View {
-        val root = convertView as? LinearLayout ?: LinearLayout(act).also {
-            it.orientation = LinearLayout.VERTICAL
-            it.setPadding(Ui.dp(act, 16), Ui.dp(act, 8), Ui.dp(act, 12), Ui.dp(act, 8))
+    private fun chatView(r: SidebarRow.Chat, root: View): View {
+        val lin = root as LinearLayout
+        lin.removeAllViews()
+        lin.orientation = LinearLayout.HORIZONTAL
+        // v1.3.12 icon task (sidebar step 2): the open chat gets a surface
+        // background and a 3dp accent bar on its left edge.
+        lin.background = if (r.open) Ui.round(Ui.SURFACE, 8f) else null
+        if (r.open) {
+            val bar = View(act)
+            bar.setBackgroundColor(Ui.ACCENT)
+            lin.addView(bar, LinearLayout.LayoutParams(
+                Ui.dp(act, 3), ViewGroup.LayoutParams.MATCH_PARENT))
         }
-        root.removeAllViews()
-        // v1.2.10 item 2: pinned chats carry a pin marker.
-        val title = Ui.tv(act,
-            (if (c.pinned) "📌 " else "") + c.title.ifBlank { "(untitled)" }, 15f, Ui.TEXT)
+        val col = LinearLayout(act)
+        col.orientation = LinearLayout.VERTICAL
+        col.setPadding(Ui.dp(act, if (r.open) 13 else 16), Ui.dp(act, 10),
+            Ui.dp(act, 12), Ui.dp(act, 10))
+        // v1.3.12 §8.2: every sidebar row keeps a ≥48dp touch target.
+        lin.minimumHeight = Ui.dp(act, 48)
+        val titleRow = LinearLayout(act)
+        titleRow.orientation = LinearLayout.HORIZONTAL
+        titleRow.gravity = Gravity.CENTER_VERTICAL
+        if (r.conv.pinned) {
+            val pin = PinIcon(act)
+            pin.tint = Ui.ACCENT
+            titleRow.addView(pin, LinearLayout.LayoutParams(Ui.dp(act, 13), Ui.dp(act, 13)))
+        }
+        val title = Ui.tv(act, r.conv.title.ifBlank { "(untitled)" }, 15f, Ui.TEXT)
         title.maxLines = 1
         title.ellipsize = TextUtils.TruncateAt.END
-        root.addView(title)
-        val date = Ui.tv(act, fmt.format(Date(c.updatedAt)), 12f, Ui.DIM)
-        val lp = LinearLayout.LayoutParams(
+        val tlp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        if (r.conv.pinned) tlp.marginStart = Ui.dp(act, 5)
+        titleRow.addView(title, tlp)
+        col.addView(titleRow)
+        val second = LinearLayout(act)
+        second.orientation = LinearLayout.HORIZONTAL
+        val prev = Ui.tv(act, r.preview, 12f, Ui.DIM)
+        prev.maxLines = 1
+        prev.ellipsize = TextUtils.TruncateAt.END
+        second.addView(prev, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        var right = r.dateText
+        if (r.model.isNotBlank()) right = r.model + "  ·  " + right
+        val rt = Ui.tv(act, right, 11f, Ui.DIM)
+        rt.maxLines = 1
+        val rlp = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        lp.topMargin = Ui.dp(act, 1)
-        root.addView(date, lp)
-        root.setOnClickListener { act.openConversation(c) }
-        root.setOnLongClickListener { act.chatMenu(c); true }
-        return root
+        rlp.marginStart = Ui.dp(act, 8)
+        second.addView(rt, rlp)
+        val slp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        slp.topMargin = Ui.dp(act, 2)
+        col.addView(second, slp)
+        lin.addView(col, LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        lin.minimumHeight = Ui.dp(act, 48)
+        lin.setOnClickListener { act.openConversation(r.conv) }
+        lin.setOnLongClickListener { act.chatMenu(r.conv); true }
+        return lin
     }
 }
 

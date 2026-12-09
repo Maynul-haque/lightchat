@@ -111,7 +111,8 @@ class ModelsActivity : Activity() {
         list.setOnItemLongClickListener { _, _, pos, _ -> showParams(rows[pos]); true }
         root.addView(list, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
-        root.addView(Ui.tabBar(this, "models"))
+        // v1.3.12 §10.6: "models" is not a tab destination — the dead bar
+        // with no highlighted tab is removed; this screen is reached from Keys.
         reload()
     }
 

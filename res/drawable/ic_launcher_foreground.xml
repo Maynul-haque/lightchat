@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- v1.3.12 icon task: white chat bubble (rounded rect + down-left tail)
+         with a small gold 4-point spark in its centre. All artwork inside the
+         66dp safe zone (21..87); two paths only, no groups, no gradients. -->
+    <!-- bubble body + tail: base on the bottom edge x=38..48, tip (34,80) -->
+    <path android:fillColor="#FFFFFF"
+        android:pathData="M36,30 L72,30 A13,13 0 0 1 85,43 L85,55 A13,13 0 0 1 72,68 L48,68 L34,80 L38,68 L36,68 A13,13 0 0 1 23,55 L23,43 A13,13 0 0 1 36,30 Z"/>
+    <!-- gold spark, 4-point star centred (54,49), slightly concave sides -->
+    <path android:fillColor="#FBBF24"
+        android:pathData="M54,41 L57,46 L62,49 L57,52 L54,57 L51,52 L46,49 L51,46 Z"/>
+</vector>

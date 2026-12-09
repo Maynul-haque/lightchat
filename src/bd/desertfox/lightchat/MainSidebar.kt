@@ -149,9 +149,23 @@ internal fun MainActivity.folderMenu(f: Folder) {
 
 internal fun MainActivity.refreshSidebar() {
     val adapter = chatsList.adapter as? ChatsAdapter ?: return
-    adapter.rows = computeSidebarRows()
-    adapter.notifyDataSetChanged()
+    // v1.3.12 icon task (sidebar step 6): DiffUtil submit — only changed
+    // rows rebind, the full-list refresh is gone.
+    adapter.submitList(computeSidebarRows())
 }
+
+/** v1.3.12 icon task (sidebar step 2): snapshot for a chat row — last
+ *  message preview, model name, short date, and whether it is the open
+ *  chat, all captured so DiffUtil can see what moved. */
+internal fun MainActivity.sidebarChatRow(c: Conversation): SidebarRow.Chat {
+    val preview = c.messages.lastOrNull { it.content.isNotBlank() }
+        ?.content?.replace(Regex("\\s+"), " ")?.trim() ?: ""
+    return SidebarRow.Chat(c, preview, c.modelId, shortDate(c.updatedAt), conv === c)
+}
+
+/** "MMM d" — the same date format the old sidebar row used. */
+internal fun MainActivity.shortDate(ts: Long): String =
+    java.text.SimpleDateFormat("MMM d", java.util.Locale.US).format(java.util.Date(ts))
 
 /** Sidebar rows for the current search query: a flat filtered list
  *  while searching; otherwise folder sections on top, then unfiled
@@ -163,7 +177,7 @@ internal fun MainActivity.computeSidebarRows(): List<SidebarRow> {
     if (q.isNotEmpty()) {
         val hits = Store.chats.filter { it.title.lowercase().contains(q) }
         rows.add(SidebarRow.Header("Search results (" + hits.size + ")"))
-        for (c in hits) rows.add(SidebarRow.Chat(c))
+        for (c in hits) rows.add(sidebarChatRow(c))
         return rows
     }
     // v1.2.10 item 2: pinned chats hold a section at the very top and
@@ -171,13 +185,13 @@ internal fun MainActivity.computeSidebarRows(): List<SidebarRow> {
     val pinned = Store.chats.filter { it.pinned }
     if (pinned.isNotEmpty()) {
         rows.add(SidebarRow.Header("Pinned (" + pinned.size + ")"))
-        for (c in pinned) rows.add(SidebarRow.Chat(c))
+        for (c in pinned) rows.add(sidebarChatRow(c))
     }
     for (f in Store.folders) {
         val inFolder = Store.chats.filter { it.folderId == f.id && !it.pinned }
         val expanded = !collapsedFolders.contains(f.id)
         rows.add(SidebarRow.FolderHead(f, expanded, inFolder.size))
-        if (expanded) for (c in inFolder) rows.add(SidebarRow.Chat(c))
+        if (expanded) for (c in inFolder) rows.add(sidebarChatRow(c))
     }
     var lastLabel: String? = null
     for (c in Store.chats) {
@@ -187,7 +201,7 @@ internal fun MainActivity.computeSidebarRows(): List<SidebarRow> {
             rows.add(SidebarRow.Header(label))
             lastLabel = label
         }
-        rows.add(SidebarRow.Chat(c))
+        rows.add(sidebarChatRow(c))
     }
     return rows
 }

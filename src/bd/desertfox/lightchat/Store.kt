@@ -28,6 +28,20 @@ object Store {
     var settings = Settings("You are a helpful assistant.", "", "")
     /** v0.9.0: per-provider routing stats, keyed by provider id. */
     val stats = ConcurrentHashMap<String, Stats>()
+    /** v1.3.12 screenshot §10.5: rolling per-request event log for the
+     *  analytics screen (per-model table, time ranges, failures). */
+    val events = ArrayList<UsageEvent>()
+    const val EVENT_CAP = 2000
+
+    /** Record one model request. Called from network threads — synchronize. */
+    fun logUsage(ts: Long, providerId: String, model: String, ok: Boolean,
+                 tokens: Int, latMs: Long, err: String = "") {
+        synchronized(events) {
+            events.add(UsageEvent(ts, providerId, model, ok, tokens, latMs,
+                if (err.length > 120) err.substring(0, 120) else err))
+            while (events.size > EVENT_CAP) events.removeAt(0)
+        }
+    }
     val logLines = ArrayList<String>()
 
     private var appCtx: Context? = null
@@ -76,6 +90,11 @@ object Store {
                         val k = keys.next()
                         try { stats[k] = Stats.from(sa.getJSONObject(k)) } catch (e: Exception) {}
                     }
+                }
+                // v1.3.12 §10.5: the analytics event log (one bad entry skipped).
+                val ea = j.optJSONArray("events")
+                if (ea != null) for (i in 0 until ea.length()) {
+                    try { events.add(UsageEvent.from(ea.getJSONObject(i))) } catch (e: Exception) {}
                 }
                 val fa = j.optJSONArray("folders")
                 if (fa != null) for (i in 0 until fa.length()) {
@@ -357,6 +376,9 @@ object Store {
                     val sj = JSONObject()
                     for ((k, v) in stats) sj.put(k, v.toJson())
                     cj.put("stats", sj)
+                    synchronized(events) {
+                        cj.put("events", JSONArray(events.takeLast(EVENT_CAP).map { it.toJson() }))
+                    }
                     cj.put("seeded", seeded)
                     synchronized(logLines) { cj.put("log", JSONArray(logLines)) }
                     cj.toString()

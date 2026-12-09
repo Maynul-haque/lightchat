@@ -72,6 +72,11 @@ class ProvidersActivity : Activity() {
         Ui.applyTheme(Store.settings.theme, this)   // v1.2.6 item 21: open in the saved palette
         Ui.markBuilt(this)
         buildUi()
+        // v1.3.12 screenshot §10.5: Analytics' Open action jumps straight to
+        // one provider's editor.
+        intent.getStringExtra("edit")?.let { id ->
+            Store.providers.firstOrNull { it.id == id }?.let { editProvider(it) }
+        }
     }
 
     private fun buildUi() {
@@ -139,6 +144,9 @@ class ProvidersActivity : Activity() {
         list.adapter = ProvidersAdapter(this)
         root.addView(list, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        // v1.3.12 screenshot §10.6: Keys is a real tab — the bar must stay
+        // visible here exactly like on Chat and Server.
+        root.addView(Ui.tabBar(this, "keys"))
 
         // v0.6.0: the hint is a real view now, hidden once the first
         // provider exists (it used to stay forever after being added once).
@@ -373,10 +381,58 @@ class ProvidersActivity : Activity() {
         status.setPadding(0, Ui.dp(this, 10), 0, 0)
 
         val modelsTv = Ui.tv(this, "", 12f, Ui.DIM)
+        // v1.3.12 screenshot §10.4: a per-model status list under the count
+        // line — each row shows the model id and, after a test, a Ready /
+        // Failed chip. Rows render lazily (first 12) so a 200-model provider
+        // doesn't balloon the form.
+        val modelsCol = LinearLayout(this)
+        modelsCol.orientation = LinearLayout.VERTICAL
+        val modelStatus = HashMap<String, String>()  // model id → "ready" | "fail: <msg>"
+        fun refreshModelsCol() {
+            modelsCol.removeAllViews()
+            fun row(id: String) {
+                val r = LinearLayout(this)
+                r.orientation = LinearLayout.HORIZONTAL
+                r.gravity = Gravity.CENTER_VERTICAL
+                val name = Ui.tv(this, id, 12f, Ui.TEXT)
+                name.maxLines = 1
+                name.ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+                r.addView(name, LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                val st = modelStatus[id]
+                if (st != null) {
+                    val ok = st == "ready"
+                    val chip = Ui.tv(this, if (ok) "Ready" else "Failed",
+                        11f, if (ok) 0xFF7ED4A6.toInt() else Ui.ERROR)
+                    chip.background = Ui.round(Ui.SURFACE, 6f)
+                    chip.setPadding(Ui.dp(this, 8), Ui.dp(this, 2), Ui.dp(this, 8), Ui.dp(this, 2))
+                    if (!ok) {
+                        chip.maxLines = 1
+                        chip.ellipsize = android.text.TextUtils.TruncateAt.END
+                        chip.contentDescription = "Failed: " + st.removePrefix("fail: ")
+                    }
+                    r.addView(chip, LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        marginStart = Ui.dp(this@ProvidersActivity, 8)
+                    })
+                }
+                modelsCol.addView(r, LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                    setMargins(0, Ui.dp(this@ProvidersActivity, 2), 0, 0)
+                })
+            }
+            val shown = localModels.take(12)
+            for (m in shown) row(m)
+            if (localModels.size > 12) {
+                val more = Ui.tv(this, "+ " + (localModels.size - 12) + " more", 11f, Ui.DIM)
+                modelsCol.addView(more)
+            }
+        }
         fun refreshModelsTv() {
             modelsTv.text = if (localModels.isEmpty()) "No models yet"
             else localModels.size.toString() + " models: " +
                 localModels.take(8).joinToString(", ") + (if (localModels.size > 8) " …" else "")
+            refreshModelsCol()
         }
         refreshModelsTv()
 
@@ -433,11 +489,14 @@ class ProvidersActivity : Activity() {
 
         val fetchBtn = pill("Fetch models")
         val testBtn = pill("Test")
+        val testAllBtn = pill("Test all")
         val allowBtn = pill("Allowed")
         btnRow.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
         form.addView(btnRow, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         form.addView(modelsTv, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        form.addView(modelsCol, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         form.addView(status, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -480,6 +539,39 @@ class ProvidersActivity : Activity() {
                         status.setTextColor(Ui.ERROR)
                         Ui.toast(this, "Fetch failed")
                     }
+                }
+            }.start()
+        }
+
+        testAllBtn.setOnClickListener {
+            // v1.3.12 screenshot §10.4: test every model this provider lists,
+            // sequentially (battery-friendly), painting each row's Ready /
+            // Failed chip as its answer lands.
+            if (localModels.isEmpty()) {
+                status.text = "Fetch models first — Test all needs models"
+                status.setTextColor(Ui.ERROR)
+                return@setOnClickListener
+            }
+            val probe = tempProvider()
+            val list = ArrayList(localModels)
+            modelStatus.clear()
+            testAllBtn.isEnabled = false
+            Thread {
+                var ready = 0; var failed = 0
+                for ((idx, m) in list.withIndex()) {
+                    val r = ChatClient.testProvider(probe, m)
+                    runOnUiThread {
+                        modelStatus[m] = if (r.ok) "ready" else "fail: " + r.detail
+                        if (r.ok) ready++ else failed++
+                        refreshModelsCol()
+                        status.text = "Testing " + (idx + 1) + "/" + list.size + " — " + m
+                        status.setTextColor(Ui.DIM)
+                    }
+                }
+                runOnUiThread {
+                    testAllBtn.isEnabled = true
+                    status.text = "Test done: " + ready + " Ready, " + failed + " Failed"
+                    status.setTextColor(if (failed == 0) 0xFF7ED4A6.toInt() else Ui.ERROR)
                 }
             }.start()
         }

@@ -7,8 +7,8 @@ import org.json.JSONObject
  *  build.sh must be kept in sync (aapt2 link --version-code/--version-name);
  *  ChatClient.USER_AGENT and the Settings About line read this constant. */
 object BuildInfo {
-    const val VERSION_NAME = "1.3.11"
-    const val VERSION_CODE = 45
+    const val VERSION_NAME = "1.3.12"
+    const val VERSION_CODE = 46
 }
 
 class Provider(
@@ -327,6 +327,22 @@ class Stats(var attempts: Int = 0, var successes: Int = 0, var tokens: Int = 0,
     }
 }
 
+/** v1.3.12 screenshot §10.5: one recorded model request. A rolling event log
+ *  (newest EVENT_CAP kept) powers the per-model analytics table, the
+ *  Today/7d/All ranges and the failures list — the legacy Stats totals stay
+ *  untouched for routing. */
+class UsageEvent(val ts: Long, val providerId: String, val model: String,
+                 val ok: Boolean, val tokens: Int, val latMs: Long,
+                 val err: String = "") {
+    fun toJson(): JSONObject = JSONObject().put("ts", ts).put("p", providerId)
+        .put("m", model).put("ok", ok).put("t", tokens).put("l", latMs).put("e", err)
+    companion object {
+        fun from(j: JSONObject) = UsageEvent(
+            j.optLong("ts"), j.optString("p"), j.optString("m"), j.optBoolean("ok"),
+            j.optInt("t"), j.optLong("l"), j.optString("e"))
+    }
+}
+
 /** Wishlist item 8 (v1.3.0): a per-client LAN-server access key. Every
  *  device or app that calls the phone's LAN API gets its own key, so one
  *  leaky client can be revoked without touching the rest. Stored with the
@@ -408,6 +424,9 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
     /** v1.3.7 item 42: visual style — "classic" (ChatGPT-like neutral) or
      *  "material" (Material You tonal surfaces, bigger radii). */
     var themeStyle: String = "classic"
+    /** v1.3.12 modern-UI item 1: wallpaper-derived accent is opt-in
+     *  (default OFF) — the brand emerald stays the default in both themes. */
+    var dynamicColor: Boolean = false
     /** v1.3.7 item 39: models a provider permanently refused (404 "does not
      *  exist" / "answers only ..."). The router skips them until the user
      *  refreshes that provider's model list. Keyed by provider NAME. */
@@ -461,6 +480,7 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
         .put("imageQuality", imageQuality)
         .put("compBudgetChars", compBudgetChars)
         .put("themeStyle", themeStyle)
+        .put("dynamicColor", dynamicColor)
         .put("deadModels", JSONObject().apply {
             for ((k, v) in deadModels) put(k, JSONArray().apply { for (m in v) put(m) })
         })
@@ -512,6 +532,7 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
             compBudgetChars = j.optInt("compBudgetChars", CompKit.DEFAULT_BUDGET)
             // v1.3.7 items 39/42: dead-model registry + the style choice.
             themeStyle = j.optString("themeStyle", "classic")
+            dynamicColor = j.optBoolean("dynamicColor", false)
             deadModels = LinkedHashMap()
             val dmj = j.optJSONObject("deadModels")
             if (dmj != null) {

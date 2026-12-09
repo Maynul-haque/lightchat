@@ -54,11 +54,12 @@ internal lateinit var input: EditText
     private var activeModelNote: String? = null
 internal lateinit var scrim: View
 internal lateinit var sidebarPanel: LinearLayout
-internal lateinit var chatsList: ListView
+internal lateinit var chatsList: RecyclerView
     // v0.5.1: nullable — the chatList scroll listener is registered before
     // this view is created in buildUi(), so the listener must never assume
     // it is initialised (UninitializedPropertyAccessException on launch).
     private var scrollDownBtn: TextView? = null
+    private var fastScroller: FastScroller? = null
 
 internal var conv: Conversation? = null
     private var chatAdapter: ChatAdapter? = null
@@ -268,7 +269,11 @@ internal var pendingFolderId = ""
         modelBtn.ellipsize = TextUtils.TruncateAt.MIDDLE
         // v1.2.0: the model selector reads as a pill, not bare text.
         modelBtn.background = Ui.round(Ui.SURFACE, 14f)
-        modelBtn.setPadding(Ui.dp(this, 12), Ui.dp(this, 5), Ui.dp(this, 12), Ui.dp(this, 5))
+        modelBtn.setPadding(Ui.dp(this, 12), Ui.dp(this, 5), Ui.dp(this, 22), Ui.dp(this, 5))
+        // v1.3.12 §8.4: the pill reads as a dropdown — a small drawn-vector
+        // chevron rides its right edge, like ChatGPT / Gemini's switcher.
+        modelBtn.setCompoundDrawablesWithIntrinsicBounds(0, 0, R.drawable.ic_chevron_down, 0)
+        modelBtn.compoundDrawablePadding = Ui.dp(this, 6)
         modelBtn.setOnClickListener { openModelPicker() }
         bar.addView(modelBtn, Toolbar.LayoutParams(
             Ui.dp(this, 210), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.CENTER))
@@ -334,14 +339,24 @@ internal var pendingFolderId = ""
         // off so a notify on every stream tick never spawns add/move animations.
         chatList.layoutManager = LinearLayoutManager(this)
         chatList.itemAnimator = null
+        // v1.3.12 §10.2: a visible accent scrollbar thumb on API 29+.
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            chatList.isVerticalScrollBarEnabled = true
+            chatList.scrollBarStyle = View.SCROLLBARS_INSIDE_OVERLAY
+            val thumb = android.graphics.drawable.GradientDrawable()
+            thumb.setColor(Ui.ACCENT)
+            thumb.cornerRadius = Ui.dp(this, 2).toFloat()
+            chatList.verticalScrollbarThumbDrawable = thumb
+        }
         // P1-2: track whether the user scrolled away from the bottom, so the
         // floating ↓ button can appear instead of a forced scroll.
         chatList.addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrolled(rv: RecyclerView, dx: Int, dy: Int) {
-                // v0.5.1: scrollDownBtn is created later in buildUi() — the
-                // listener must tolerate it not existing yet.
+                // v1.3.12 §10.2: ↓ shows whenever the list is scrolled away
+                // from the bottom — streaming or not, short chats at the
+                // bottom show nothing.
+                fastScroller?.update(chatList)
                 val btn = scrollDownBtn ?: return
-                if (!isStreaming()) { btn.visibility = View.GONE; return }
                 val lm = chatList.layoutManager as? LinearLayoutManager
                 val last = lm?.findLastVisibleItemPosition() ?: -1
                 btn.visibility = if (chatAtBottom(last, chatAdapter?.count ?: 0)) View.GONE else View.VISIBLE
@@ -349,7 +364,16 @@ internal var pendingFolderId = ""
         })
         val listLp = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
-        content.addView(chatList, listLp)
+        // v1.3.12 §10.2: drag-to-jump fast scroller on the right edge —
+        // visible only for 20+ message chats (FastScroller.FAST_MIN).
+        val chatWrap = FrameLayout(this)
+        chatWrap.addView(chatList, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        fastScroller = FastScroller(this)
+        fastScroller?.rv = chatList
+        chatWrap.addView(fastScroller, FrameLayout.LayoutParams(
+            Ui.dp(this, 14), ViewGroup.LayoutParams.MATCH_PARENT, Gravity.END))
+        content.addView(chatWrap, listLp)
 
         // Empty state
         emptyState = LinearLayout(this)
@@ -543,29 +567,100 @@ internal var pendingFolderId = ""
         root.addView(sidebarPanel, FrameLayout.LayoutParams(
             panelWidth, ViewGroup.LayoutParams.MATCH_PARENT))
 
+        // v1.3.12 icon task: rebuilt sidebar — New chat first, search with
+        // icon + clear, an icon row for New folder + Logs, the chat list on
+        // RecyclerView + DiffUtil, one bottom row of three tabs, and a
+        // close button in the header. Vector icons only, no emoji glyphs.
         val header = LinearLayout(this)
         header.orientation = LinearLayout.HORIZONTAL
         header.gravity = Gravity.CENTER_VERTICAL
-        header.setPadding(Ui.dp(this, 16), Ui.dp(this, 14), Ui.dp(this, 12), Ui.dp(this, 8))
+        header.setPadding(Ui.dp(this, 16), Ui.dp(this, 10), Ui.dp(this, 4), Ui.dp(this, 8))
         val title = Ui.tv(this, "LightChat", 18f, Ui.TEXT)
-        header.addView(title, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        header.addView(title, LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val closeBtn = CloseIcon(this)
+        closeBtn.tint = Ui.TEXT
+        closeBtn.contentDescription = "Close sidebar"
+        closeBtn.setPadding(Ui.dp(this, 14), Ui.dp(this, 14), Ui.dp(this, 14), Ui.dp(this, 14))
+        closeBtn.setOnClickListener { closeSidebar() }
+        header.addView(closeBtn, LinearLayout.LayoutParams(Ui.dp(this, 48), Ui.dp(this, 48)))
         sidebarPanel.addView(header, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
-        // v1.2.1: New chat / New folder are the two icons that used to sit
-        // on the bottom bar — moved here as an icon row (their text buttons
-        // are gone), and the bottom bar keeps only screens.
+        // step 1a: one large full-width accent button at the very top.
+        val newChatBtn = LinearLayout(this)
+        newChatBtn.orientation = LinearLayout.HORIZONTAL
+        newChatBtn.gravity = Gravity.CENTER
+        newChatBtn.background = Ui.round(Ui.ACCENT, 12f)
+        newChatBtn.minimumHeight = Ui.dp(this, 48)
+        val ncIcon = PlusIcon(this)
+        ncIcon.tint = Ui.ACCENT_TEXT
+        newChatBtn.addView(ncIcon, LinearLayout.LayoutParams(Ui.dp(this, 16), Ui.dp(this, 16)))
+        val ncLabel = Ui.tv(this, "New chat", 15f, Ui.ACCENT_TEXT)
+        val nclp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        nclp.marginStart = Ui.dp(this, 8)
+        newChatBtn.addView(ncLabel, nclp)
+        newChatBtn.setOnClickListener { newChat() }
+        val ncLp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        ncLp.setMargins(Ui.dp(this, 12), Ui.dp(this, 6), Ui.dp(this, 12), Ui.dp(this, 4))
+        sidebarPanel.addView(newChatBtn, ncLp)
+
+        // step 1b: search box with a search icon and a clear button that
+        // shows only while the box holds text.
+        val searchRow = LinearLayout(this)
+        searchRow.orientation = LinearLayout.HORIZONTAL
+        searchRow.gravity = Gravity.CENTER_VERTICAL
+        searchRow.background = Ui.round(Ui.INPUT_BG, 10f)
+        searchRow.setPadding(Ui.dp(this, 12), Ui.dp(this, 2), Ui.dp(this, 2), Ui.dp(this, 2))
+        val sIcon = SearchIcon(this)
+        sIcon.tint = Ui.DIM
+        searchRow.addView(sIcon, LinearLayout.LayoutParams(Ui.dp(this, 16), Ui.dp(this, 16)))
+        val searchEt = EditText(this)
+        searchEt.hint = "Search chats…"
+        searchEt.setHintTextColor(Ui.DIM)
+        searchEt.setTextColor(Ui.TEXT)
+        searchEt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+        searchEt.background = null
+        searchEt.isSingleLine = true
+        searchEt.setPadding(Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 8))
+        val clearBtn = CloseIcon(this)
+        clearBtn.tint = Ui.DIM
+        clearBtn.visibility = View.GONE
+        clearBtn.contentDescription = "Clear search"
+        clearBtn.setPadding(Ui.dp(this, 13), Ui.dp(this, 13), Ui.dp(this, 13), Ui.dp(this, 13))
+        clearBtn.setOnClickListener { searchEt.setText("") }
+        searchEt.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {
+                sidebarQuery = s?.toString() ?: ""
+                clearBtn.visibility = if (sidebarQuery.isEmpty()) View.GONE else View.VISIBLE
+                refreshSidebar()
+            }
+            override fun afterTextChanged(s: android.text.Editable?) {}
+        })
+        searchRow.addView(searchEt, LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        searchRow.addView(clearBtn, LinearLayout.LayoutParams(Ui.dp(this, 40), Ui.dp(this, 40)))
+        val searchLp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        searchLp.setMargins(Ui.dp(this, 12), 0, Ui.dp(this, 12), Ui.dp(this, 8))
+        sidebarPanel.addView(searchRow, searchLp)
+
+        // step 1c: a compact row of small icon buttons — New folder, Logs
+        // (Logs stays in the sidebar). Tap targets ≥ 48dp.
         val quickRow = LinearLayout(this)
         quickRow.orientation = LinearLayout.HORIZONTAL
-        fun quickIcon(glyph: String, label: String, onClick: () -> Unit) {
+        fun smallIconBtn(icon: View, label: String, onClick: () -> Unit) {
             val col = LinearLayout(this)
             col.orientation = LinearLayout.VERTICAL
             col.gravity = Gravity.CENTER
             col.background = Ui.round(Ui.SURFACE, 10f)
-            col.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 8))
-            val g = Ui.tv(this, glyph, 20f, Ui.TEXT)
-            g.gravity = Gravity.CENTER
-            col.addView(g)
+            col.minimumHeight = Ui.dp(this, 48)
+            col.setPadding(0, Ui.dp(this, 5), 0, Ui.dp(this, 5))
+            col.addView(icon, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 20)))
             val l = Ui.tv(this, label, 11f, Ui.DIM)
             l.gravity = Gravity.CENTER
             col.addView(l)
@@ -574,10 +669,8 @@ internal var pendingFolderId = ""
             if (quickRow.childCount >= 1) lp.marginStart = Ui.dp(this, 6)
             quickRow.addView(col, lp)
         }
-        quickIcon("✚", "New chat") { newChat() }
-        quickIcon("📁", "New folder") { newFolder() }
-        // v1.3.7 item 38: Logs back in the sidebar.
-        quickIcon("▤", "Logs") {
+        smallIconBtn(FolderIcon(this).apply { tint = Ui.TEXT }, "New folder") { newFolder() }
+        smallIconBtn(LogsIcon(this).apply { tint = Ui.TEXT }, "Logs") {
             closeSidebar()
             startActivity(android.content.Intent(this, LogsActivity::class.java))
         }
@@ -586,67 +679,50 @@ internal var pendingFolderId = ""
         qlp.setMargins(Ui.dp(this, 12), Ui.dp(this, 4), Ui.dp(this, 12), Ui.dp(this, 4))
         sidebarPanel.addView(quickRow, qlp)
 
-        // v0.6.0: sidebar search — filters chats by title as you type.
-        val searchEt = EditText(this)
-        searchEt.hint = "Search chats…"
-        searchEt.setHintTextColor(Ui.DIM)
-        searchEt.setTextColor(Ui.TEXT)
-        searchEt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-        searchEt.background = Ui.round(Ui.INPUT_BG, 10f)
-        searchEt.isSingleLine = true
-        searchEt.setPadding(Ui.dp(this, 14), Ui.dp(this, 9), Ui.dp(this, 14), Ui.dp(this, 9))
-        searchEt.addTextChangedListener(object : android.text.TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {
-                sidebarQuery = s?.toString() ?: ""
-                refreshSidebar()
-            }
-            override fun afterTextChanged(s: android.text.Editable?) {}
-        })
-        val searchLp = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        searchLp.setMargins(Ui.dp(this, 12), 0, Ui.dp(this, 12), Ui.dp(this, 8))
-        sidebarPanel.addView(searchEt, searchLp)
-
-        chatsList = ListView(this)
-        chatsList.divider = null
+        // step 6: the chat list moves from ListView to RecyclerView with
+        // DiffUtil — a refresh rebinds only the rows that changed.
+        chatsList = RecyclerView(this)
+        chatsList.layoutManager = LinearLayoutManager(this)
         chatsList.adapter = ChatsAdapter(this)
         sidebarPanel.addView(chatsList, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
-        // v1.3.11 items 52+53: Settings sits at the sidebar's bottom-right
-        // corner; Providers and Analytics moved out of Settings' Screens
-        // section stack right above it.
-        val corner = LinearLayout(this)
-        corner.orientation = LinearLayout.VERTICAL
-        corner.gravity = Gravity.END
-        fun cornerBtn(glyph: String, label: String, onClick: () -> Unit) {
-            val row = LinearLayout(this)
-            row.orientation = LinearLayout.HORIZONTAL
-            row.gravity = Gravity.CENTER_VERTICAL
-            row.setPadding(Ui.dp(this, 14), Ui.dp(this, 7), Ui.dp(this, 18), Ui.dp(this, 7))
-            val g = Ui.tv(this, glyph, 17f, Ui.TEXT)
-            row.addView(g)
-            val l = Ui.tv(this, label, 12f, Ui.DIM)
-            l.setPadding(Ui.dp(this, 8), 0, 0, 0)
-            row.addView(l)
-            row.setOnClickListener { onClick() }
-            corner.addView(row, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        // step 3: one bottom row, left to right — Providers, Analytics,
+        // Settings, each a vector icon + label, equal width, ≥ 48dp tap.
+        val hair = View(this)
+        hair.setBackgroundColor(Ui.BORDER)
+        sidebarPanel.addView(hair, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 1)))
+        val bottomRow = LinearLayout(this)
+        bottomRow.orientation = LinearLayout.HORIZONTAL
+        fun navTab(icon: View, label: String, onClick: () -> Unit) {
+            val col = LinearLayout(this)
+            col.orientation = LinearLayout.VERTICAL
+            col.gravity = Gravity.CENTER
+            col.minimumHeight = Ui.dp(this, 52)
+            col.setPadding(0, Ui.dp(this, 7), 0, Ui.dp(this, 7))
+            col.addView(icon, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 20)))
+            val l = Ui.tv(this, label, 11f, Ui.DIM)
+            l.gravity = Gravity.CENTER
+            col.addView(l)
+            col.setOnClickListener { onClick() }
+            bottomRow.addView(col, LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f))
         }
-        cornerBtn("\u2630", "Providers") {
+        navTab(KeyIcon(this).apply { tint = Ui.TEXT }, "Providers") {
             closeSidebar()
             startActivity(android.content.Intent(this, ProvidersActivity::class.java))
         }
-        cornerBtn("\uD83D\uDCCA", "Analytics") {
+        navTab(ChartIcon(this).apply { tint = Ui.TEXT }, "Analytics") {
             closeSidebar()
             startActivity(android.content.Intent(this, AnalyticsActivity::class.java))
         }
-        cornerBtn("\u2699", "Settings") {
+        navTab(GearIcon(this).apply { tint = Ui.TEXT }, "Settings") {
             closeSidebar()
             startActivity(android.content.Intent(this, SettingsActivity::class.java))
         }
-        sidebarPanel.addView(corner, bottomButtonLp())
+        sidebarPanel.addView(bottomRow, bottomButtonLp())
 
         sidebarPanel.translationX = -panelWidth.toFloat()
     }
@@ -1079,7 +1155,11 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
                     pendingSources = out.results
                     if (note != null) uiHandler.post {
                         note.content = "🔍 Searched the web — " + out.results.size + " results"
-                        chatAdapter?.notifyDataSetChanged()
+                        // v1.3.12 perf §7.6: one row, not the whole list.
+                        chatAdapter?.let { a ->
+                            val i = c.messages.indexOf(note)
+                            if (i >= 0) a.notifyItemChanged(i)
+                        }
                     }
                 } else if (note != null) {
                     uiHandler.post {
@@ -1088,7 +1168,11 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
                             "network" -> "No network for web search — answering without it"
                             else -> "Web search found nothing — answering without it"
                         }
-                        chatAdapter?.notifyDataSetChanged()
+                        // v1.3.12 perf §7.6: one row, not the whole list.
+                        chatAdapter?.let { a ->
+                            val i = c.messages.indexOf(note)
+                            if (i >= 0) a.notifyItemChanged(i)
+                        }
                     }
                 }
             }
@@ -1209,7 +1293,14 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
                         placeholder.content = ""
                         rawSb.setLength(0)
                         c.messages.add(Msg("note", "🛠 " + r.second, System.currentTimeMillis()))
-                        chatAdapter?.notifyDataSetChanged()
+                        // v1.3.12 perf §7.6: single-row updates, not a full
+                        // rebuild — placeholder row changed, note row inserted.
+                        chatAdapter?.let { a ->
+                            val pi = c.messages.indexOf(placeholder)
+                            val ni = c.messages.size - 1
+                            if (pi >= 0) a.notifyItemChanged(pi)
+                            if (ni > pi) a.notifyItemInserted(ni)
+                        }
                         scrollToBottom()
                     }
                 } else if (cc != null && cc.length() > 0) {
@@ -1390,7 +1481,8 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
             if (atBottom) scrollToBottom()
             else scrollDownBtn?.visibility = View.VISIBLE
         } else {
-            scrollDownBtn?.visibility = View.GONE
+            // v1.3.12 §10.2: scrolled away from the bottom, streaming or not.
+            scrollDownBtn?.visibility = if (atBottom) View.GONE else View.VISIBLE
         }
     }
 

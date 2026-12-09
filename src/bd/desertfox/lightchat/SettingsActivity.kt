@@ -7,28 +7,58 @@ import android.graphics.Typeface
 import android.os.Bundle
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
-import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.Switch
 import android.widget.TextView
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** v1.0.0: the Settings tab, full FreeLLMAPI clone: appearance (dark / light /
- *  system), chat defaults, the catalog sync row (manual + monthly auto from
- *  freellmapi.co), one-tap backup export / import, about, and the danger zone. */
+/** v1.0.0: the Settings tab. v1.3.12 icon task (§6): rebuilt — five sections
+ *  (Appearance, Chat & Model, Search, Data & Backup, About) with Advanced at
+ *  the bottom collapsed by default, one consistent row pattern (vector icon +
+ *  title + dim subtitle + control), real Switches instead of ON/OFF text,
+ *  single-choice dialogs instead of cycling buttons, a search box that
+ *  filters rows, persisted collapse state, and a red-bordered danger card.
+ *  No setting was removed or renamed. */
 class SettingsActivity : Activity() {
 
     private lateinit var sysEt: EditText
-    private lateinit var defaultBtn: Button
-    private lateinit var catalogLine: TextView
+    private lateinit var defaultSub: TextView
+    private lateinit var catalogSub: TextView
 
     private val reqExport = 41
     private val reqImport = 42
+
+    /** v1.3.12 §6.1: collapse state survives rotation and restart. */
+    private val prefs by lazy { getSharedPreferences("lc_settings_ui", MODE_PRIVATE) }
+    private val collapsed = LinkedHashSet<String>()
+    /** v1.3.12 §6.7: every filterable row registers (view, searchable text). */
+    private val allRows = ArrayList<Pair<View, String>>()
+    private val sections = LinkedHashMap<String, Pair<LinearLayout, LinearLayout>>()
+    private var cur: LinearLayout? = null
+    private lateinit var qualityRow: LinearLayout
+    private lateinit var compRow: LinearLayout
+    private lateinit var provRow: LinearLayout
+    private lateinit var dateRow: LinearLayout
+    private var promptOpen = false
+    private lateinit var promptCard: LinearLayout
+
+    /** v1.3.12 §6.6: system-prompt auto-save on text change, debounced. */
+    private val saveHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val saveRun = Runnable {
+        val t = sysEt.text.toString()
+        if (t != Store.settings.systemPrompt) {
+            Store.settings.systemPrompt = t
+            Store.saveNow()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -37,36 +67,43 @@ class SettingsActivity : Activity() {
         Store.load(this)
         Ui.applyTheme(Store.settings.theme, this)   // v1.2.6 item 21: open in the saved palette
         Ui.markBuilt(this)
+        loadCollapsed()
         buildUi()
     }
 
-    private var host: LinearLayout? = null
-
-    // v1.3.7 item 40: collapsible sections — tap a header to fold/unfold its
-    // rows. Collapse state lives for this screen's lifetime; every section
-    // starts open.
-    private val collapsed = LinkedHashSet<String>()
-    private var cur: LinearLayout? = null
-
-    /** Add to the open section's container (or the root before the first). */
-    private fun add(v: android.view.View, lp: ViewGroup.LayoutParams? = null) {
-        val c = cur ?: host ?: return
-        if (lp != null) c.addView(v, lp) else c.addView(v)
+    private fun loadCollapsed() {
+        collapsed.clear()
+        for ((name, pair) in sectionNames) if (isCollapsed(name)) collapsed.add(name)
+        promptOpen = prefs.getBoolean("promptOpen", false)
     }
+
+    /** §6.1: Advanced starts collapsed; every other section starts open. */
+    private fun isCollapsed(name: String): Boolean =
+        prefs.getBoolean("c_" + name, name == "Advanced")
+
+    /** The five sections + Advanced, in display order. */
+    private val sectionNames = linkedMapOf(
+        "Appearance" to 1, "Chat & Model" to 2, "Search" to 3,
+        "Data & Backup" to 4, "About" to 5, "Advanced" to 6)
 
     private fun section(text: String) {
         val head = LinearLayout(this)
         head.orientation = LinearLayout.HORIZONTAL
         head.gravity = Gravity.CENTER_VERTICAL
         head.background = Ui.round(Ui.SURFACE, 10f)
+        head.minimumHeight = Ui.dp(this, 48)
         head.setPadding(Ui.dp(this, 12), Ui.dp(this, 10), Ui.dp(this, 12), Ui.dp(this, 10))
-        val chevron = Ui.tv(this, if (text in collapsed) "\u25B8" else "\u25BE", 14f, Ui.DIM)
-        head.addView(chevron)
-        head.addView(Ui.tv(this, " ", 13f, Ui.DIM))
+        val chevron = ChevronIcon(this)
+        chevron.tint = Ui.DIM
+        chevron.up = text !in collapsed
+        head.addView(chevron, LinearLayout.LayoutParams(Ui.dp(this, 16), Ui.dp(this, 16)))
         val t = Ui.tv(this, text, 13f, Ui.TEXT)
         t.typeface = Typeface.DEFAULT_BOLD
         t.isAllCaps = true
-        head.addView(t)
+        val tlp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        tlp.marginStart = Ui.dp(this, 10)
+        head.addView(t, tlp)
         val hlp = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         hlp.topMargin = Ui.dp(this, 14)
@@ -74,17 +111,112 @@ class SettingsActivity : Activity() {
         val cont = LinearLayout(this)
         cont.orientation = LinearLayout.VERTICAL
         cont.setPadding(0, Ui.dp(this, 6), 0, 0)
-        cont.visibility = if (text in collapsed) android.view.View.GONE else android.view.View.VISIBLE
+        cont.visibility = if (text in collapsed) View.GONE else View.VISIBLE
         host!!.addView(cont, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         head.setOnClickListener {
-            if (cont.visibility == android.view.View.GONE) {
-                cont.visibility = android.view.View.VISIBLE; chevron.text = "\u25BE"; collapsed.remove(text)
+            if (cont.visibility == View.GONE) {
+                cont.visibility = View.VISIBLE; chevron.up = true; collapsed.remove(text)
+                prefs.edit().putBoolean("c_" + text, false).apply()
             } else {
-                cont.visibility = android.view.View.GONE; chevron.text = "\u25B8"; collapsed.add(text)
+                cont.visibility = View.GONE; chevron.up = false; collapsed.add(text)
+                prefs.edit().putBoolean("c_" + text, true).apply()
             }
         }
+        sections[text] = head to cont
         cur = cont
+    }
+
+    /** §6.7: hide rows that do not match; sections with nothing left hide too. */
+    private fun applyFilter(raw: String) {
+        val q = raw.trim().lowercase()
+        for ((_, pair) in sections) pair.second.visibility = View.VISIBLE
+        for ((v, text) in allRows)
+            v.visibility = if (q.isEmpty() || text.lowercase().contains(q)) View.VISIBLE else View.GONE
+        for ((_, pair) in sections) {
+            var visible = 0
+            for (i in 0 until pair.second.childCount)
+                if (pair.second.getChildAt(i).visibility == View.VISIBLE) visible++
+            pair.first.visibility = if (visible == 0) View.GONE else View.VISIBLE
+            pair.second.visibility = if (visible == 0) View.GONE else View.VISIBLE
+        }
+        if (q.isEmpty()) {
+            for ((name, pair) in sections)
+                pair.second.visibility = if (name in collapsed) View.GONE else View.VISIBLE
+        }
+    }
+
+    /** §6.2: the one row pattern — vector icon, title, dim subtitle, control. */
+    private fun row(icon: View, title: String, subtitle: String,
+                    control: View? = null, onClick: (() -> Unit)? = null): LinearLayout {
+        val r = LinearLayout(this)
+        r.orientation = LinearLayout.HORIZONTAL
+        r.gravity = Gravity.CENTER_VERTICAL
+        r.background = Ui.round(Ui.SURFACE, 10f)
+        r.minimumHeight = Ui.dp(this, 52)
+        r.setPadding(Ui.dp(this, 14), Ui.dp(this, 9), Ui.dp(this, 12), Ui.dp(this, 9))
+        r.addView(icon, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 20)))
+        val col = LinearLayout(this)
+        col.orientation = LinearLayout.VERTICAL
+        col.setPadding(Ui.dp(this, 12), 0, 0, 0)
+        val t = Ui.tv(this, title, 14f, Ui.TEXT)
+        col.addView(t)
+        val s = Ui.tv(this, subtitle, 11f, Ui.DIM)
+        col.addView(s)
+        r.addView(col, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        if (control != null) r.addView(control)
+        if (onClick != null) r.setOnClickListener { onClick() }
+        r.tag = s   // the subtitle TextView, for dynamic updates after a change
+        return r
+    }
+
+    /** Build + place + register a row in one step. */
+    private fun addRow(icon: View, title: String, subtitle: String,
+                       control: View? = null, onClick: (() -> Unit)? = null): LinearLayout {
+        val r = row(icon, title, subtitle, control, onClick)
+        add(r)
+        allRows.add(r to (title + " " + subtitle))
+        return r
+    }
+
+    private fun add(v: View, lp: ViewGroup.LayoutParams? = null) {
+        val c = cur ?: host ?: return
+        if (lp != null) c.addView(v, lp) else c.addView(v)
+    }
+
+    /** §6.3: a real Switch for every on/off setting. */
+    private fun switch(initial: Boolean, onChange: (Boolean) -> Unit): Switch {
+        val sw = Switch(this)
+        sw.isChecked = initial
+        sw.setOnCheckedChangeListener { _, c -> onChange(c) }
+        return sw
+    }
+
+    /** §6.4: single-choice dialog listing ALL options, current one checked. */
+    private fun choice(title: String, options: Array<String>, labels: Array<String>,
+                       current: String, onPick: (String) -> Unit) {
+        val checked = options.indexOf(current).coerceAtLeast(0)
+        Dialogs.beautify(AlertDialog.Builder(this)
+            .setTitle(title)
+            .setSingleChoiceItems(labels, checked) { d, w ->
+                onPick(options[w]); d.dismiss()
+            }
+            .setNegativeButton("Cancel", null)
+            .show())
+    }
+
+    /** One free-text entry dialog for a key or URL; empty input clears it. */
+    private fun keyDialog(title: String, current: String, onSave: (String) -> Unit) {
+        val et = EditText(this)
+        et.hint = "paste here — leave empty to clear"
+        et.setText(current)
+        Dialogs.beautify(AlertDialog.Builder(this)
+            .setTitle(title)
+            .setView(et)
+            .setPositiveButton("Save") { _, _ -> onSave(et.text.toString().trim()) }
+            .setNegativeButton("Cancel", null)
+            .show())
     }
 
     private fun buildUi() {
@@ -97,40 +229,128 @@ class SettingsActivity : Activity() {
         val root = LinearLayout(this)
         root.orientation = LinearLayout.VERTICAL
         root.setPadding(Ui.dp(this, 16), Ui.dp(this, 12), Ui.dp(this, 16), Ui.dp(this, 24))
-        scroll.addView(root, android.widget.FrameLayout.LayoutParams(
+        scroll.addView(root, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         host = root
 
         val bar = LinearLayout(this)
         bar.orientation = LinearLayout.HORIZONTAL
         bar.gravity = Gravity.CENTER_VERTICAL
-        val back = Ui.tv(this, "←", 20f, Ui.TEXT)
-        back.setPadding(0, 0, Ui.dp(this, 14), 0)
+        val back = ArrowBackIcon(this)
+        back.tint = Ui.TEXT
+        back.contentDescription = "Back"
+        back.setPadding(Ui.dp(this, 12), Ui.dp(this, 12), Ui.dp(this, 12), Ui.dp(this, 12))
         back.setOnClickListener { finish() }
-        bar.addView(back)
+        bar.addView(back, LinearLayout.LayoutParams(Ui.dp(this, 48), Ui.dp(this, 48)))
         val title = Ui.tv(this, "Settings", 18f, Ui.TEXT)
         title.typeface = Typeface.DEFAULT_BOLD
         bar.addView(title)
-        add(bar, LinearLayout.LayoutParams(
+        host!!.addView(bar, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
+        // §6.7: settings search — filters rows by title / subtitle as you type.
+        val searchRow = LinearLayout(this)
+        searchRow.orientation = LinearLayout.HORIZONTAL
+        searchRow.gravity = Gravity.CENTER_VERTICAL
+        searchRow.background = Ui.round(Ui.INPUT_BG, 10f)
+        searchRow.setPadding(Ui.dp(this, 12), Ui.dp(this, 2), Ui.dp(this, 2), Ui.dp(this, 2))
+        val sIcon = SearchIcon(this)
+        sIcon.tint = Ui.DIM
+        searchRow.addView(sIcon, LinearLayout.LayoutParams(Ui.dp(this, 16), Ui.dp(this, 16)))
+        val searchEt = EditText(this)
+        searchEt.hint = "Search settings…"
+        searchEt.setHintTextColor(Ui.DIM)
+        searchEt.setTextColor(Ui.TEXT)
+        searchEt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+        searchEt.background = null
+        searchEt.isSingleLine = true
+        searchEt.setPadding(Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 8), Ui.dp(this, 8))
+        searchEt.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {
+                applyFilter(s?.toString() ?: "")
+            }
+            override fun afterTextChanged(s: android.text.Editable?) {}
+        })
+        searchRow.addView(searchEt, LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        val slp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        slp.topMargin = Ui.dp(this, 8)
+        root.addView(searchRow, slp)
+
+        cur = root
+
+        // ---- Appearance ----
         section("Appearance")
-        val chips = LinearLayout(this)
-        chips.orientation = LinearLayout.HORIZONTAL
-        themeChip(chips, "Dark", "dark")
-        themeChip(chips, "Light", "light")
-        themeChip(chips, "System", "system")
-        add(chips)
+        fun themeLabel(v: String) = when (v) {
+            "light" -> "Light — white surfaces for daylight"
+            "system" -> "System — follows the phone's day/night setting"
+            else -> "Dark — dark surfaces, easiest on the eyes"
+        }
+        addRow(MoonIcon(this).apply { tint = Ui.TEXT }, "Theme",
+            themeLabel(Store.settings.theme)) {
+            choice("Theme", arrayOf("dark", "light", "system"),
+                arrayOf("Dark — dark surfaces, easiest on the eyes",
+                    "Light — white surfaces for daylight",
+                    "System — follows the phone's day/night setting"),
+                Store.settings.theme) { v ->
+                if (Store.settings.theme != v) {
+                    Store.settings.theme = v
+                    Store.save()
+                    Ui.applyTheme(v, this)
+                    recreate()
+                }
+            }
+        }
+        addRow(PaletteIcon(this).apply { tint = Ui.TEXT }, "Visual style",
+            if (Store.settings.themeStyle == "material")
+                "Material — Material You tonal surfaces, rounder bubbles"
+            else
+                "Classic — the compact original look") {
+            choice("Visual style", arrayOf("classic", "material"),
+                arrayOf("Classic — the compact original look",
+                    "Material — Material You tonal surfaces, rounder bubbles"),
+                Store.settings.themeStyle) { v ->
+                if (Store.settings.themeStyle != v) {
+                    Store.settings.themeStyle = v
+                    Store.save()
+                    Ui.applyTheme(Store.settings.theme, this)
+                    recreate()
+                }
+            }
+        }
+        // §8.1: wallpaper-derived accent is now opt-in, default OFF; the
+        // brand emerald stays the default accent in both dark and light.
+        addRow(ImageIcon(this).apply { tint = Ui.TEXT }, "Match wallpaper colours",
+            "Android 12+ only — off keeps the emerald accent",
+            switch(Store.settings.dynamicColor) { c ->
+                Store.settings.dynamicColor = c
+                Store.save()
+            })
 
-        // v1.3.7 item 42: the Material look as a second visual style.
-        val styleRow = LinearLayout(this)
-        styleRow.orientation = LinearLayout.HORIZONTAL
-        styleChip(styleRow, "Classic", "classic")
-        styleChip(styleRow, "Material", "material")
-        add(styleRow)
-
-        section("Chat")
-        section("System prompt")
+        // ---- Chat & Model ----
+        section("Chat & Model")
+        // §6.6: one collapsible card, auto-save debounced on text change and
+        // on pause. The Save button is gone.
+        val promptRow = row(ChatIcon(this).apply { tint = Ui.TEXT }, "System prompt",
+            "Instructions every chat starts with")
+        val chev = ChevronIcon(this)
+        chev.tint = Ui.DIM
+        chev.up = promptOpen
+        promptRow.addView(chev, LinearLayout.LayoutParams(Ui.dp(this, 16), Ui.dp(this, 16)))
+        promptRow.setOnClickListener {
+            promptOpen = !promptOpen
+            prefs.edit().putBoolean("promptOpen", promptOpen).apply()
+            chev.up = promptOpen
+            promptCard.visibility = if (promptOpen) View.VISIBLE else View.GONE
+        }
+        add(promptRow)
+        allRows.add(promptRow to "System prompt Instructions every chat starts with")
+        promptCard = LinearLayout(this)
+        promptCard.orientation = LinearLayout.VERTICAL
+        promptCard.setPadding(Ui.dp(this, 4), Ui.dp(this, 4), Ui.dp(this, 4), 0)
+        promptCard.visibility = if (promptOpen) View.VISIBLE else View.GONE
         sysEt = EditText(this)
         sysEt.setText(Store.settings.systemPrompt)
         sysEt.setTextColor(Ui.TEXT)
@@ -141,33 +361,27 @@ class SettingsActivity : Activity() {
             android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
         sysEt.minLines = 3
         sysEt.gravity = Gravity.TOP
-        add(sysEt, LinearLayout.LayoutParams(
+        sysEt.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {
+                saveHandler.removeCallbacks(saveRun)
+                saveHandler.postDelayed(saveRun, 600)
+            }
+            override fun afterTextChanged(s: android.text.Editable?) {}
+        })
+        promptCard.addView(sysEt, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        val save = Button(this)
-        save.text = "Save system prompt"
-        save.textSize = 13f
-        save.setTextColor(Ui.ACCENT_TEXT)
-        save.background = Ui.round(Ui.ACCENT, 10f)
-        save.isAllCaps = false
-        save.setOnClickListener {
-            Store.settings.systemPrompt = sysEt.text.toString()
-            Store.save()
-            Ui.toast(this, "Saved")
-        }
-        val slp = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        slp.topMargin = Ui.dp(this, 8)
-        add(save, slp)
+        add(promptCard)
+        allRows.add(promptCard to "System prompt")
 
-        section("Default provider / model")
-        defaultBtn = Button(this)
-        defaultBtn.textSize = 14f
-        defaultBtn.setTextColor(Ui.TEXT)
-        defaultBtn.background = Ui.round(Ui.SURFACE, 10f)
-        defaultBtn.isAllCaps = false
-        defaultBtn.gravity = Gravity.START or Gravity.CENTER_VERTICAL
-        defaultBtn.setPadding(Ui.dp(this, 14), Ui.dp(this, 12), Ui.dp(this, 14), Ui.dp(this, 12))
-        defaultBtn.setOnClickListener {
+        defaultSub = Ui.tv(this, "", 11f, Ui.DIM)
+        val dRow = row(ChatIcon(this).apply { tint = Ui.TEXT }, "Default provider / model", "")
+        // the subtitle is dynamic — swap the row's built-in one out
+        (dRow.getChildAt(1) as LinearLayout).let { col ->
+            (col.getChildAt(1) as TextView).visibility = View.GONE
+            col.addView(defaultSub)
+        }
+        dRow.setOnClickListener {
             Dialogs.modelPicker(this, Store.settings.defaultModel, { p, m ->
                 Store.settings.defaultProviderId = p.id
                 Store.settings.defaultModel = m
@@ -181,13 +395,149 @@ class SettingsActivity : Activity() {
                 refreshDefault()
             }
         }
-        add(defaultBtn, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        add(dRow)
+        allRows.add(dRow to "Default provider / model Auto routing")
 
-        section("Catalog")
-        catalogLine = Ui.tv(this, "", 13f, Ui.TEXT)
-        add(catalogLine)
-        add(rowBtn("Sync catalog from FreeLLMAPI") {
+        val qualities = arrayOf("original", "high", "balanced", "small")
+        fun qualityLabel(v: String) = when (v) {
+            "original" -> "Original (no re-encode)"
+            "high" -> "High (2048px, 90%)"
+            "balanced" -> "Balanced (1568px, 85%)"
+            else -> "Small (1024px, 70%)"
+        }
+        qualityRow = addRow(ImageIcon(this).apply { tint = Ui.TEXT },
+            "Attachment image quality", qualityLabel(Store.settings.imageQuality)) {
+            choice("Attachment image quality", qualities,
+                arrayOf("Original — no re-encode", "High — 2048px, 90%",
+                    "Balanced — 1568px, 85%", "Small — 1024px, 70%"),
+                Store.settings.imageQuality) { v ->
+                Store.settings.imageQuality = v
+                Store.save()
+                (qualityRow.tag as TextView).text = qualityLabel(v)
+            }
+        }
+        // Wishlist item 34: the auto-compression budget, in characters.
+        compRow = addRow(GearIcon(this).apply { tint = Ui.TEXT }, "Compression budget",
+            if (Store.settings.compBudgetChars == 0) "Off (0 chars)"
+            else Store.settings.compBudgetChars.toString() + " chars (0 = off)") {
+            keyDialog("Compression budget in characters (0 = off)",
+                Store.settings.compBudgetChars.toString()) { v ->
+                val n = v.toIntOrNull() ?: 0
+                Store.settings.compBudgetChars = n.coerceIn(0, 200_000)
+                Store.save()
+                (compRow.tag as TextView).text = if (n == 0) "Off (0 chars)"
+                    else n.toString() + " chars (0 = off)"
+            }
+        }
+
+        // ---- Search ----
+        section("Search")
+        val providers = arrayOf("auto", "ddg", "brave", "tavily", "serper", "exa")
+        fun provLabel(v: String) = when (v) {
+            "auto" -> "Auto (keys first, then DuckDuckGo)"
+            "ddg" -> "DuckDuckGo"
+            "brave" -> "Brave (fallback DuckDuckGo)"
+            "serper" -> "Serper.dev (fallback DuckDuckGo)"
+            "exa" -> "Exa (fallback DuckDuckGo)"
+            else -> "Tavily (fallback DuckDuckGo)"
+        }
+        provRow = addRow(SearchIcon(this).apply { tint = Ui.TEXT }, "Search provider",
+            provLabel(Store.settings.searchProvider)) {
+            choice("Search provider", providers,
+                arrayOf("Auto — keys first, then DuckDuckGo", "DuckDuckGo",
+                    "Brave — fallback DuckDuckGo", "Tavily — fallback DuckDuckGo",
+                    "Serper.dev — fallback DuckDuckGo", "Exa — fallback DuckDuckGo"),
+                Store.settings.searchProvider) { v ->
+                Store.settings.searchProvider = v
+                Store.save()
+                (provRow.tag as TextView).text = provLabel(v)
+            }
+        }
+        val dateFilters = arrayOf("", "day", "week", "month", "year")
+        fun dateLabel(v: String) = when (v) {
+            "" -> "Any time"
+            "day" -> "Last 24 hours"
+            "week" -> "Last week"
+            "month" -> "Last month"
+            else -> "Last year"
+        }
+        dateRow = addRow(LogsIcon(this).apply { tint = Ui.TEXT }, "Results from",
+            dateLabel(Store.settings.searchDateFilter)) {
+            choice("Results from", dateFilters,
+                arrayOf("Any time", "Last 24 hours", "Last week", "Last month", "Last year"),
+                Store.settings.searchDateFilter) { v ->
+                Store.settings.searchDateFilter = v
+                Store.save()
+                (dateRow.tag as TextView).text = dateLabel(v)
+            }
+        }
+        // v1.3.4 quota-saver: sequential-with-rotation is the default; the
+        // parallel race costs one quota per enabled API.
+        addRow(BoltIcon(this).apply { tint = Ui.TEXT }, "Search speed",
+            if (Store.settings.searchParallelRace)
+                "Fast — parallel race, uses every API's quota"
+            else
+                "Credit saver — one API at a time",
+            switch(Store.settings.searchParallelRace) { c ->
+                Store.settings.searchParallelRace = c
+                Store.save()
+            })
+        // Item 13: deep research — explicit opt-in, it uses more quota.
+        addRow(LogsIcon(this).apply { tint = Ui.TEXT }, "Deep research",
+            if (Store.settings.searchDeep)
+                "On — every provider + source citations (more quota)"
+            else
+                "Off — turn on for every provider + citations (more quota)",
+            switch(Store.settings.searchDeep) { c ->
+                Store.settings.searchDeep = c
+                Store.save()
+                if (c) Ui.toast(this, "Deep research runs every enabled API — more quota used")
+            })
+        // §6.5: each key row shows Saved / Not set, opens the editor on tap,
+        // and the enable/disable is a separate Switch — no cramped CheckBox.
+        val keys = arrayOf(
+            Triple("Brave API key", Store.settings::searchBraveKey, Store.settings::searchBraveOn),
+            Triple("Tavily API key", Store.settings::searchTavilyKey, Store.settings::searchTavilyOn),
+            Triple("Serper.dev API key", Store.settings::searchSerperKey, Store.settings::searchSerperOn),
+            Triple("Exa API key", Store.settings::searchExaKey, Store.settings::searchExaOn))
+        for ((name, keyRef, onRef) in keys) {
+            val kRow = row(KeyIcon(this).apply { tint = Ui.TEXT }, name,
+                if (keyRef.get().isNotBlank()) "Saved • tap to change" else "Not set • tap to add",
+                switch(onRef.get()) { c ->
+                    when (name) {
+                        "Brave API key" -> Store.settings.searchBraveOn = c
+                        "Tavily API key" -> Store.settings.searchTavilyOn = c
+                        "Serper.dev API key" -> Store.settings.searchSerperOn = c
+                        else -> Store.settings.searchExaOn = c
+                    }
+                    Store.save()
+                })
+            kRow.setOnClickListener {
+                keyDialog(name, keyRef.get()) { v ->
+                    when (name) {
+                        "Brave API key" -> Store.settings.searchBraveKey = v
+                        "Tavily API key" -> Store.settings.searchTavilyKey = v
+                        "Serper.dev API key" -> Store.settings.searchSerperKey = v
+                        else -> Store.settings.searchExaKey = v
+                    }
+                    Store.save()
+                    (kRow.tag as TextView).text =
+                        if (v.isNotBlank()) "Saved • tap to change" else "Not set • tap to add"
+                }
+            }
+            add(kRow)
+            allRows.add(kRow to (name + " API key saved not set"))
+        }
+
+        // ---- Data & Backup ----
+        section("Data & Backup")
+        catalogSub = Ui.tv(this, "", 11f, Ui.DIM)
+        val cRow = row(RegenIcon(this).apply { tint = Ui.TEXT }, "Sync catalog from FreeLLMAPI", "")
+        (cRow.getChildAt(1) as LinearLayout).let { col ->
+            (col.getChildAt(1) as TextView).visibility = View.GONE
+            col.addView(catalogSub)
+        }
+        cRow.setOnClickListener {
             Ui.toast(this, "Syncing…")
             Thread {
                 val msg = CatalogSync.sync(this@SettingsActivity)
@@ -200,214 +550,11 @@ class SettingsActivity : Activity() {
                     }
                 }
             }.start()
-        })
-        val qualities = arrayOf("original", "high", "balanced", "small")
-        fun qualityLabel(v: String) = when (v) {
-            "original" -> "Image quality: Original (no re-encode)"
-            "high" -> "Image quality: High (2048px, 90%)"
-            "balanced" -> "Image quality: Balanced (1568px, 85%)"
-            else -> "Image quality: Small (1024px, 70%)"
         }
-        val qBtn = rowBtnLike()
-        qBtn.text = qualityLabel(Store.settings.imageQuality)
-        qBtn.setOnClickListener {
-            val i = (qualities.indexOf(Store.settings.imageQuality) + 1) % qualities.size
-            Store.settings.imageQuality = qualities[i]
-            Store.save()
-            qBtn.text = qualityLabel(qualities[i])
-        }
-        add(qBtn, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-
-        // Wishlist item 34: the auto-compression budget, in characters. The
-        // 80%-of-context-window rule the big agents use, emulated: the free
-        // providers never expose the real window, so a character budget is
-        // the honest approximation. 0 turns compression off entirely.
-        var compBtn: Button? = null
-        fun compLabel() = "Compression budget: " +
-            (if (Store.settings.compBudgetChars == 0) "off"
-             else Store.settings.compBudgetChars.toString() + " chars")
-        compBtn = rowBtn(compLabel()) {
-            keyDialog("Compression budget in characters (0 = off)",
-                Store.settings.compBudgetChars.toString()) { v ->
-                val n = v.toIntOrNull() ?: 0
-                Store.settings.compBudgetChars = n.coerceIn(0, 200_000)
-                Store.save()
-                compBtn?.text = compLabel()
-            }
-        }
-        add(compBtn, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-
-        // Tidy-up: power-user toggles grouped under Advanced.
-        // v1.2.4 item 18: tool calling on/off.
-        section("Advanced")
-        val toolsBtn = Button(this)
-        toolsBtn.textSize = 14f
-        toolsBtn.setTextColor(Ui.TEXT)
-        toolsBtn.background = Ui.round(Ui.SURFACE, 10f)
-        toolsBtn.isAllCaps = false
-        toolsBtn.gravity = Gravity.START or Gravity.CENTER_VERTICAL
-        toolsBtn.setPadding(Ui.dp(this, 14), Ui.dp(this, 12), Ui.dp(this, 14), Ui.dp(this, 12))
-        fun toolsLabel(): String = "Tool calling: " + (if (Store.settings.toolsOn) "ON" else "OFF")
-        toolsBtn.text = toolsLabel()
-        toolsBtn.setOnClickListener {
-            Store.settings.toolsOn = !Store.settings.toolsOn
-            Store.save()
-            toolsBtn.text = toolsLabel()
-            Ui.toast(this, if (Store.settings.toolsOn) "Tools on" else "Tools off")
-        }
-        val tlp = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        tlp.topMargin = Ui.dp(this, 6)
-        add(toolsBtn, tlp)
-
-        // v1.3.0 wishlist item 1: search providers, date filter, credentials.
-        section("Search")
-        val providers = arrayOf("auto", "ddg", "brave", "tavily", "serper", "exa")
-        fun provLabel(v: String) = when (v) {
-            "auto" -> "Search provider: Auto (keys first, then DuckDuckGo)"
-            "ddg" -> "Search provider: DuckDuckGo"
-            "brave" -> "Search provider: Brave (fallback DuckDuckGo)"
-            "serper" -> "Search provider: Serper.dev (fallback DuckDuckGo)"
-            "exa" -> "Search provider: Exa (fallback DuckDuckGo)"
-            else -> "Search provider: Tavily (fallback DuckDuckGo)"
-        }
-        val provBtn = rowBtnLike()
-        provBtn.text = provLabel(Store.settings.searchProvider)
-        provBtn.setOnClickListener {
-            val i = (providers.indexOf(Store.settings.searchProvider) + 1) % providers.size
-            Store.settings.searchProvider = providers[i]
-            Store.save()
-            provBtn.text = provLabel(providers[i])
-        }
-        add(provBtn, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-
-        val dateFilters = arrayOf("", "day", "week", "month", "year")
-        fun dateLabel(v: String) = when (v) {
-            "" -> "Results from: any time"
-            "day" -> "Results from: last 24 hours"
-            "week" -> "Results from: last week"
-            "month" -> "Results from: last month"
-            else -> "Results from: last year"
-        }
-        val dateBtn = rowBtnLike()
-        dateBtn.text = dateLabel(Store.settings.searchDateFilter)
-        dateBtn.setOnClickListener {
-            val i = (dateFilters.indexOf(Store.settings.searchDateFilter) + 1) % dateFilters.size
-            Store.settings.searchDateFilter = dateFilters[i]
-            Store.save()
-            dateBtn.text = dateLabel(dateFilters[i])
-        }
-        add(dateBtn, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-
-        // v1.3.4: search speed. Credit saver (default) runs the enabled API
-        // providers one at a time so a search spends only ONE provider's
-        // quota; the parallel race is opt-in for speed at the cost of N
-        // quotas per search.
-        fun raceLabel(v: Boolean) = if (v)
-            "Search speed: Fast (parallel race, uses every API's quota)"
-        else
-            "Search speed: Credit saver (one API at a time)"
-        val raceBtn = rowBtnLike()
-        raceBtn.text = raceLabel(Store.settings.searchParallelRace)
-        raceBtn.setOnClickListener {
-            Store.settings.searchParallelRace = !Store.settings.searchParallelRace
-            Store.save()
-            raceBtn.text = raceLabel(Store.settings.searchParallelRace)
-        }
-        add(raceBtn, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-
-        // Item 13: deep research — explicit opt-in, it uses more quota.
-        fun deepLabel(on: Boolean) = if (on)
-            "Deep research: on — every provider + source citations"
-        else
-            "Deep research: off (uses more quota)"
-        val deepBtn = rowBtnLike()
-        deepBtn.text = deepLabel(Store.settings.searchDeep)
-        deepBtn.setOnClickListener {
-            Store.settings.searchDeep = !Store.settings.searchDeep
-            Store.save()
-            deepBtn.text = deepLabel(Store.settings.searchDeep)
-            if (Store.settings.searchDeep)
-                Ui.toast(this, "Deep research runs every enabled API on each search — more quota used")
-        }
-        add(deepBtn, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-
-        fun keyLabel(set: Boolean, what: String) =
-            what + if (set) ": saved" + (if (set) " \u2713" else "") else ": not set"
-        fun offSuffix(on: Boolean) = if (on) "" else " (off)"
-        // Wishlist item 36: a tickbox next to each API switches it off
-        // without deleting the key; disabled providers are skipped entirely.
-        fun tickRow(btn: Button, checked: Boolean, labelText: () -> String,
-                    onToggle: (Boolean) -> Unit): android.view.View {
-            val row = LinearLayout(this)
-            row.orientation = LinearLayout.HORIZONTAL
-            row.gravity = Gravity.CENTER_VERTICAL
-            val cb = android.widget.CheckBox(this)
-            cb.isChecked = checked
-            cb.setOnCheckedChangeListener { _, c -> onToggle(c); Store.save(); btn.text = labelText() }
-            row.addView(btn, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            row.addView(cb)
-            return row
-        }
-        fun braveLabel() = keyLabel(Store.settings.searchBraveKey.isNotBlank(), "Brave API key") + offSuffix(Store.settings.searchBraveOn)
-        val braveBtn = rowBtnLike()
-        braveBtn.text = braveLabel()
-        braveBtn.setOnClickListener {
-            keyDialog("Brave Search API key", Store.settings.searchBraveKey) {
-                Store.settings.searchBraveKey = it
-                Store.save()
-                braveBtn.text = braveLabel()
-            }
-        }
-        add(tickRow(braveBtn, Store.settings.searchBraveOn, { braveLabel() }) { c -> Store.settings.searchBraveOn = c },
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        fun tavilyLabel() = keyLabel(Store.settings.searchTavilyKey.isNotBlank(), "Tavily API key") + offSuffix(Store.settings.searchTavilyOn)
-        val tavilyBtn = rowBtnLike()
-        tavilyBtn.text = tavilyLabel()
-        tavilyBtn.setOnClickListener {
-            keyDialog("Tavily API key", Store.settings.searchTavilyKey) {
-                Store.settings.searchTavilyKey = it
-                Store.save()
-                tavilyBtn.text = tavilyLabel()
-            }
-        }
-        add(tickRow(tavilyBtn, Store.settings.searchTavilyOn, { tavilyLabel() }) { c -> Store.settings.searchTavilyOn = c },
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        fun serperLabel() = keyLabel(Store.settings.searchSerperKey.isNotBlank(), "Serper.dev API key") + offSuffix(Store.settings.searchSerperOn)
-        val serperBtn = rowBtnLike()
-        serperBtn.text = serperLabel()
-        serperBtn.setOnClickListener {
-            keyDialog("Serper.dev API key", Store.settings.searchSerperKey) {
-                Store.settings.searchSerperKey = it
-                Store.save()
-                serperBtn.text = serperLabel()
-            }
-        }
-        add(tickRow(serperBtn, Store.settings.searchSerperOn, { serperLabel() }) { c -> Store.settings.searchSerperOn = c },
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        fun exaLabel() = keyLabel(Store.settings.searchExaKey.isNotBlank(), "Exa API key") + offSuffix(Store.settings.searchExaOn)
-        val exaBtn = rowBtnLike()
-        exaBtn.text = exaLabel()
-        exaBtn.setOnClickListener {
-            keyDialog("Exa API key", Store.settings.searchExaKey) {
-                Store.settings.searchExaKey = it
-                Store.save()
-                exaBtn.text = exaLabel()
-            }
-        }
-        add(tickRow(exaBtn, Store.settings.searchExaOn, { exaLabel() }) { c -> Store.settings.searchExaOn = c },
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-
-        // v1.3.0 wishlist item 7: image compression choice.
-        section("Images")
-        section("Backup")
-        add(rowBtn("Export everything to a file") {
+        add(cRow)
+        allRows.add(cRow to "Sync catalog from FreeLLMAPI catalog")
+        addRow(ImportIcon(this).apply { tint = Ui.TEXT }, "Export everything to a file",
+            "Chats, providers and keys as one JSON file") {
             val name = "lightchat-backup-" +
                 SimpleDateFormat("yyyyMMdd-HHmm", Locale.US).format(Date()) + ".json"
             val i = Intent(Intent.ACTION_CREATE_DOCUMENT)
@@ -415,41 +562,66 @@ class SettingsActivity : Activity() {
             i.type = "application/json"
             i.putExtra(Intent.EXTRA_TITLE, name)
             startActivityForResult(i, reqExport)
-        })
-        add(rowBtn("Import a backup file") {
+        }
+        addRow(ImportIcon(this).apply { tint = Ui.TEXT }, "Import a backup file",
+            "Restore from a previous export") {
             val i = Intent(Intent.ACTION_OPEN_DOCUMENT)
             i.addCategory(Intent.CATEGORY_OPENABLE)
             i.type = "*/*"
             startActivityForResult(i, reqImport)
-        })
-
-        // Tidy-up: the sidebar keeps chats, folders, search and new-chat
-        // only - these screens open from Settings now.
-        section("Screens")
-        for (pair in arrayOf(
-            // v1.3.11 items 51+53: Logs lives in the sidebar (item 38), and
-            // Providers + Analytics moved to the sidebar's bottom corner —
-            // Screens keeps the rest.
-            "Routing" to RoutingActivity::class.java,
-            "Memory (MemKit)" to MemoryActivity::class.java)) {
-            val cls = pair.second
-            add(rowBtn("Open " + pair.first) {
-                startActivity(Intent(this, cls))
-            })
         }
 
+        // ---- About ----
         section("About")
-        add(Ui.tv(this, "LightChat " + BuildInfo.VERSION_NAME, 14f, Ui.TEXT))
-        add(Ui.tv(this, "bd.desertfox.lightchat", 12f, Ui.DIM))
+        addRow(InfoIcon(this).apply { tint = Ui.TEXT },
+            "LightChat " + BuildInfo.VERSION_NAME, "bd.desertfox.lightchat")
 
-        section("Danger zone")
-        val dz = Button(this)
-        dz.text = "Delete everything"
-        dz.textSize = 14f
-        dz.setTextColor(Ui.ERROR)
-        dz.background = Ui.round(Ui.SURFACE, 10f)
-        dz.isAllCaps = false
-        dz.setOnClickListener {
+        // ---- Advanced (collapsed by default) ----
+        section("Advanced")
+        addRow(GearIcon(this).apply { tint = Ui.TEXT }, "Tool calling",
+            "Let the model call tools (uses more tokens)",
+            switch(Store.settings.toolsOn) { c ->
+                Store.settings.toolsOn = c
+                Store.save()
+            })
+        // v1.3.11 items 52+53 leftovers: Routing and Memory open from here.
+        addRow(SwapIcon(this).apply { tint = Ui.TEXT }, "Routing",
+            "Failover order and routing strategy") {
+            startActivity(Intent(this, RoutingActivity::class.java))
+        }
+        addRow(BookIcon(this).apply { tint = Ui.TEXT }, "Memory (MemKit)",
+            "What the model remembers across chats") {
+            startActivity(Intent(this, MemoryActivity::class.java))
+        }
+
+        // ---- Danger zone: a separate red-bordered card (§6.8) ----
+        val dzCard = LinearLayout(this)
+        val dzBg = android.graphics.drawable.GradientDrawable()
+        dzBg.setColor(Ui.SURFACE)
+        dzBg.cornerRadius = Ui.dp(this, 12).toFloat()
+        dzBg.setStroke(Ui.dp(this, 1), Ui.ERROR)
+        dzCard.background = dzBg
+        dzCard.orientation = LinearLayout.VERTICAL
+        dzCard.setPadding(Ui.dp(this, 4), Ui.dp(this, 10), Ui.dp(this, 4), Ui.dp(this, 10))
+        val dzTitle = Ui.tv(this, "DANGER ZONE", 12f, Ui.ERROR)
+        dzTitle.typeface = Typeface.DEFAULT_BOLD
+        dzTitle.setPadding(Ui.dp(this, 14), 0, 0, Ui.dp(this, 6))
+        dzCard.addView(dzTitle)
+        val dzRow = LinearLayout(this)
+        dzRow.orientation = LinearLayout.HORIZONTAL
+        dzRow.gravity = Gravity.CENTER_VERTICAL
+        dzRow.minimumHeight = Ui.dp(this, 52)
+        dzRow.setPadding(Ui.dp(this, 10), Ui.dp(this, 9), Ui.dp(this, 12), Ui.dp(this, 9))
+        dzRow.addView(WarnIcon(this), LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 20)))
+        val dzCol = LinearLayout(this)
+        dzCol.orientation = LinearLayout.VERTICAL
+        dzCol.setPadding(Ui.dp(this, 12), 0, 0, 0)
+        dzCol.addView(Ui.tv(this, "Delete everything", 14f, Ui.ERROR))
+        dzCol.addView(Ui.tv(this, "Removes every key, chat and setting on this device",
+            11f, Ui.DIM))
+        dzRow.addView(dzCol, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        dzRow.setOnClickListener {
             Dialogs.confirm(this, "Delete everything",
                 "Deletes every provider key, chat and setting on this device. " +
                     "Export a backup first if you might want them back.", "Delete") {
@@ -463,112 +635,34 @@ class SettingsActivity : Activity() {
                 Ui.toast(this, "Deleted. Fresh start.")
             }
         }
-        add(dz, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        dzCard.addView(dzRow)
+        val dzlp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        dzlp.topMargin = Ui.dp(this, 20)
+        host!!.addView(dzCard, dzlp)
+        allRows.add(dzCard to "danger zone delete everything")
 
         refreshDefault()
         refreshCatalog()
     }
 
-    private fun themeChip(row: LinearLayout, label: String, value: String) {
-        val b = Button(this)
-        b.text = label
-        b.textSize = 13f
-        b.isAllCaps = false
-        val active = Store.settings.theme == value
-        b.setTextColor(if (active) Ui.ACCENT_TEXT else Ui.TEXT)
-        b.background = Ui.round(if (active) Ui.ACCENT else Ui.SURFACE, 20f)
-        b.setOnClickListener {
-            if (Store.settings.theme != value) {
-                Store.settings.theme = value
-                Store.save()
-                Ui.applyTheme(value, this)
-                recreate()
-            }
-        }
-        row.addView(b, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).also {
-            it.setMargins(Ui.dp(this, 3), 0, Ui.dp(this, 3), 0)
-        })
-    }
-
-    /** v1.3.7 item 42: the same chip picker, for the visual style. */
-    private fun styleChip(row: LinearLayout, label: String, value: String) {
-        val b = Button(this)
-        b.text = label
-        b.textSize = 13f
-        b.isAllCaps = false
-        val active = Store.settings.themeStyle == value
-        b.setTextColor(if (active) Ui.ACCENT_TEXT else Ui.TEXT)
-        b.background = Ui.round(if (active) Ui.ACCENT else Ui.SURFACE, 20f)
-        b.setOnClickListener {
-            if (Store.settings.themeStyle != value) {
-                Store.settings.themeStyle = value
-                Store.save()
-                Ui.applyTheme(Store.settings.theme, this)
-                recreate()
-            }
-        }
-        row.addView(b, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).also {
-            it.setMargins(Ui.dp(this, 3), 0, Ui.dp(this, 3), 0)
-        })
-    }
-
-    private fun rowBtnLike(): Button {
-        val b = Button(this)
-        b.textSize = 14f
-        b.setTextColor(Ui.TEXT)
-        b.background = Ui.round(Ui.SURFACE, 10f)
-        b.isAllCaps = false
-        b.gravity = Gravity.START or Gravity.CENTER_VERTICAL
-        b.setPadding(Ui.dp(this, 14), Ui.dp(this, 12), Ui.dp(this, 14), Ui.dp(this, 12))
-        return b
-    }
-
-    /** One free-text entry dialog for a key or URL; empty input clears it. */
-    private fun keyDialog(title: String, current: String, onSave: (String) -> Unit) {
-        val et = EditText(this)
-        et.hint = "paste here — leave empty to clear"
-        et.setText(current)
-        AlertDialog.Builder(this)
-            .setTitle(title)
-            .setView(et)
-            .setPositiveButton("Save") { _, _ -> onSave(et.text.toString().trim()) }
-            .setNegativeButton("Cancel", null)
-            .show()
-    }
-
-    private fun rowBtn(label: String, onClick: () -> Unit): Button {
-        val b = Button(this)
-        b.text = label
-        b.textSize = 14f
-        b.setTextColor(Ui.TEXT)
-        b.background = Ui.round(Ui.SURFACE, 10f)
-        b.isAllCaps = false
-        b.gravity = Gravity.START or Gravity.CENTER_VERTICAL
-        b.setPadding(Ui.dp(this, 14), Ui.dp(this, 12), Ui.dp(this, 14), Ui.dp(this, 12))
-        b.setOnClickListener { onClick() }
-        val lp = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        lp.topMargin = Ui.dp(this, 6)
-        b.layoutParams = lp
-        return b
-    }
-
     private fun refreshCatalog() {
+        if (!::catalogSub.isInitialized) return
         val c = CatalogSync.load(this)
-        catalogLine.text = if (c == null) "No catalog synced yet"
+        catalogSub.text = if (c == null) "No catalog synced yet"
         else "Catalog v" + c.version + " · " + c.modelCount + " models · " +
-            c.platformCount + " providers"
+            c.platformCount + " providers · tap to sync"
     }
 
     private fun refreshDefault() {
+        if (!::defaultSub.isInitialized) return
         val p = Store.defaultProvider()
         val model = Store.settings.defaultModel
         if (model == Router.AUTO) {
-            defaultBtn.text = "Auto (" + Store.settings.routingStrategy + " routing)"
+            defaultSub.text = "Auto (" + Store.settings.routingStrategy + " routing)"
             return
         }
-        defaultBtn.text = (p?.name ?: "No default") +
+        defaultSub.text = (p?.name ?: "No default") +
             (if (model.isNotBlank()) " / " + model else " / (no model)")
     }
 
@@ -579,7 +673,7 @@ class SettingsActivity : Activity() {
         if (requestCode == reqExport) {
             // P0-2: the backup file carries every provider API key in plain form.
             // Never write it without an explicit confirmation tap.
-            android.app.AlertDialog.Builder(this)
+            Dialogs.beautify(AlertDialog.Builder(this)
                 .setTitle("Export backup")
                 .setMessage("The backup file contains your provider API keys in plain text. " +
                     "Anyone who gets the file can use your keys. Export anyway?")
@@ -594,7 +688,7 @@ class SettingsActivity : Activity() {
                     }
                 }
                 .setNegativeButton("Cancel", null)
-                .show()
+                .show())
         } else if (requestCode == reqImport) {
             try {
                 val text = contentResolver.openInputStream(uri)!!
@@ -627,11 +721,16 @@ class SettingsActivity : Activity() {
     override fun onPause() {
         super.onPause()
         // v0.6.0: system-prompt edits are saved on pause — leaving the
-        // screen without tapping Save no longer loses them.
+        // screen without tapping Save no longer loses them. (§6.6: the
+        // Save button is gone; the debounced text-change save plus this
+        // pause save cover both paths.)
+        saveHandler.removeCallbacks(saveRun)
         if (::sysEt.isInitialized) {
             val t = sysEt.text.toString()
             if (t != Store.settings.systemPrompt) Store.settings.systemPrompt = t
         }
         Store.saveNow()
     }
+
+    private var host: LinearLayout? = null
 }

@@ -601,6 +601,9 @@ object ChatClient {
         var authFail: String? = null
         var switched = false
         var firstTried = ""
+        // v1.3.12 §10.5: the analytics event log records the candidate the
+        // LAST key attempt was made on (a key rotation overwrites these).
+        var evtTs = 0L; var evtModel = ""; var evtPid = ""
         while (idx < cands.size) {
             if (flag.stop.get()) { onDone("", -1); return }
             val cand = cands[idx]
@@ -625,6 +628,7 @@ object ChatClient {
                 usedKeyIdx = kIdx
                 val keyStr = cand.p.keys.getOrNull(kIdx)?.takeIf { it.isNotBlank() } ?: "x"
                 Store.stat(cand.p.id).attempts++
+                evtTs = System.currentTimeMillis(); evtModel = cand.model; evtPid = cand.p.id
                 val t0 = System.currentTimeMillis()
                 outcome = ""
                 donePair = null
@@ -660,7 +664,9 @@ object ChatClient {
                 if (outcome != "next") break
                 // A refused key is not the end of this provider: another key
                 // may still have quota. Same model, next key.
-                if (!Router.keyAvailable(cand.p)) break
+                // v1.3.12: a single-key provider can never try a "next" key — announcing
+                // the rotation anyway lied to the user right before the hard error.
+                if (!Router.keyAvailable(cand.p) || cand.p.keys.size <= 1) break
                 onSwitch(cand.p.name + ": key exhausted — trying its next key")
             }
             when (outcome) {
@@ -677,10 +683,17 @@ object ChatClient {
                     st.tokens += if (d.second > 0) d.second else d.first.length / 4
                     st.latMs = if (st.latMs == 0L) doneLat else (st.latMs + doneLat) / 2
                     Router.noteUse(cand, usedKeyIdx)
+                    // v1.3.12 §10.5: the analytics event log gets the success too.
+                    Store.logUsage(evtTs, evtPid, evtModel, true,
+                        if (d.second > 0) d.second else d.first.length / 4, doneLat)
                     onDone(d.first, d.second)
                     return
                 }
-                "fail" -> { val e = errPair!!; onError(e.first, e.second); return }
+                "fail" -> {
+                    val e = errPair!!
+                    Store.logUsage(evtTs, evtPid, evtModel, false, 0, 0, e.first)
+                    onError(e.first, e.second); return
+                }
                 else -> {
                     idx++
                     var next = -1
@@ -694,6 +707,11 @@ object ChatClient {
                 }
             }
         }
+        // v1.3.12 §10.5: the loop broke without an answer (keys exhausted) —
+        // the analytics event log records the failed attempt. evtTs is 0 when
+        // no key attempt ever ran (stopped before the first try).
+        if (evtTs > 0L && !flag.stop.get())
+            Store.logUsage(evtTs, evtPid, evtModel, false, 0, 0, "keys exhausted")
         val parked = if (authFail != null) authFail else Router.authCoolProvider()
         if (parked != null)
             onError(parked + ": the API key is missing or invalid — add the correct key in Providers", "")

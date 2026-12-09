@@ -6,6 +6,10 @@ fun check3(name: String, cond: Boolean, extra: String = "") {
 }
 
 fun main() {
+    // Bug hunt: /tmp/mockcount is shared across every test main that talks to
+    // the mock upstream — reading it without clearing first made this check
+    // depend on test ORDER. Clear it so the count is this run's own.
+    java.io.File("/tmp/mockcount").delete()
     val bad = Provider("bad", "KiloMock", "http://127.0.0.1:8931/bad/v1", "badkey", mutableListOf("m1", "m2", "m3"))
     val good = Provider("good", "Good", "http://127.0.0.1:8931/good/v1", "gk", mutableListOf("g1"))
     val hist = listOf(Msg("user", "hi", System.currentTimeMillis()))

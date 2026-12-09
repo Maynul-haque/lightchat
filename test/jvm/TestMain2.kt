@@ -6,6 +6,9 @@ fun check2(name: String, cond: Boolean, extra: String = "") {
 }
 
 fun main() {
+    // Bug hunt: clear the shared mock counts file so the count check sees
+    // only this run's upstream requests.
+    java.io.File("/tmp/mockcount").delete()
     val bad = Provider("bad", "KiloMock", "http://127.0.0.1:8931/bad/v1", "badkey", mutableListOf("m1", "m2", "m3"))
     val good = Provider("good", "Good", "http://127.0.0.1:8931/good/v1", "gk", mutableListOf("g1"))
     val hist = listOf(Msg("user", "hi", System.currentTimeMillis()))
