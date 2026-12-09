@@ -196,15 +196,15 @@ object Ui {
             col.orientation = LinearLayout.VERTICAL
             col.gravity = android.view.Gravity.CENTER
             // v1.3.11 item 50: slimmer bottom bar.
-            col.setPadding(0, dp(act, 4), 0, dp(act, 4))
+            col.setPadding(0, dp(act, 5), 0, dp(act, 5))
             val active = key == current
             val icon: View = when (key) {
                 "chat" -> ChatIcon(act).apply { tint = if (active) ACCENT else DIM }
                 "server" -> SwapIcon(act).apply { tint = if (active) ACCENT else DIM }
                 else -> KeyIcon(act).apply { tint = if (active) ACCENT else DIM }
             }
-            col.addView(icon, LinearLayout.LayoutParams(dp(act, 18), dp(act, 18)))
-            val l = tv(act, label, 9f, if (active) ACCENT else DIM)
+            col.addView(icon, LinearLayout.LayoutParams(dp(act, 20), dp(act, 20)))
+            val l = tv(act, label, 11f, if (active) ACCENT else DIM)
             l.gravity = android.view.Gravity.CENTER
             col.addView(l)
             col.setOnClickListener {
@@ -920,24 +920,7 @@ class ChatsAdapter(private val act: MainActivity) : RecyclerView.Adapter<ChatsAd
         if (r.conv.pinned) tlp.marginStart = Ui.dp(act, 5)
         titleRow.addView(title, tlp)
         col.addView(titleRow)
-        val second = LinearLayout(act)
-        second.orientation = LinearLayout.HORIZONTAL
-        val prev = Ui.tv(act, r.preview, 12f, Ui.DIM)
-        prev.maxLines = 1
-        prev.ellipsize = TextUtils.TruncateAt.END
-        second.addView(prev, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        var right = r.dateText
-        if (r.model.isNotBlank()) right = r.model + "  ·  " + right
-        val rt = Ui.tv(act, right, 11f, Ui.DIM)
-        rt.maxLines = 1
-        val rlp = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        rlp.marginStart = Ui.dp(act, 8)
-        second.addView(rt, rlp)
-        val slp = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        slp.topMargin = Ui.dp(act, 2)
-        col.addView(second, slp)
+        // Dec 10 ask: the per-chat description line is gone — title only.
         lin.addView(col, LinearLayout.LayoutParams(
             0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         lin.minimumHeight = Ui.dp(act, 48)

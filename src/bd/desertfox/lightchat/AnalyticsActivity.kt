@@ -242,9 +242,12 @@ class AnalyticsActivity : Activity() {
                 b.minimumHeight = 0
                 b.setTextColor(Ui.TEXT)
                 b.background = Ui.round(Ui.SURFACE, 8f)
+                // theme Button padding is tall — with a fixed pill height it
+                // clipped the label's bottom half on-device; pin it flat.
+                b.setPadding(Ui.dp(this, 14), 0, Ui.dp(this, 14), 0)
                 b.setOnClickListener { fn() }
                 val lp = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 32))
+                    ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 34))
                 lp.setMargins(0, Ui.dp(this, 6), Ui.dp(this, 8), 0)
                 btnRow.addView(b, lp)
             }

@@ -388,6 +388,8 @@ class ProvidersActivity : Activity() {
         val modelsCol = LinearLayout(this)
         modelsCol.orientation = LinearLayout.VERTICAL
         val modelStatus = HashMap<String, String>()  // model id → "ready" | "fail: <msg>"
+        // "+ N more" toggle: a big provider's full list on demand, 12 rows by default.
+        var modelsExpanded = false
         fun refreshModelsCol() {
             modelsCol.removeAllViews()
             fun row(id: String) {
@@ -416,15 +418,29 @@ class ProvidersActivity : Activity() {
                         marginStart = Ui.dp(this@ProvidersActivity, 8)
                     })
                 }
+                // show which of the listed models are allowed, right here
+                if (allowedSel.contains(id)) {
+                    val mark = Ui.tv(this, "Allowed", 10f, 0xFF7ED4A6.toInt())
+                    mark.background = Ui.round(Ui.SURFACE, 6f)
+                    mark.setPadding(Ui.dp(this, 6), Ui.dp(this, 2), Ui.dp(this, 6), Ui.dp(this, 2))
+                    r.addView(mark, LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                        marginStart = Ui.dp(this@ProvidersActivity, 6)
+                    })
+                }
                 modelsCol.addView(r, LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                     setMargins(0, Ui.dp(this@ProvidersActivity, 2), 0, 0)
                 })
             }
-            val shown = localModels.take(12)
+            val shown = if (modelsExpanded) localModels else localModels.take(12)
             for (m in shown) row(m)
             if (localModels.size > 12) {
-                val more = Ui.tv(this, "+ " + (localModels.size - 12) + " more", 11f, Ui.DIM)
+                val more = Ui.tv(this,
+                    if (modelsExpanded) "Show less" else "+ " + (localModels.size - 12) + " more",
+                    11f, Ui.ACCENT)
+                more.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 2))
+                more.setOnClickListener { modelsExpanded = !modelsExpanded; refreshModelsCol() }
                 modelsCol.addView(more)
             }
         }
@@ -612,18 +628,43 @@ class ProvidersActivity : Activity() {
                 override fun getItem(pos: Int): String = shown[pos]
                 override fun getItemId(pos: Int): Long = pos.toLong()
                 override fun getView(pos: Int, cv: View?, parent: ViewGroup): View {
-                    val cb = cv as? android.widget.CheckBox ?: android.widget.CheckBox(this@ProvidersActivity)
-                    cb.setOnCheckedChangeListener(null)
-                    cb.text = shown[pos]
-                    cb.textSize = 14f
-                    cb.setTextColor(Ui.TEXT)
-                    cb.isChecked = sel.contains(shown[pos])
+                    // row = checkbox + model id + test chip, so the models that
+                    // answered Ready are visible right in the picker.
+                    val m = shown[pos]
+                    val row = cv as? LinearLayout ?: LinearLayout(this@ProvidersActivity)
+                    row.removeAllViews()
+                    row.orientation = LinearLayout.HORIZONTAL
+                    row.gravity = Gravity.CENTER_VERTICAL
+                    row.setPadding(Ui.dp(this@ProvidersActivity, 4), Ui.dp(this@ProvidersActivity, 6),
+                        Ui.dp(this@ProvidersActivity, 4), Ui.dp(this@ProvidersActivity, 6))
+                    val cb = android.widget.CheckBox(this@ProvidersActivity)
+                    cb.isChecked = sel.contains(m)
                     cb.setOnCheckedChangeListener { _, c ->
-                        if (c) sel.add(shown[pos]) else sel.remove(shown[pos])
+                        if (c) sel.add(m) else sel.remove(m)
                     }
-                    cb.setPadding(Ui.dp(this@ProvidersActivity, 6), Ui.dp(this@ProvidersActivity, 10),
-                        Ui.dp(this@ProvidersActivity, 6), Ui.dp(this@ProvidersActivity, 10))
-                    return cb
+                    row.addView(cb, LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+                    val name = Ui.tv(this@ProvidersActivity, m, 14f, Ui.TEXT)
+                    name.maxLines = 1
+                    name.ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+                    row.addView(name, LinearLayout.LayoutParams(0,
+                        ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                    val st = modelStatus[m]
+                    if (st != null) {
+                        val ok = st == "ready"
+                        val chip = Ui.tv(this@ProvidersActivity, if (ok) "Ready" else "Failed",
+                            11f, if (ok) 0xFF7ED4A6.toInt() else Ui.ERROR)
+                        chip.background = Ui.round(Ui.SURFACE, 6f)
+                        chip.setPadding(Ui.dp(this@ProvidersActivity, 8), Ui.dp(this@ProvidersActivity, 2),
+                            Ui.dp(this@ProvidersActivity, 8), Ui.dp(this@ProvidersActivity, 2))
+                        if (!ok) chip.maxLines = 1
+                        row.addView(chip, LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                            marginStart = Ui.dp(this@ProvidersActivity, 8)
+                        })
+                    }
+                    row.setOnClickListener { cb.isChecked = !cb.isChecked }
+                    return row
                 }
             }
             val search = EditText(this)

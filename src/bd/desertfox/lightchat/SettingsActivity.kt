@@ -155,8 +155,7 @@ class SettingsActivity : Activity() {
         r.background = Ui.round(Ui.SURFACE, 10f)
         r.minimumHeight = Ui.dp(this, 52)
         r.setPadding(Ui.dp(this, 14), Ui.dp(this, 9), Ui.dp(this, 12), Ui.dp(this, 9))
-        r.addView(icon, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 20)))
+        r.addView(icon, LinearLayout.LayoutParams(Ui.dp(this, 20), Ui.dp(this, 20)))
         val col = LinearLayout(this)
         col.orientation = LinearLayout.VERTICAL
         col.setPadding(Ui.dp(this, 12), 0, 0, 0)
@@ -612,8 +611,7 @@ class SettingsActivity : Activity() {
         dzRow.gravity = Gravity.CENTER_VERTICAL
         dzRow.minimumHeight = Ui.dp(this, 52)
         dzRow.setPadding(Ui.dp(this, 10), Ui.dp(this, 9), Ui.dp(this, 12), Ui.dp(this, 9))
-        dzRow.addView(WarnIcon(this), LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, Ui.dp(this, 20)))
+        dzRow.addView(WarnIcon(this), LinearLayout.LayoutParams(Ui.dp(this, 20), Ui.dp(this, 20)))
         val dzCol = LinearLayout(this)
         dzCol.orientation = LinearLayout.VERTICAL
         dzCol.setPadding(Ui.dp(this, 12), 0, 0, 0)
