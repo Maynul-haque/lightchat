@@ -614,16 +614,39 @@ internal var pendingFolderId = ""
         sidebarPanel.addView(chatsList, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
-        // Tidy-up: the sidebar keeps chats, folders, search and new-chat
-        // only. Routing, Analytics, Providers, Models, Memory and Logs open
-        // from Settings (Screens section) and the bottom bar now.
-        val gear = Ui.tv(this, "\u2699", 22f, Ui.TEXT)
-        gear.setPadding(Ui.dp(this, 14), Ui.dp(this, 10), Ui.dp(this, 20), Ui.dp(this, 10))
-        gear.setOnClickListener {
+        // v1.3.11 items 52+53: Settings sits at the sidebar's bottom-right
+        // corner; Providers and Analytics moved out of Settings' Screens
+        // section stack right above it.
+        val corner = LinearLayout(this)
+        corner.orientation = LinearLayout.VERTICAL
+        corner.gravity = Gravity.END
+        fun cornerBtn(glyph: String, label: String, onClick: () -> Unit) {
+            val row = LinearLayout(this)
+            row.orientation = LinearLayout.HORIZONTAL
+            row.gravity = Gravity.CENTER_VERTICAL
+            row.setPadding(Ui.dp(this, 14), Ui.dp(this, 7), Ui.dp(this, 18), Ui.dp(this, 7))
+            val g = Ui.tv(this, glyph, 17f, Ui.TEXT)
+            row.addView(g)
+            val l = Ui.tv(this, label, 12f, Ui.DIM)
+            l.setPadding(Ui.dp(this, 8), 0, 0, 0)
+            row.addView(l)
+            row.setOnClickListener { onClick() }
+            corner.addView(row, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        }
+        cornerBtn("\u2630", "Providers") {
+            closeSidebar()
+            startActivity(android.content.Intent(this, ProvidersActivity::class.java))
+        }
+        cornerBtn("\uD83D\uDCCA", "Analytics") {
+            closeSidebar()
+            startActivity(android.content.Intent(this, AnalyticsActivity::class.java))
+        }
+        cornerBtn("\u2699", "Settings") {
             closeSidebar()
             startActivity(android.content.Intent(this, SettingsActivity::class.java))
         }
-        sidebarPanel.addView(gear, bottomButtonLp())
+        sidebarPanel.addView(corner, bottomButtonLp())
 
         sidebarPanel.translationX = -panelWidth.toFloat()
     }
@@ -1290,6 +1313,10 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
         if (last != null && last.role == "assistant") {
             if (partial.isNotBlank()) last.content = partial
             if (last.content.isBlank()) c.messages.removeAt(c.messages.size - 1)
+            // v1.3.11 item 49: the kept fragment is an incomplete reply —
+            // mark it so a retry replaces it instead of streaming a second
+            // copy of the same answer below the broken one.
+            else last.partial = true
         }
         c.messages.add(Msg("error", shown, System.currentTimeMillis()))
         Store.touch(c)
@@ -1305,11 +1332,9 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
     fun retryLast() {
         if (isStreaming()) return
         val c = conv ?: return
-        while (c.messages.isNotEmpty() && c.messages.last().role == "error") {
-            c.messages.removeAt(c.messages.size - 1)
-        }
-        if (c.messages.isNotEmpty() && c.messages.last().role == "assistant" &&
-            c.messages.last().content.isBlank()) c.messages.removeAt(c.messages.size - 1)
+        // v1.3.11 item 49: trimForRetryTail also drops an interrupted partial
+        // fragment — the retry replaces it instead of appending a duplicate.
+        trimForRetryTail(c.messages)
         if (c.messages.none { it.role == "user" }) { renderChat(); return }
         Store.touch(c)
         Store.save()

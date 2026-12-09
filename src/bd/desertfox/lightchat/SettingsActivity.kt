@@ -427,11 +427,11 @@ class SettingsActivity : Activity() {
         // only - these screens open from Settings now.
         section("Screens")
         for (pair in arrayOf(
+            // v1.3.11 items 51+53: Logs lives in the sidebar (item 38), and
+            // Providers + Analytics moved to the sidebar's bottom corner —
+            // Screens keeps the rest.
             "Routing" to RoutingActivity::class.java,
-            "Analytics" to AnalyticsActivity::class.java,
-            "Providers" to ProvidersActivity::class.java,
-            "Memory (MemKit)" to MemoryActivity::class.java,
-            "Logs" to LogsActivity::class.java)) {
+            "Memory (MemKit)" to MemoryActivity::class.java)) {
             val cls = pair.second
             add(rowBtn("Open " + pair.first) {
                 startActivity(Intent(this, cls))

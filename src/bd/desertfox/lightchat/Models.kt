@@ -7,8 +7,8 @@ import org.json.JSONObject
  *  build.sh must be kept in sync (aapt2 link --version-code/--version-name);
  *  ChatClient.USER_AGENT and the Settings About line read this constant. */
 object BuildInfo {
-    const val VERSION_NAME = "1.3.10"
-    const val VERSION_CODE = 44
+    const val VERSION_NAME = "1.3.11"
+    const val VERSION_CODE = 45
 }
 
 class Provider(
@@ -189,7 +189,11 @@ class Att(val id: String, val name: String, val mime: String, val path: String,
 
 /** role: user / assistant in history; note / error are UI-only and never persisted or sent. */
 class Msg(val role: String, var content: String, val ts: Long, var tokens: Int = 0,
-          val atts: MutableList<Att> = ArrayList()) {
+          val atts: MutableList<Att> = ArrayList(),
+          /** v1.3.11 item 49: true while this reply is an interrupted partial
+           *  fragment kept by failStream — a retry must replace it, not append
+           *  a second copy of the same answer below it. */
+          var partial: Boolean = false) {
     /** v1.2.1: web-search sources for this message, one "title<US>url" per
      *  entry — makes the [1]-style citations in the text tappable. */
     val srcs: MutableList<String> = ArrayList()
@@ -213,6 +217,7 @@ class Msg(val role: String, var content: String, val ts: Long, var tokens: Int =
             o.put("atts", a)
         }
         if (queued) o.put("queued", true)
+        if (partial) o.put("partial", true)
         return o
     }
 
@@ -221,6 +226,7 @@ class Msg(val role: String, var content: String, val ts: Long, var tokens: Int =
             val m = Msg(j.optString("role"), j.optString("content"),
                 j.optLong("ts"), j.optInt("tokens", 0))
             m.queued = j.optBoolean("queued", false)
+            m.partial = j.optBoolean("partial", false)
             val aa = j.optJSONArray("atts")
             // P0-2: one bad attachment entry must not kill the whole message.
             if (aa != null) for (i in 0 until aa.length()) {
@@ -536,4 +542,20 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
             }
         }
     }
+}
+
+/** v1.3.11 item 49: a retry must clear the tail it is about to replace —
+ *  trailing error rows first, then a trailing assistant message that is
+ *  blank or an interrupted partial fragment (partial=true). A complete
+ *  assistant reply stays. Returns true when anything was removed. */
+fun trimForRetryTail(msgs: MutableList<Msg>): Boolean {
+    var removed = false
+    while (msgs.isNotEmpty() && msgs.last().role == "error") {
+        msgs.removeAt(msgs.size - 1); removed = true
+    }
+    if (msgs.isNotEmpty() && msgs.last().role == "assistant" &&
+        (msgs.last().content.isBlank() || msgs.last().partial)) {
+        msgs.removeAt(msgs.size - 1); removed = true
+    }
+    return removed
 }

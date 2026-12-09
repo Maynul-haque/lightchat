@@ -196,6 +196,7 @@ object Dialogs {
         hscroll.isHorizontalScrollBarEnabled = false
         hscroll.addView(chipRow, ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT)
+        var selChip: TextView? = null
         fun buildChips() {
             chipRow.removeAllViews()
             fun chip(label: String, sel: Boolean, onClick: () -> Unit) {
@@ -210,6 +211,7 @@ object Dialogs {
                 lp.marginEnd = Ui.dp(act, 8)
                 chipRow.addView(c, lp)
                 c.setOnClickListener { onClick() }
+                if (sel) selChip = c
             }
             chip("All", selProv == null) { selProv = null; buildChips(); refresh() }
             for (p in Store.providers) {
@@ -221,6 +223,11 @@ object Dialogs {
 
         val wrap = LinearLayout(act)
         wrap.orientation = LinearLayout.VERTICAL
+        // v1.3.11 item 54: fill the dialog's height so the model list takes
+        // the stretch and the search box + provider strip stay pinned to the
+        // bottom of the popup at every list size.
+        wrap.layoutParams = ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         // v1.2.2: the model list on top; the search box and the provider
         // strip sit in the popup's bottom bar.
         wrap.addView(list, LinearLayout.LayoutParams(
@@ -241,6 +248,13 @@ object Dialogs {
         beautify(dlg)
         dlg.window?.setLayout((act.resources.displayMetrics.widthPixels * 0.92f).toInt(),
             (act.resources.displayMetrics.heightPixels * 0.85f).toInt())
+        // v1.3.11 item 54: the provider whose model is selected centres in
+        // the strip once the dialog is laid out.
+        hscroll.post {
+            val sc = selChip ?: return@post
+            val target = sc.left + sc.width / 2 - hscroll.width / 2
+            hscroll.smoothScrollTo(target.coerceAtLeast(0), 0)
+        }
     }
 
     fun toastShort(act: Activity, s: String) {

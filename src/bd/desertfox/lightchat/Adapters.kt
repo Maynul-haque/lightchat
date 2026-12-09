@@ -187,12 +187,13 @@ object Ui {
             val col = LinearLayout(act)
             col.orientation = LinearLayout.VERTICAL
             col.gravity = android.view.Gravity.CENTER
-            col.setPadding(0, dp(act, 7), 0, dp(act, 7))
+            // v1.3.11 item 50: slimmer bottom bar.
+            col.setPadding(0, dp(act, 4), 0, dp(act, 4))
             val active = key == current
-            val g = tv(act, glyphs[key] ?: "", 17f, if (active) ACCENT else DIM)
+            val g = tv(act, glyphs[key] ?: "", 15f, if (active) ACCENT else DIM)
             g.gravity = android.view.Gravity.CENTER
             col.addView(g)
-            val l = tv(act, label, 10f, if (active) ACCENT else DIM)
+            val l = tv(act, label, 9f, if (active) ACCENT else DIM)
             l.gravity = android.view.Gravity.CENTER
             col.addView(l)
             col.setOnClickListener {
