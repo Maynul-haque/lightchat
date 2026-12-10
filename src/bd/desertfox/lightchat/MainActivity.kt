@@ -414,7 +414,9 @@ internal var pendingFolderId = ""
         content.addView(Ui.tabBar(this, "chat"))
 
         input = EditText(this)
-        input.hint = "Message LightChat…"
+        // v1.3.16 item 55: the long hint wrapped to two lines in the narrow
+        // field next to the stop button and made the bar read broken.
+        input.hint = "Message…"
         input.setHintTextColor(Ui.DIM)
         input.setTextColor(Ui.TEXT)
         input.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
@@ -986,6 +988,11 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
             .setTitle("Edit message")
             .setView(wrap)
             .setPositiveButton("Save & resend") { _, _ ->
+                // v1.3.16: check BEFORE truncating — a resend while another
+                // reply is streaming must not swallow the messages the edit
+                // would cut, and startStream's own guard would otherwise bail
+                // after the truncation already happened.
+                if (isStreaming()) { Ui.toast(this, "Stop the current reply first"); return@setPositiveButton }
                 val t = et.text.toString().trim()
                 if (t.isNotEmpty() && t != m.content) {
                     val resend = EditKit.truncateForEdit(c.messages, m) ?: return@setPositiveButton
@@ -1133,6 +1140,16 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
     }
 
     private fun startStream(search: Boolean = false, searchQuery: String = "") {
+        // v1.3.16: one stream at a time, guaranteed. Every loop starts here and
+        // this is the only place a StopFlag is created, so the guard makes a
+        // second parallel loop impossible no matter which caller forgot to
+        // check isStreaming(). The Dec 10 device trace caught two loops
+        // streaming one exchange at once: interleaved first chunks 16:44:36 +
+        // 16:44:40 and two completions (16:45:26 + 16:47:41) — the duplicate
+        // reply the user saw. The unguarded caller was Edit "Save & resend"
+        // (patched below too); retryLast's chatList.post double-tap race is
+        // covered by this guard.
+        if (isStreaming()) return
         val c = conv ?: return
         val p = Store.effectiveProvider(c)
         if (p == null) { failStream("Add a provider first (Providers in the sidebar)"); return }

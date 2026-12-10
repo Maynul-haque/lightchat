@@ -369,88 +369,17 @@ class ProvidersActivity : Activity() {
         agentTitle.setPadding(0, Ui.dp(this, 10), 0, Ui.dp(this, 4))
         form.addView(agentTitle)
         form.addView(agentRow)
-        val agentWarn = Ui.tv(this,
-            "Pretending to be a coding-agent client can satisfy relays that " +
-            "reject generic API clients, but it may violate a relay's terms of " +
-            "use and get the key banned. Leave it off unless you accept that " +
-            "risk for this provider.", 11f, Ui.DIM)
-        agentWarn.setPadding(0, Ui.dp(this, 6), 0, 0)
-        form.addView(agentWarn)
+        // v1.3.16 item 57: the long spoof warning is gone - the pills and
+        // the short title carry the meaning on their own.
 
         val status = Ui.tv(this, "", 13f, Ui.DIM)
         status.setPadding(0, Ui.dp(this, 10), 0, 0)
 
-        val modelsTv = Ui.tv(this, "", 12f, Ui.DIM)
-        // v1.3.12 screenshot §10.4: a per-model status list under the count
-        // line — each row shows the model id and, after a test, a Ready /
-        // Failed chip. Rows render lazily (first 12) so a 200-model provider
-        // doesn't balloon the form.
-        val modelsCol = LinearLayout(this)
-        modelsCol.orientation = LinearLayout.VERTICAL
-        val modelStatus = HashMap<String, String>()  // model id → "ready" | "fail: <msg>"
-        // "+ N more" toggle: a big provider's full list on demand, 12 rows by default.
-        var modelsExpanded = false
-        fun refreshModelsCol() {
-            modelsCol.removeAllViews()
-            fun row(id: String) {
-                val r = LinearLayout(this)
-                r.orientation = LinearLayout.HORIZONTAL
-                r.gravity = Gravity.CENTER_VERTICAL
-                val name = Ui.tv(this, id, 12f, Ui.TEXT)
-                name.maxLines = 1
-                name.ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
-                r.addView(name, LinearLayout.LayoutParams(0,
-                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                val st = modelStatus[id]
-                if (st != null) {
-                    val ok = st == "ready"
-                    val chip = Ui.tv(this, if (ok) "Ready" else "Failed",
-                        11f, if (ok) 0xFF7ED4A6.toInt() else Ui.ERROR)
-                    chip.background = Ui.round(Ui.SURFACE, 6f)
-                    chip.setPadding(Ui.dp(this, 8), Ui.dp(this, 2), Ui.dp(this, 8), Ui.dp(this, 2))
-                    if (!ok) {
-                        chip.maxLines = 1
-                        chip.ellipsize = android.text.TextUtils.TruncateAt.END
-                        chip.contentDescription = "Failed: " + st.removePrefix("fail: ")
-                    }
-                    r.addView(chip, LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                        marginStart = Ui.dp(this@ProvidersActivity, 8)
-                    })
-                }
-                // show which of the listed models are allowed, right here
-                if (allowedSel.contains(id)) {
-                    val mark = Ui.tv(this, "Allowed", 10f, 0xFF7ED4A6.toInt())
-                    mark.background = Ui.round(Ui.SURFACE, 6f)
-                    mark.setPadding(Ui.dp(this, 6), Ui.dp(this, 2), Ui.dp(this, 6), Ui.dp(this, 2))
-                    r.addView(mark, LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                        marginStart = Ui.dp(this@ProvidersActivity, 6)
-                    })
-                }
-                modelsCol.addView(r, LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    setMargins(0, Ui.dp(this@ProvidersActivity, 2), 0, 0)
-                })
-            }
-            val shown = if (modelsExpanded) localModels else localModels.take(12)
-            for (m in shown) row(m)
-            if (localModels.size > 12) {
-                val more = Ui.tv(this,
-                    if (modelsExpanded) "Show less" else "+ " + (localModels.size - 12) + " more",
-                    11f, Ui.ACCENT)
-                more.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 2))
-                more.setOnClickListener { modelsExpanded = !modelsExpanded; refreshModelsCol() }
-                modelsCol.addView(more)
-            }
-        }
-        fun refreshModelsTv() {
-            modelsTv.text = if (localModels.isEmpty()) "No models yet"
-            else localModels.size.toString() + " models: " +
-                localModels.take(8).joinToString(", ") + (if (localModels.size > 8) " …" else "")
-            refreshModelsCol()
-        }
-        refreshModelsTv()
+        // v1.3.16 item 56: the model list (and the "N models: ..." summary)
+        // left the Edit provider dialog - the list lives only inside the
+        // Allow models popup now. Test results still accumulate here so a
+        // reopened popup shows them.
+        val modelStatus = HashMap<String, String>()  // model id -> "ready" | "fail: <msg>"
 
         val manualRow = LinearLayout(this)
         manualRow.orientation = LinearLayout.HORIZONTAL
@@ -476,7 +405,6 @@ class ProvidersActivity : Activity() {
             if (id.isNotEmpty() && localModels.none { it == id }) {
                 localModels.add(id)
                 manualEt.setText("")
-                refreshModelsTv()
             }
         }
         manualRow.addView(addModel, LinearLayout.LayoutParams(
@@ -508,9 +436,10 @@ class ProvidersActivity : Activity() {
         }
 
         val fetchBtn = pill("Fetch models")
-        val testBtn = pill("Test")
-        val testAllBtn = pill("Test all")
-        val allowBtn = pill("Allowed")
+        // v1.3.16 item 56: Test / Test all moved inside the Allow models
+        // popup; two pills cannot clip off any width.
+        val allowBtn = pill("Allow models")
+
         btnRow.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
         // v1.3.15: even trimmed, four pills can overflow a narrow screen -
         // a scrollable row keeps every pill reachable on any width.
@@ -518,10 +447,6 @@ class ProvidersActivity : Activity() {
         btnScroll.isHorizontalScrollBarEnabled = false
         btnScroll.addView(btnRow)
         form.addView(btnScroll, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        form.addView(modelsTv, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
-        form.addView(modelsCol, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         form.addView(status, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -545,7 +470,6 @@ class ProvidersActivity : Activity() {
                     runOnUiThread {
                         localModels.clear()
                         localModels.addAll(models)
-                        refreshModelsTv()
                         fetchedOrTested = true
                         // v0.6.0: a later successful fetch clears the stale
                         // failure — no more spurious "Save anyway?" prompt.
@@ -568,68 +492,31 @@ class ProvidersActivity : Activity() {
             }.start()
         }
 
-        testAllBtn.setOnClickListener {
-            // v1.3.12 screenshot §10.4: test every model this provider lists,
-            // sequentially (battery-friendly), painting each row's Ready /
-            // Failed chip as its answer lands.
-            if (localModels.isEmpty()) {
-                status.text = "Fetch models first — Test all needs models"
-                status.setTextColor(Ui.ERROR)
-                return@setOnClickListener
-            }
-            val probe = tempProvider()
-            val list = ArrayList(localModels)
-            modelStatus.clear()
-            testAllBtn.isEnabled = false
-            Thread {
-                var ready = 0; var failed = 0
-                for ((idx, m) in list.withIndex()) {
-                    val r = ChatClient.testProvider(probe, m)
-                    runOnUiThread {
-                        modelStatus[m] = if (r.ok) "ready" else "fail: " + r.detail
-                        if (r.ok) ready++ else failed++
-                        refreshModelsCol()
-                        status.text = "Testing " + (idx + 1) + "/" + list.size + " — " + m
-                        status.setTextColor(Ui.DIM)
-                    }
-                }
-                runOnUiThread {
-                    testAllBtn.isEnabled = true
-                    status.text = "Test done: " + ready + " Ready, " + failed + " Failed"
-                    status.setTextColor(if (failed == 0) 0xFF7ED4A6.toInt() else Ui.ERROR)
-                }
-            }.start()
-        }
-
-        testBtn.setOnClickListener {
-            val model = localModels.firstOrNull() ?: existing?.models?.firstOrNull()
-            if (model == null) {
-                status.text = "Fetch models first — Test needs a model"
-                status.setTextColor(Ui.ERROR)
-                return@setOnClickListener
-            }
-            status.text = "Testing…"; status.setTextColor(Ui.DIM)
-            val probe = tempProvider()
-            Thread {
-                val r = ChatClient.testProvider(probe, model)
-                runOnUiThread {
-                    fetchedOrTested = true
-                    lastTestFailed = !r.ok
-                    Store.log("test " + (if (r.ok) "pass" else "fail") + " (" + probe.name + " / " + model + "): " + r.detail)
-                    status.text = (if (r.ok) "Pass — " else "Fail — ") + r.detail
-                    status.setTextColor(if (r.ok) 0xFF7ED4A6.toInt() else Ui.ERROR)
-                }
-            }.start()
-        }
-
         allowBtn.setOnClickListener {
+            // v1.3.16 item 56: the whole test+allow flow lives in one popup -
+            // a search box, a Test all button with live progress, Ready
+            // models sorted to the top, and one tap to allow every Ready
+            // model. Save commits the checked set.
             if (localModels.isEmpty()) {
-                status.text = "Fetch models first — the list is built from them"
+                status.text = "Fetch models first - the list is built from them"
                 status.setTextColor(Ui.ERROR)
                 return@setOnClickListener
             }
             val sel = HashSet(allowedSel)
             val shown = ArrayList<String>()
+            fun resort() {
+                // Ready models float to the top after a test run; the rest
+                // keep their listed order.
+                val ready = ArrayList<String>()
+                val rest = ArrayList<String>()
+                for (m in localModels) {
+                    if (modelStatus[m] == "ready") ready.add(m) else rest.add(m)
+                }
+                shown.clear()
+                shown.addAll(ready)
+                shown.addAll(rest)
+            }
+            resort()
             val lv = ListView(this)
             lv.divider = null
             lv.adapter = object : android.widget.BaseAdapter() {
@@ -637,8 +524,8 @@ class ProvidersActivity : Activity() {
                 override fun getItem(pos: Int): String = shown[pos]
                 override fun getItemId(pos: Int): Long = pos.toLong()
                 override fun getView(pos: Int, cv: View?, parent: ViewGroup): View {
-                    // row = checkbox + model id + test chip, so the models that
-                    // answered Ready are visible right in the picker.
+                    // Row = checkbox + model id + its test chip, so the models
+                    // that answered Ready are visible right in the picker.
                     val m = shown[pos]
                     val row = cv as? LinearLayout ?: LinearLayout(this@ProvidersActivity)
                     row.removeAllViews()
@@ -677,7 +564,7 @@ class ProvidersActivity : Activity() {
                 }
             }
             val search = EditText(this)
-            search.hint = "Search models…"
+            search.hint = "Search models..."
             search.setHintTextColor(Ui.DIM)
             search.setTextColor(Ui.TEXT)
             search.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
@@ -687,25 +574,88 @@ class ProvidersActivity : Activity() {
             search.addTextChangedListener(object : android.text.TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
                 override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {
-                    shown.clear()
+                    // Filtering keeps the Ready-first order: walk localModels
+                    // and bucket matches the same way resort() does.
+                    val ready = ArrayList<String>()
+                    val rest = ArrayList<String>()
                     val t = (s?.toString() ?: "").trim().lowercase()
-                    for (m in localModels) if (t.isEmpty() || m.lowercase().contains(t)) shown.add(m)
+                    for (m in localModels) {
+                        if (t.isNotEmpty() && !m.lowercase().contains(t)) continue
+                        if (modelStatus[m] == "ready") ready.add(m) else rest.add(m)
+                    }
+                    shown.clear()
+                    shown.addAll(ready)
+                    shown.addAll(rest)
                     (lv.adapter as android.widget.BaseAdapter).notifyDataSetChanged()
                     if (shown.isNotEmpty()) lv.setSelection(0)
                 }
                 override fun afterTextChanged(s: android.text.Editable?) {}
             })
-            for (m in localModels) shown.add(m)
+            var testRunning = false
+            val testAllBtn = Button(this)
+            testAllBtn.text = "Test all"
+            testAllBtn.textSize = 12f
+            testAllBtn.setTextColor(Ui.TEXT)
+            testAllBtn.background = Ui.round(Ui.SURFACE, 10f)
+            testAllBtn.isAllCaps = false
+            testAllBtn.setPadding(Ui.dp(this, 12), Ui.dp(this, 8), Ui.dp(this, 12), Ui.dp(this, 8))
+            val prog = Ui.tv(this, "", 12f, Ui.DIM)
+            val testRow = LinearLayout(this)
+            testRow.orientation = LinearLayout.HORIZONTAL
+            testRow.gravity = Gravity.CENTER_VERTICAL
+            testRow.addView(testAllBtn, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = Ui.dp(this@ProvidersActivity, 10)
+            })
+            testRow.addView(prog, LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            testAllBtn.setOnClickListener {
+                // v1.3.16 item 56: Test all runs every listed model
+                // sequentially (battery-friendly), each row's chip painting as
+                // its answer lands. A dismissed popup does not stop the run -
+                // results accumulate in modelStatus for the next open.
+                if (testRunning) return@setOnClickListener
+                testRunning = true
+                testAllBtn.isEnabled = false
+                val probe = tempProvider()
+                val list = ArrayList(localModels)
+                Thread {
+                    var ready = 0; var failed = 0
+                    for ((idx, m) in list.withIndex()) {
+                        val r = ChatClient.testProvider(probe, m)
+                        runOnUiThread {
+                            modelStatus[m] = if (r.ok) "ready" else "fail: " + r.detail
+                            if (r.ok) ready++ else failed++
+                            fetchedOrTested = true
+                            resort()
+                            (lv.adapter as android.widget.BaseAdapter).notifyDataSetChanged()
+                            prog.text = (idx + 1).toString() + "/" + list.size + " - " +
+                                ready + " ready" +
+                                (if (failed > 0) ", " + failed + " failed" else "")
+                        }
+                    }
+                    runOnUiThread {
+                        testRunning = false
+                        testAllBtn.isEnabled = true
+                        prog.text = "Test done: " + ready + " ready, " + failed + " failed"
+                        Store.log("test all (" + probe.name + "): " + ready + " ready, " + failed + " failed")
+                    }
+                }.start()
+            }
             val wrap = LinearLayout(this)
             wrap.orientation = LinearLayout.VERTICAL
             val slp = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             slp.setMargins(Ui.dp(this, 12), Ui.dp(this, 8), Ui.dp(this, 12), Ui.dp(this, 8))
             wrap.addView(search, slp)
+            val tlp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            tlp.setMargins(Ui.dp(this, 12), 0, Ui.dp(this, 12), Ui.dp(this, 6))
+            wrap.addView(testRow, tlp)
             wrap.addView(lv, LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
             val ad = AlertDialog.Builder(this)
-                .setTitle("Allowed models (" + localModels.size + ")")
+                .setTitle("Allow models (" + localModels.size + ")")
                 .setView(wrap)
                 .setPositiveButton("Save") { _, _ ->
                     allowedSel.clear(); allowedSel.addAll(sel)
@@ -713,14 +663,18 @@ class ProvidersActivity : Activity() {
                     else allowedSel.size.toString() + " models allowed"
                     status.setTextColor(Ui.DIM)
                 }
-                .setNeutralButton("Allow all") { _, _ ->
-                    allowedSel.clear()
-                    status.text = "All models allowed"
-                    status.setTextColor(Ui.DIM)
-                }
+                .setNeutralButton("Allow all ready", null)
                 .setNegativeButton("Cancel", null)
                 .create()
             ad.show()
+            // Tapping "Allow all ready" must keep the popup open so the user
+            // sees every Ready row check itself.
+            ad.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                sel.clear()
+                for (m in localModels) if (modelStatus[m] == "ready") sel.add(m)
+                (lv.adapter as android.widget.BaseAdapter).notifyDataSetChanged()
+                if (sel.isEmpty()) prog.text = "No Ready models yet - run Test all first"
+            }
             Dialogs.beautify(ad)
             ad.window?.setLayout((resources.displayMetrics.widthPixels * 0.85f).toInt(),
                 (resources.displayMetrics.heightPixels * 0.72f).toInt())
