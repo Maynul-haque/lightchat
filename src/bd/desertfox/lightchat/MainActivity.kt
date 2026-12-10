@@ -41,6 +41,7 @@ class MainActivity : Activity() {
 internal lateinit var input: EditText
     private lateinit var sendBtn: TextView
     private lateinit var searchBtn: GlobeIcon
+    private lateinit var thinkBtn: BrainIcon
     // Batch C: manual web search — on for one message only, default off.
     // The user turns it on when they want that message searched; it resets
     // after sending, so ordinary messages never search.
@@ -521,6 +522,23 @@ internal var pendingFolderId = ""
         wlp.marginEnd = Ui.dp(this, 6)
         bar2.addView(searchBtn, wlp)
         refreshSearchBtn()
+
+        // DeepThink: a drawn spark — accent-dark when on, dim when off, like
+        // the globe. Sticky global toggle (the Settings row shares the state).
+        thinkBtn = BrainIcon(this)
+        thinkBtn.contentDescription = "Show Thinking"
+        thinkBtn.setOnClickListener {
+            Store.settings.deepThinkOn = !Store.settings.deepThinkOn
+            refreshThinkBtn()
+            Store.save()
+            if (Store.settings.deepThinkOn)
+                Ui.toast(this, "Show Thinking on — thinking shows when the model sends it")
+        }
+        val thp = LinearLayout.LayoutParams(Ui.dp(this, 40), Ui.dp(this, 48))
+        thp.gravity = Gravity.CENTER_VERTICAL
+        thp.marginEnd = Ui.dp(this, 6)
+        bar2.addView(thinkBtn, thp)
+        refreshThinkBtn()
 
         bar2.addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
@@ -1051,6 +1069,12 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
             if (searchEnabled) 0xFFFFFFFF.toInt() else Ui.INPUT_BG, 22f)
     }
 
+    private fun refreshThinkBtn() {
+        thinkBtn.tint = if (Store.settings.deepThinkOn) 0xFF212121.toInt() else Ui.DIM
+        thinkBtn.background = Ui.round(
+            if (Store.settings.deepThinkOn) 0xFFFFFFFF.toInt() else Ui.INPUT_BG, 22f)
+    }
+
     // ---- sending / streaming ----
 
     // Wishlist item 6: offline queue. netUp is refreshed by the system
@@ -1301,6 +1325,10 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
             // them at MemKit.MAX_PER_REPLY.
             val rawSb = StringBuilder()
             val memSeen = HashSet<String>()
+            // DeepThink: thinking timer — first piece to first answer piece
+            // (or stream end) becomes the card's "Thought for Xs".
+            var tStart = 0L
+            var tEnd = 0L
             while (true) {
                 rounds++
                 // v1.3.15: a retry round (prompt-mode retry, no-pages retry,
@@ -1310,7 +1338,16 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
                 // Fresh buffer and blank placeholder on every retry round.
                 if (rounds > 1) {
                     rawSb.setLength(0)
-                    runOnUiThread { placeholder.content = ""; scheduleUi() }
+                    // DeepThink fresh-buffer rule: the new round's thinking
+                    // starts clean too — no leaking between rounds.
+                    tStart = 0; tEnd = 0
+                    runOnUiThread {
+                        placeholder.content = ""
+                        placeholder.thinking = ""
+                        placeholder.thinkSecs = 0
+                        placeholder.thinkOpen = null
+                        scheduleUi()
+                    }
                 }
                 calls = null
                 var done: Pair<String, Int>? = null
@@ -1324,7 +1361,11 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
                 ChatClient.streamAuto(p, model, Store.settings.autoFailover, sys, sendHistory, f,
                     tools = if (lastRound) null else defs, tail = tail,
                     promptTools = promptMode, allowPages = allowPages,
+                    deepThink = Store.settings.deepThinkOn,
                     onDelta = { piece ->
+                        // DeepThink: the first answer piece stops the thinking
+                        // timer; the adapter auto-collapses the card.
+                        if (tStart > 0 && tEnd == 0L) tEnd = System.currentTimeMillis()
                         rawSb.append(piece)
                         val ex = MemKit.extract(rawSb.toString(), memSeen)
                         uiHandler.post {
@@ -1336,19 +1377,37 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
                             scheduleUi()
                         }
                     },
+                    onThinking = { piece ->
+                        if (tStart == 0L) tStart = System.currentTimeMillis()
+                        uiHandler.post {
+                            placeholder.thinking += piece
+                            scheduleUi()
+                        }
+                    },
                     onSwitch = { label ->
                         // v1.3.15: a switch means a fresh attempt - the failed
                         // attempt's partial text must leave the buffer or it
                         // doubles the next reply's beginning.
                         rawSb.setLength(0)
+                        tStart = 0; tEnd = 0
                         uiHandler.post {
                             placeholder.content = ""
+                            placeholder.thinking = ""
+                            placeholder.thinkSecs = 0
+                            placeholder.thinkOpen = null
                             scheduleUi()
                             Ui.toast(this@MainActivity, label)
                         }
                     },
                     onToolCalls = onTC,
-                    onDone = { full, tokens -> done = full to tokens },
+                    onDone = { full, tokens ->
+                        // DeepThink: time the thinking span for the header.
+                        if (tStart > 0 && placeholder.thinking.isNotEmpty())
+                            placeholder.thinkSecs =
+                                (((if (tEnd > 0) tEnd else System.currentTimeMillis()) - tStart) / 1000L)
+                                    .toInt().coerceAtLeast(1)
+                        done = full to tokens
+                    },
                     onError = { msg, partial -> err = msg to partial })
                 val d = done
                 val e2 = err
@@ -1370,6 +1429,9 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
                     Store.log("tools: " + r.second)
                     runOnUiThread {
                         placeholder.content = ""
+                        placeholder.thinking = ""
+                        placeholder.thinkSecs = 0
+                        placeholder.thinkOpen = null
                         rawSb.setLength(0)
                         c.messages.add(Msg("note", "🛠 " + r.second, System.currentTimeMillis()))
                         // v1.3.12 perf §7.6: single-row updates, not a full
@@ -1645,6 +1707,9 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
         }
         val wasPaused = paused
         paused = false
+        // DeepThink: the Settings row may have flipped the toggle while we
+        // were away — keep the composer button in sync.
+        refreshThinkBtn()
         TraceLog.log("app", "onResume")
         refreshSidebar()
         chatAdapter?.notifyDataSetChanged()

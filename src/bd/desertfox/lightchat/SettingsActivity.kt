@@ -429,6 +429,15 @@ class SettingsActivity : Activity() {
             }
         }
 
+        // DeepThink: show the model's thinking in a collapsible card. The
+        // composer button and this row share the one setting.
+        addRow(BrainIcon(this).apply { tint = Ui.TEXT }, "Show Thinking — show the model's thinking",
+            "Only when the model sends it",
+            switch(Store.settings.deepThinkOn) { c ->
+                Store.settings.deepThinkOn = c
+                Store.save()
+            })
+
         // ---- Search ----
         section("Search")
         val providers = arrayOf("auto", "ddg", "brave", "tavily", "serper", "exa")

@@ -26,9 +26,12 @@ object ModelParams {
 
     /** Adds the saved parameters onto a request body; nothing is added when
      *  none are set. The Responses API names the token cap differently. */
-    fun apply(body: JSONObject, p: Params?, responses: Boolean) {
+    fun apply(body: JSONObject, p: Params?, responses: Boolean,
+              skipTemperature: Boolean = false) {
         if (p == null || p.isEmpty) return
-        p.temperature?.let { body.put("temperature", it) }
+        // DeepThink: reasoning models reject a non-default temperature (P1-4)
+        // — skip it whenever the toggle is on, even if the user set one.
+        p.temperature?.let { if (!skipTemperature) body.put("temperature", it) }
         p.maxTokens?.let { body.put(if (responses) "max_output_tokens" else "max_tokens", it) }
     }
 }

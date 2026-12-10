@@ -92,6 +92,33 @@ object ResponsesApi {
     fun deltaOf(j: JSONObject): String =
         if (j.optString("type") == "response.output_text.delta") j.optString("delta") else ""
 
+    /** DeepThink: reasoning-summary text from a streaming event — the summary
+     *  delta and the part-added event both carry text. "" for every other
+     *  event type. deltaOf() stays unchanged. */
+    fun reasoningDeltaOf(j: JSONObject): String = when (j.optString("type")) {
+        "response.reasoning_summary_text.delta" -> j.optString("delta")
+        "response.reasoning_summary_part.added" -> j.optJSONObject("part")?.optString("text") ?: ""
+        else -> ""
+    }
+
+    /** DeepThink: all reasoning-summary text of a full response object (the
+     *  200-with-JSON path), or "" when the response carries none. */
+    fun summaryText(j: JSONObject): String {
+        val resp = j.optJSONObject("response") ?: j
+        val out = resp.optJSONArray("output") ?: return ""
+        val sbt = StringBuilder()
+        for (i in 0 until out.length()) {
+            val it0 = out.optJSONObject(i) ?: continue
+            if (it0.optString("type") != "reasoning") continue
+            val parts = it0.optJSONArray("summary") ?: continue
+            for (k in 0 until parts.length()) {
+                val pp = parts.optJSONObject(k) ?: continue
+                if (pp.optString("type") == "summary_text") sbt.append(pp.optString("text"))
+            }
+        }
+        return sbt.toString()
+    }
+
     /** Error message from a failure event (response.failed / error), or null
      *  when the event is not a failure. */
     fun failMsg(j: JSONObject): String? = when (j.optString("type")) {

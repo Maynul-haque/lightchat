@@ -7,8 +7,8 @@ import org.json.JSONObject
  *  build.sh must be kept in sync (aapt2 link --version-code/--version-name);
  *  ChatClient.USER_AGENT and the Settings About line read this constant. */
 object BuildInfo {
-    const val VERSION_NAME = "1.3.16"
-    const val VERSION_CODE = 50
+    const val VERSION_NAME = "1.3.17"
+    const val VERSION_CODE = 51
 }
 
 class Provider(
@@ -194,12 +194,21 @@ class Msg(val role: String, var content: String, val ts: Long, var tokens: Int =
            *  fragment kept by failStream — a retry must replace it, not append
            *  a second copy of the same answer below it. */
           var partial: Boolean = false) {
+    /** DeepThink: the model's reasoning text, kept OUT of every request —
+     *  historyJson() sends content only. Empty when the model sends none. */
+    var thinking: String = ""
     /** v1.2.1: web-search sources for this message, one "title<US>url" per
      *  entry — makes the [1]-style citations in the text tappable. */
     val srcs: MutableList<String> = ArrayList()
     /** Wishlist item 6: set on a user message sent while offline; flushOutbox
      *  clears it and streams the reply when connectivity returns. */
     var queued: Boolean = false
+    /** DeepThink UI state, in memory only: null = follow the auto rule
+     *  (expanded while thinking streams, collapsed once the answer starts). */
+    var thinkOpen: Boolean? = null
+    /** DeepThink: seconds from the first thinking piece to the first answer
+     *  piece (or to stream end). 0 = not timed. In memory only. */
+    var thinkSecs: Int = 0
     fun toJson(): JSONObject {
         val o = JSONObject()
         o.put("role", role)
@@ -218,6 +227,8 @@ class Msg(val role: String, var content: String, val ts: Long, var tokens: Int =
         }
         if (queued) o.put("queued", true)
         if (partial) o.put("partial", true)
+        // DeepThink: persisted, but never sent back as history.
+        if (thinking.isNotEmpty()) o.put("thinking", thinking)
         return o
     }
 
@@ -227,6 +238,8 @@ class Msg(val role: String, var content: String, val ts: Long, var tokens: Int =
                 j.optLong("ts"), j.optInt("tokens", 0))
             m.queued = j.optBoolean("queued", false)
             m.partial = j.optBoolean("partial", false)
+            // DeepThink: old chats.json files without the field load as "".
+            m.thinking = j.optString("thinking", "")
             val aa = j.optJSONArray("atts")
             // P0-2: one bad attachment entry must not kill the whole message.
             if (aa != null) for (i in 0 until aa.length()) {
@@ -434,6 +447,10 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
     /** Item 13: deep research — explicit opt-in; runs every enabled provider
      *  and asks the model to cite its sources. Uses more quota per search. */
     var searchDeep: Boolean = false
+    /** DeepThink: when on, a reasoning model's thinking streams live in a
+     *  collapsible card. One global toggle (composer button + the Settings
+     *  row share it); models that send no reasoning are untouched. */
+    var deepThinkOn: Boolean = false
     /** Item 12: reusable prompt templates — tapping one inserts it into the
      *  input box; it never auto-sends. Editable in the picker. */
     var promptTemplates: MutableList<String> = mutableListOf(
@@ -479,6 +496,7 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
         .put("promptTemplates", JSONArray().apply { for (t in promptTemplates) put(t) })
         .put("imageQuality", imageQuality)
         .put("compBudgetChars", compBudgetChars)
+        .put("deepThinkOn", deepThinkOn)
         .put("themeStyle", themeStyle)
         .put("dynamicColor", dynamicColor)
         .put("deadModels", JSONObject().apply {
@@ -530,6 +548,8 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
             j.optString("imageQuality", "balanced")).apply {
             // Wishlist item 34: old config.json files have no budget — default.
             compBudgetChars = j.optInt("compBudgetChars", CompKit.DEFAULT_BUDGET)
+            // DeepThink: old configs default to off.
+            deepThinkOn = j.optBoolean("deepThinkOn", false)
             // v1.3.7 items 39/42: dead-model registry + the style choice.
             themeStyle = j.optString("themeStyle", "classic")
             dynamicColor = j.optBoolean("dynamicColor", false)

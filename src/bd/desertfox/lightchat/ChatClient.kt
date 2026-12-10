@@ -168,7 +168,7 @@ object ChatClient {
     private const val MAX_HISTORY_MSGS = 20
     private const val MAX_HISTORY_CHARS = 32_000
 
-    private fun historyJson(system: String, history: List<Msg>, tail: JSONArray? = null,
+    internal fun historyJson(system: String, history: List<Msg>, tail: JSONArray? = null,
                             vision: Boolean = true, allowPages: Boolean = true,
                             identity: String = "", modelId: String = ""): JSONArray {
         val arr = JSONArray()
@@ -223,6 +223,7 @@ object ChatClient {
                    onDone: (String, Int) -> Unit, onError: (String, String) -> Unit,
                    apiKey: String? = null, tools: JSONArray? = null, tail: JSONArray? = null,
                    promptTools: Boolean = false, allowPages: Boolean = true,
+                   deepThink: Boolean = false, onThinking: (String) -> Unit = {},
                    onToolCalls: ((JSONArray) -> Unit)? = null) {
         // v1.2.7 item 24: codex-mode providers speak the Responses API.
         val responses = ResponsesApi.uses(p)
@@ -258,24 +259,56 @@ object ChatClient {
             // non-default temperature with HTTP 400.
             val vision = true   // v1.2.8 item 27: pages no longer gated on the vision catalog
             val msgs = historyJson(sys, history, tail, vision, allowPages, p.agentMode, model)
-            val body = if (responses) ResponsesApi.buildBody(model, msgs)
-            else JSONObject()
-                .put("model", model)
-                .put("messages", msgs)
-                .put("stream", true)
-            if (tools != null && !responses) { body.put("tools", tools); body.put("tool_choice", "auto") }
-            // Wishlist item 3: the user's per-model temperature / max_tokens.
-            // Only fields the user actually set are sent (P1-4: reasoning
-            // models reject a non-default temperature with HTTP 400).
-            ModelParams.apply(body, Store.params(p.id, model), responses)
-            firstMs = STREAM_DEADLINE_MS
-            if (responses) firstMs = RESP_FIRST_MS
-            val call = http().newCall(
-                req(p, if (responses) "/responses" else "/chat/completions", "text/event-stream",
-                    body.toString().toByteArray(Charsets.UTF_8), apiKey))
-            call.timeout().timeout(firstMs, TimeUnit.MILLISECONDS)
-            flag.call = call
-            val r = call.execute()
+            // DeepThink: one body builder so the unsupported-field retry can
+            // rebuild the request without the reasoning fields.
+            fun reqBody(dropReasoning: Boolean): JSONObject {
+                val b = if (responses) ResponsesApi.buildBody(model, msgs)
+                else JSONObject()
+                    .put("model", model)
+                    .put("messages", msgs)
+                    .put("stream", true)
+                if (tools != null && !responses) { b.put("tools", tools); b.put("tool_choice", "auto") }
+                // Wishlist item 3: the user's per-model temperature / max_tokens.
+                // Only fields the user actually set are sent (P1-4: reasoning
+                // models reject a non-default temperature with HTTP 400).
+                // DeepThink: skip temperature whenever the toggle is on.
+                ModelParams.apply(b, Store.params(p.id, model), responses, skipTemperature = deepThink)
+                if (deepThink && !dropReasoning) {
+                    if (responses) b.put("reasoning", JSONObject().put("effort", "medium").put("summary", "auto"))
+                    else b.put("reasoning_effort", "medium")
+                }
+                return b
+            }
+            // P1-13 pattern: a 400 that looks like an unknown / unsupported
+            // reasoning field gets ONE retry without it; the stream then
+            // continues normally with thinking empty. Logged, never an error.
+            var dropped = false
+            var respX: Response? = null
+            while (true) {
+                val body = reqBody(dropped)
+                firstMs = STREAM_DEADLINE_MS
+                if (responses) firstMs = RESP_FIRST_MS
+                val call = http().newCall(
+                    req(p, if (responses) "/responses" else "/chat/completions", "text/event-stream",
+                        body.toString().toByteArray(Charsets.UTF_8), apiKey))
+                call.timeout().timeout(firstMs, TimeUnit.MILLISECONDS)
+                flag.call = call
+                val rr = call.execute()
+                if (rr.code == 400 && deepThink && !dropped) {
+                    val eb = try { bodyText(rr, MAX_BODY) } catch (e: Exception) { "" }
+                    rr.close()
+                    if (Thinking.looksUnsupported(eb)) {
+                        dropped = true
+                        Store.log("chat 400 looks like an unsupported reasoning field — retrying once without it")
+                        continue
+                    }
+                    onError("400 — " + providerMsg(eb).ifEmpty { "HTTP 400" }, "")
+                    return
+                }
+                respX = rr
+                break
+            }
+            val r = respX!!
             resp = r
             val code = r.code
             if (code in 200..299) {
@@ -296,6 +329,10 @@ object ChatClient {
                             return
                         }
                         if (responses) {
+                            if (deepThink) {
+                                val sp = ResponsesApi.summaryText(j)
+                                if (sp.isNotEmpty()) onThinking(sp)
+                            }
                             val piece = ResponsesApi.completedText(j)
                             if (promptMode2 && piece.isNotEmpty()) {
                                 val pc = ToolKit.parseCall(piece)
@@ -307,6 +344,10 @@ object ChatClient {
                         } else {
                         val ch = j.optJSONArray("choices")
                         val msg0 = ch?.optJSONObject(0)?.optJSONObject("message")
+                        if (deepThink) {
+                            val tp = Thinking.fromMessage(msg0)
+                            if (tp.isNotEmpty()) onThinking(tp)
+                        }
                         val tcs = msg0?.optJSONArray("tool_calls")
                         if (tcs != null && tcs.length() > 0 && onToolCalls != null) { onToolCalls(tcs); return }
                         val piece = msg0?.optString("content")
@@ -370,7 +411,7 @@ object ChatClient {
                         sawFirstChunk = true
                         TraceLog.log("net", "stream first chunk")
                         try { source.timeout().timeout(if (responses) RESP_IDLE_MS else READ_MS, TimeUnit.MILLISECONDS) } catch (e: Exception) {}
-                        try { call.timeout().timeout(if (responses) RESP_IDLE_MS else READ_MS, TimeUnit.MILLISECONDS) } catch (e: Exception) {}
+                        try { flag.call?.timeout()?.timeout(if (responses) RESP_IDLE_MS else READ_MS, TimeUnit.MILLISECONDS) } catch (e: Exception) {}
                     }
                     // Wishlist item 33: an event the JSON parser rejects is
                     // logged (first 200 chars) instead of vanishing silently.
@@ -388,6 +429,12 @@ object ChatClient {
                     }
                     if (responses) {
                         val type = j.optString("type")
+                        // DeepThink: reasoning summary deltas and part-added
+                        // events carry the thinking — never into sb.
+                        if (deepThink) {
+                            val rp = ResponsesApi.reasoningDeltaOf(j)
+                            if (rp.isNotEmpty()) onThinking(rp)
+                        }
                         val piece = ResponsesApi.deltaOf(j)
                         if (piece.isNotEmpty()) {
                             val h = held
@@ -439,6 +486,12 @@ object ChatClient {
                                 }
                             }
                             if ((c0?.optString("finish_reason") ?: "") == "tool_calls") finishTool = true
+                        }
+                        // DeepThink: reasoning_content first, then reasoning —
+                        // into onThinking only, NEVER into the answer buffer.
+                        if (deepThink) {
+                            val rp = Thinking.pieceFromDelta(delta)
+                            if (rp.isNotEmpty()) onThinking(rp)
                         }
                         val piece = delta?.optString("content") ?: ""
                         if (piece.isNotEmpty()) {
@@ -507,9 +560,13 @@ object ChatClient {
                     Store.log("chat HTTP " + code + " — retrying non-streaming once after backoff")
                     try { Thread.sleep(750) } catch (e: Exception) {}
                     try {
-                        val r2 = nonStreaming(p, model, sys, history, tools, tail, promptMode2, allowPages)
+                        val r2 = nonStreaming(p, model, sys, history, tools, tail, promptMode2,
+                            allowPages, deepThink = deepThink, onThinking = onThinking)
                         if (r2.calls != null && onToolCalls != null) onToolCalls(r2.calls)
-                        else onDone(r2.content, r2.tokens)
+                        else {
+                            if (r2.thinking.isNotEmpty()) onThinking(r2.thinking)
+                            onDone(r2.content, r2.tokens)
+                        }
                     } catch (he: HttpErr) {
                         onError(he.status.toString() + " — " + (he.message ?: "error"), sb.toString())
                     } catch (e: Exception) {
@@ -529,7 +586,8 @@ object ChatClient {
     }
 
     /** A non-streaming result: normal content, or a tool-call round. */
-    class NSResult(val content: String, val calls: JSONArray?, val tokens: Int)
+    class NSResult(val content: String, val calls: JSONArray?, val tokens: Int,
+                   val thinking: String = "")
 
     /** One tool call in OpenAI wire format (prompt mode / non-streaming use). */
     fun syntheticCalls(name: String, args: JSONObject): JSONArray {
@@ -546,13 +604,17 @@ object ChatClient {
     /** Non-streaming chat. Throws HttpErr on any failure (200-with-error included). */
     private fun nonStreaming(p: Provider, model: String, system: String, history: List<Msg>,
                              tools: JSONArray? = null, tail: JSONArray? = null,
-                             promptTools: Boolean = false, allowPages: Boolean = true): NSResult {
+                             promptTools: Boolean = false, allowPages: Boolean = true,
+                             deepThink: Boolean = false,
+                             onThinking: (String) -> Unit = {}): NSResult {
         val vision = true   // v1.2.8 item 27: pages no longer gated on the vision catalog
         val body = JSONObject()
             .put("model", model)
             .put("messages", historyJson(system, history, tail, vision, allowPages, p.agentMode, model))
             .put("stream", false)
         if (tools != null) { body.put("tools", tools); body.put("tool_choice", "auto") }
+        // DeepThink: the non-streaming fallback asks for reasoning too.
+        if (deepThink) body.put("reasoning_effort", "medium")
         val r = http().newCall(
             req(p, "/chat/completions", "application/json",
                 body.toString().toByteArray(Charsets.UTF_8))).execute()
@@ -565,15 +627,17 @@ object ChatClient {
                 val choices = j.optJSONArray("choices")
                 if (choices == null || choices.length() == 0) throw HttpErr(200, "empty reply")
                 val msg0 = choices.optJSONObject(0)?.optJSONObject("message")
+                val think = if (deepThink) Thinking.fromMessage(msg0) else ""
                 val tcs = msg0?.optJSONArray("tool_calls")
-                if (tcs != null && tcs.length() > 0) return NSResult("", tcs, tokensOf(j))
+                if (tcs != null && tcs.length() > 0) return NSResult("", tcs, tokensOf(j), think)
                 val content = msg0?.optString("content") ?: ""
                 if (promptTools && content.isNotEmpty()) {
                     val call = ToolKit.parseCall(content)
                     if (call != null) return NSResult("", syntheticCalls(call.first, call.second), tokensOf(j))
                 }
                 if (content.isEmpty()) throw HttpErr(200, "empty reply")
-                return NSResult(content, null, tokensOf(j))
+                if (think.isNotEmpty()) onThinking(think)
+                return NSResult(content, null, tokensOf(j), think)
             }
             throw HttpErr(code, providerMsg(bodyText(resp, MAX_BODY)).ifEmpty { "HTTP " + code })
         }
@@ -595,6 +659,7 @@ object ChatClient {
                    onDone: (String, Int) -> Unit, onError: (String, String) -> Unit,
                    tools: JSONArray? = null, tail: JSONArray? = null,
                    promptTools: Boolean = false, allowPages: Boolean = true,
+                   deepThink: Boolean = false, onThinking: (String) -> Unit = {},
                    onToolCalls: ((JSONArray) -> Unit)? = null) {
         val cands = Router.candidates(primary, model, auto)
         var idx = 0
@@ -636,6 +701,7 @@ object ChatClient {
                 streamChat(cand.p, cand.model, system, history, flag, onDelta = onDelta,
                     apiKey = keyStr,
                     tools = tools, tail = tail, promptTools = promptTools, allowPages = allowPages,
+                    deepThink = deepThink, onThinking = onThinking,
                     onToolCalls = { c -> toolArr = c },
                     onDone = { full, tokens ->
                         donePair = full to tokens; outcome = "done"
@@ -832,5 +898,40 @@ object ChatClient {
             TraceLog.log("net", "fetchModels ok models=" + out.size)
             return out
         }
+    }
+}
+
+/** DeepThink: reasoning pieces arrive on provider-specific fields outside the
+ *  answer. Pure helpers here so the JVM tests can exercise the parse and the
+ *  400-classifier without a socket. */
+object Thinking {
+    /** delta.reasoning_content first, then delta.reasoning — string values
+     *  only; a provider that puts a JSON object there gets "". */
+    fun pieceFromDelta(d: JSONObject?): String {
+        if (d == null) return ""
+        val a = d.optString("reasoning_content")
+        if (a.isNotEmpty()) return a
+        val b = d.opt("reasoning")
+        return if (b is String) b else ""
+    }
+
+    /** message.reasoning_content first, then message.reasoning (string only). */
+    fun fromMessage(m: JSONObject?): String {
+        if (m == null) return ""
+        val a = m.optString("reasoning_content")
+        if (a.isNotEmpty()) return a
+        val b = m.opt("reasoning")
+        return if (b is String) b else ""
+    }
+
+    /** True when a 400 error body reads like an unknown / unsupported request
+     *  field — the P1-13-style one-shot retry signal for the reasoning fields. */
+    fun looksUnsupported(eb: String): Boolean {
+        val s = eb.lowercase()
+        return s.contains("reasoning") || s.contains("unknown") ||
+            s.contains("unrecognized") || s.contains("unexpected") ||
+            s.contains("unsupported") || s.contains("not supported") ||
+            s.contains("extra_forbidden") || s.contains("additional properties") ||
+            s.contains("extra fields") || s.contains("invalid field")
     }
 }

@@ -10,6 +10,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
 import android.text.method.LinkMovementMethod
+import android.text.method.ScrollingMovementMethod
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -512,6 +513,15 @@ class ChatAdapter(private val act: MainActivity, private val conv: Conversation)
             }
         }
 
+        // DeepThink: the thinking card sits ABOVE the answer bubble and
+        // appears only when the model actually sent thinking text.
+        if (m.thinking.isNotBlank()) {
+            val tlp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            tlp.bottomMargin = Ui.dp(act, 5)
+            root.addView(thinkCard(m, position), tlp)
+        }
+
         if (bubble.childCount > 0) {
             val blp = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
@@ -554,6 +564,57 @@ class ChatAdapter(private val act: MainActivity, private val conv: Conversation)
         root.setOnLongClickListener { act.messageMenu(m); true }
         root.isLongClickable = true
         return root
+    }
+
+    /** DeepThink: the collapsible thinking card. Header = spark icon + label
+     *  + chevron; body = the raw thinking text (plain, dim, 13sp, ~200dp max
+     *  height with its own scroll, no markdown). Expanded while thinking
+     *  streams, auto-collapsed on the first answer delta; the user's tap
+     *  overrides for that message (in memory only). */
+    private fun thinkCard(m: Msg, position: Int): View {
+        val streamingThink = act.isStreaming() && position == itemCount - 1 && m.content.isBlank()
+        val auto = streamingThink
+        val open = m.thinkOpen ?: auto
+        val card = LinearLayout(act)
+        card.orientation = LinearLayout.VERTICAL
+        card.background = Ui.round(Ui.SURFACE, 10f)
+        card.setPadding(Ui.dp(act, 10), Ui.dp(act, 7), Ui.dp(act, 10), Ui.dp(act, 7))
+        val head = LinearLayout(act)
+        head.orientation = LinearLayout.HORIZONTAL
+        head.gravity = Gravity.CENTER_VERTICAL
+        val icon = BrainIcon(act)
+        icon.tint = if (streamingThink) Ui.ACCENT else Ui.DIM
+        head.addView(icon, LinearLayout.LayoutParams(Ui.dp(act, 16), Ui.dp(act, 16)))
+        val label = Ui.tv(act,
+            if (streamingThink) "Thinking…"
+            else if (m.thinkSecs > 0) "Thought for " + m.thinkSecs + "s"
+            else "Thought", 12f, Ui.DIM)
+        val hlp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        hlp.marginStart = Ui.dp(act, 6)
+        head.addView(label, hlp)
+        val chev = ChevronIcon(act)
+        chev.tint = Ui.DIM
+        chev.up = open
+        head.addView(chev, LinearLayout.LayoutParams(Ui.dp(act, 14), Ui.dp(act, 14)))
+        card.addView(head)
+        if (open) {
+            val body = TextView(act)
+            body.text = m.thinking
+            body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+            body.setTextColor(Ui.DIM)
+            body.setLineSpacing(0f, 1.1f)
+            body.movementMethod = ScrollingMovementMethod()
+            body.maxHeight = Ui.dp(act, 200)
+            val blp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            blp.topMargin = Ui.dp(act, 5)
+            card.addView(body, blp)
+        }
+        head.setOnClickListener {
+            m.thinkOpen = !(m.thinkOpen ?: auto)
+            notifyItemChanged(position)
+        }
+        return card
     }
 
     /** Wishlist item 8: ChatGPT-style pulsing dots for the thinking state —

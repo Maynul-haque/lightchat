@@ -626,3 +626,36 @@ class BoltIcon(context: Context) : View(context) {
         canvas.drawPath(path, p)
     }
 }
+
+/** Show Thinking: a drawn four-point spark (the thinking mark) in the GlobeIcon
+ *  stroke style — dark when on, Ui.DIM when off. No emoji anywhere. */
+class BrainIcon(context: Context) : View(context) {
+    var tint: Int = Ui.DIM
+        set(v) { field = v; invalidate() }
+
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+
+    override fun onDraw(canvas: Canvas) {
+        val s = minOf(width, height).toFloat()
+        val cx = width / 2f; val cy = height / 2f
+        p.style = Paint.Style.STROKE
+        p.strokeWidth = s * 0.055f
+        p.strokeCap = Paint.Cap.ROUND
+        p.strokeJoin = Paint.Join.ROUND
+        p.color = tint
+        val R = s * 0.28f
+        val r = R * 0.32f
+        val path = android.graphics.Path()
+        path.moveTo(cx, cy - R)
+        path.quadTo(cx + r * 0.2f, cy - r * 0.2f, cx + R, cy)
+        path.quadTo(cx + r * 0.2f, cy + r * 0.2f, cx, cy + R)
+        path.quadTo(cx - r * 0.2f, cy + r * 0.2f, cx - R, cy)
+        path.quadTo(cx - r * 0.2f, cy - r * 0.2f, cx, cy - R)
+        path.close()
+        canvas.drawPath(path, p)
+        // two satellite dots — the spark trail
+        p.style = Paint.Style.FILL
+        canvas.drawCircle(cx + R * 0.9f, cy - R * 0.9f, s * 0.032f, p)
+        canvas.drawCircle(cx + R * 1.25f, cy - R * 0.4f, s * 0.025f, p)
+    }
+}
