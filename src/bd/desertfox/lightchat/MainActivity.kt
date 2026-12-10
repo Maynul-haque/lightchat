@@ -1325,6 +1325,14 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
             // them at MemKit.MAX_PER_REPLY.
             val rawSb = StringBuilder()
             val memSeen = HashSet<String>()
+            // Perf (v1.3.18): thinking accumulates in its own buffer on the
+            // network thread and is materialized on the extract throttle —
+            // per-piece "placeholder.thinking += piece" copied the whole
+            // thinking text on the UI thread for every SSE delta.
+            val thinkSb = StringBuilder()
+            var lastExtract = 0L
+            var lastThinkExtract = 0L
+            var thinkFinal: String? = null
             // DeepThink: thinking timer — first piece to first answer piece
             // (or stream end) becomes the card's "Thought for Xs".
             var tStart = 0L
@@ -1338,6 +1346,8 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
                 // Fresh buffer and blank placeholder on every retry round.
                 if (rounds > 1) {
                     rawSb.setLength(0)
+                    thinkSb.setLength(0)
+                    lastExtract = 0; lastThinkExtract = 0; thinkFinal = null
                     // DeepThink fresh-buffer rule: the new round's thinking
                     // starts clean too — no leaking between rounds.
                     tStart = 0; tEnd = 0
@@ -1367,21 +1377,37 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
                         // timer; the adapter auto-collapses the card.
                         if (tStart > 0 && tEnd == 0L) tEnd = System.currentTimeMillis()
                         rawSb.append(piece)
-                        val ex = MemKit.extract(rawSb.toString(), memSeen)
-                        uiHandler.post {
-                            placeholder.content = ex.first
-                            for (mem in ex.second) {
-                                Store.addMemory(mem)
-                                Ui.toast(this@MainActivity, "\uD83E\uDDE0 Saved to memory")
+                        // Perf (v1.3.18): MemKit.extract copies + re-splits the
+                        // WHOLE raw buffer, so per-piece it was O(n) per delta
+                        // (quadratic over a long reply) on the network thread.
+                        // The 150 ms paint throttle already hides anything
+                        // faster — run the extract on that same cadence. The
+                        // final full text still comes from onDone.
+                        val now = System.currentTimeMillis()
+                        if (now - lastExtract >= 150) {
+                            lastExtract = now
+                            val ex = MemKit.extract(rawSb.toString(), memSeen)
+                            uiHandler.post {
+                                placeholder.content = ex.first
+                                for (mem in ex.second) {
+                                    Store.addMemory(mem)
+                                    Ui.toast(this@MainActivity, "\uD83E\uDDE0 Saved to memory")
+                                }
+                                scheduleUi()
                             }
-                            scheduleUi()
                         }
                     },
                     onThinking = { piece ->
                         if (tStart == 0L) tStart = System.currentTimeMillis()
-                        uiHandler.post {
-                            placeholder.thinking += piece
-                            scheduleUi()
+                        thinkSb.append(piece)
+                        val now = System.currentTimeMillis()
+                        if (now - lastThinkExtract >= 150) {
+                            lastThinkExtract = now
+                            val t = thinkSb.toString()
+                            uiHandler.post {
+                                placeholder.thinking = t
+                                scheduleUi()
+                            }
                         }
                     },
                     onSwitch = { label ->
@@ -1389,6 +1415,8 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
                         // attempt's partial text must leave the buffer or it
                         // doubles the next reply's beginning.
                         rawSb.setLength(0)
+                        thinkSb.setLength(0)
+                        lastExtract = 0; lastThinkExtract = 0
                         tStart = 0; tEnd = 0
                         uiHandler.post {
                             placeholder.content = ""
@@ -1402,10 +1430,15 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
                     onToolCalls = onTC,
                     onDone = { full, tokens ->
                         // DeepThink: time the thinking span for the header.
-                        if (tStart > 0 && placeholder.thinking.isNotEmpty())
+                        // Perf (v1.3.18): read thinkSb (network-thread-owned)
+                        // instead of placeholder.thinking, and carry the final
+                        // thinking text so the throttled materializer can never
+                        // drop its last <150 ms at save time.
+                        if (tStart > 0 && thinkSb.isNotEmpty())
                             placeholder.thinkSecs =
                                 (((if (tEnd > 0) tEnd else System.currentTimeMillis()) - tStart) / 1000L)
                                     .toInt().coerceAtLeast(1)
+                        thinkFinal = thinkSb.toString()
                         done = full to tokens
                     },
                     onError = { msg, partial -> err = msg to partial })
@@ -1419,6 +1452,10 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
                             Store.addMemory(mem)
                             Ui.toast(this@MainActivity, "\uD83E\uDDE0 Saved to memory")
                         }
+                        // v1.3.18: the throttled onThinking materializer may
+                        // still be ≤150 ms behind — the final text wins.
+                        val tf = thinkFinal
+                        if (tf != null && placeholder.thinking != tf) placeholder.thinking = tf
                         doneStream(ex.first, d.second, placeholder)
                     }
                     break
@@ -1433,6 +1470,8 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
                         placeholder.thinkSecs = 0
                         placeholder.thinkOpen = null
                         rawSb.setLength(0)
+                        thinkSb.setLength(0)
+                        lastExtract = 0; lastThinkExtract = 0; thinkFinal = null
                         c.messages.add(Msg("note", "🛠 " + r.second, System.currentTimeMillis()))
                         // v1.3.12 perf §7.6: single-row updates, not a full
                         // rebuild — placeholder row changed, note row inserted.
