@@ -7,8 +7,8 @@ import org.json.JSONObject
  *  build.sh must be kept in sync (aapt2 link --version-code/--version-name);
  *  ChatClient.USER_AGENT and the Settings About line read this constant. */
 object BuildInfo {
-    const val VERSION_NAME = "1.3.14"
-    const val VERSION_CODE = 48
+    const val VERSION_NAME = "1.3.15"
+    const val VERSION_CODE = 49
 }
 
 class Provider(
@@ -572,6 +572,12 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
 fun trimForRetryTail(msgs: MutableList<Msg>): Boolean {
     var removed = false
     while (msgs.isNotEmpty() && msgs.last().role == "error") {
+        msgs.removeAt(msgs.size - 1); removed = true
+    }
+    // v1.3.15: UI-only note rows (search/tool markers) above the tail must
+    // not stop the trim - a partial reply behind a tool note survived the
+    // retry and the new answer streamed below it as a second copy.
+    while (msgs.isNotEmpty() && msgs.last().role == "note") {
         msgs.removeAt(msgs.size - 1); removed = true
     }
     if (msgs.isNotEmpty() && msgs.last().role == "assistant" &&

@@ -551,6 +551,51 @@ internal var pendingFolderId = ""
         sdbLp.marginEnd = Ui.dp(this, 16)
         sdbLp.bottomMargin = Ui.dp(this, 96)
         root.addView(sdb, sdbLp)
+        // v1.3.15: a fixed 96 dp put the button on top of the send button
+        // once the input bar grew (multiline text, attachment chips). Pin
+        // it to the real bottom stack instead, wherever that reaches.
+        val sdbUpd = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            val vis = if (chipsScroll.visibility == View.VISIBLE) chipsScroll.height else 0
+            val want = root.height - (content.top + bar2.top - vis) + Ui.dp(this, 12)
+            val lp2 = sdb.layoutParams as FrameLayout.LayoutParams
+            if (lp2.bottomMargin != want) { lp2.bottomMargin = want; sdb.layoutParams = lp2 }
+        }
+        bar2.addOnLayoutChangeListener(sdbUpd)
+        chipsScroll.addOnLayoutChangeListener(sdbUpd)
+
+        // Wishlist item 50 (v1.3.15): chat scrollbar - hidden until the user
+        // scrolls fast (a fling or a quick drag), gone again when they stop.
+        val scb = View(this)
+        scb.background = Ui.round(0x54808080, 3f)
+        scb.visibility = View.GONE
+        val scbLp = FrameLayout.LayoutParams(Ui.dp(this, 3), Ui.dp(this, 48))
+        scbLp.gravity = Gravity.TOP or Gravity.END
+        scbLp.marginEnd = Ui.dp(this, 2)
+        root.addView(scb, scbLp)
+        val scbHide = Runnable { scb.visibility = View.GONE }
+        chatList.addOnScrollListener(object : androidx.recyclerview.widget.RecyclerView.OnScrollListener() {
+            override fun onScrolled(rv: androidx.recyclerview.widget.RecyclerView, dx: Int, dy: Int) {
+                // Programmatic jumps (the streaming auto-scroll) run while the
+                // state is IDLE - only a finger-driven fast move shows the bar.
+                if (rv.scrollState == androidx.recyclerview.widget.RecyclerView.SCROLL_STATE_IDLE || dy == 0) return
+                val rapid = rv.scrollState == androidx.recyclerview.widget.RecyclerView.SCROLL_STATE_SETTLING ||
+                    kotlin.math.abs(dy) >= Ui.dp(this@MainActivity, 24)
+                if (!rapid) return
+                val range = rv.computeVerticalScrollRange()
+                val ext = rv.computeVerticalScrollExtent()
+                val off = rv.computeVerticalScrollOffset()
+                if (range <= 0 || ext >= range) { scb.visibility = View.GONE; return }
+                val h = maxOf(Ui.dp(this@MainActivity, 36), rv.height * ext / range)
+                val y = if (range > ext) (rv.height - h) * off / (range - ext) else 0
+                val lp3 = scb.layoutParams as FrameLayout.LayoutParams
+                lp3.height = h
+                lp3.topMargin = content.top + chatList.top + y
+                scb.layoutParams = lp3
+                scb.visibility = View.VISIBLE
+                scb.removeCallbacks(scbHide)
+                scb.postDelayed(scbHide, 400)
+            }
+        })
 
         // Sidebar
         scrim = View(this)
@@ -1241,6 +1286,15 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
             val memSeen = HashSet<String>()
             while (true) {
                 rounds++
+                // v1.3.15: a retry round (prompt-mode retry, no-pages retry,
+                // or the round after tool calls) must not keep the dead
+                // attempt's partial text - it streamed into this buffer, so
+                // the next reply used to open with a copy of the beginning.
+                // Fresh buffer and blank placeholder on every retry round.
+                if (rounds > 1) {
+                    rawSb.setLength(0)
+                    runOnUiThread { placeholder.content = ""; scheduleUi() }
+                }
                 calls = null
                 var done: Pair<String, Int>? = null
                 var err: Pair<String, String>? = null
@@ -1266,7 +1320,15 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
                         }
                     },
                     onSwitch = { label ->
-                        uiHandler.post { Ui.toast(this@MainActivity, label) }
+                        // v1.3.15: a switch means a fresh attempt - the failed
+                        // attempt's partial text must leave the buffer or it
+                        // doubles the next reply's beginning.
+                        rawSb.setLength(0)
+                        uiHandler.post {
+                            placeholder.content = ""
+                            scheduleUi()
+                            Ui.toast(this@MainActivity, label)
+                        }
                     },
                     onToolCalls = onTC,
                     onDone = { full, tokens -> done = full to tokens },

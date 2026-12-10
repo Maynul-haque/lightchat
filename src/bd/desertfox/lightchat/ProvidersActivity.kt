@@ -490,6 +490,10 @@ class ProvidersActivity : Activity() {
 
         fun pill(label: String): Button {
             val b = Button(this)
+            // v1.3.15: the default ~88 dp button minimum width squeezed the
+            // four-pill row on narrow screens; "Allowed", the widest last
+            // pill, clipped off the right edge and looked missing.
+            b.minimumWidth = 0
             b.text = label
             b.textSize = 12f
             b.setTextColor(Ui.TEXT)
@@ -508,7 +512,12 @@ class ProvidersActivity : Activity() {
         val testAllBtn = pill("Test all")
         val allowBtn = pill("Allowed")
         btnRow.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
-        form.addView(btnRow, LinearLayout.LayoutParams(
+        // v1.3.15: even trimmed, four pills can overflow a narrow screen -
+        // a scrollable row keeps every pill reachable on any width.
+        val btnScroll = android.widget.HorizontalScrollView(this)
+        btnScroll.isHorizontalScrollBarEnabled = false
+        btnScroll.addView(btnRow)
+        form.addView(btnScroll, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         form.addView(modelsTv, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
