@@ -27,9 +27,14 @@ object Markdown {
     private val FILE_LINE = Regex("^\\[([^\\]]+)\\]\\((https?://[^)]+)\\)\\s*$")
     private val NUM_LIST = Regex("^(\\d+)\\.\\s+(.*)")
 
+    // Perf (v1.3.17): the separator regex used to be compiled on every call —
+    // split() re-runs on every streaming chunk, so that was one Pattern.compile
+    // per table line per chunk. Hoisted to a single compiled val.
+    private val TABLE_SEP = Regex("^[|:\\- ]+$")
+
     private fun isTableSep(l: String): Boolean {
         val t = l.trim()
-        return t.startsWith("|") && t.contains("-") && Regex("^[|:\\- ]+$").matches(t)
+        return t.startsWith("|") && t.contains("-") && TABLE_SEP.matches(t)
     }
 
     private fun parseTable(lines: List<String>): List<List<String>>? {

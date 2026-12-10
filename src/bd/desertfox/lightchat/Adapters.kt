@@ -51,6 +51,9 @@ object Ui {
     var themeMode = "dark"
     /** v1.3.7 item 42: bubble corner radius — the Material style rounds more. */
     var bubbleRadiusDp = 20
+    /** Perf (v1.3.17): bumped on every applyTheme — render caches key on it, so
+     *  a theme switch repaints with the new palette instead of stale colors. */
+    var themeEpoch = 0
     /** v1.2.6 item 21, reworked in v1.2.8 item 28: the theme each Activity
      *  was BUILT with, tracked per instance. The old single global flag broke:
      *  Settings applying the new palette updated the global for every screen,
@@ -64,6 +67,7 @@ object Ui {
     fun stale(a: Activity): Boolean = builtWith[a] != Store.settings.theme
 
     fun applyTheme(mode: String, ctx: Context) {
+        themeEpoch++
         themeMode = mode
         val dark = when (mode) {
             "light" -> false
@@ -263,6 +267,12 @@ class ChatAdapter(private val act: MainActivity, private val conv: Conversation)
     // P1-1: cache the parsed markdown blocks per message, invalidated when
     // the content changes — a streaming reply was re-parsed every 150 ms.
     private val blockCache = WeakHashMap<Msg, Pair<String, List<Markdown.Block>>>()
+    /** Perf (v1.3.17): rendered text blocks, so a streaming repaint re-uses the
+     *  Spannables of every block that did not change instead of re-rendering the
+     *  whole reply on each tick. Keyed on content + theme epoch; only Markdown
+     *  spans live here (no Activity refs), linkify stays per-bind. */
+    private val renderCache = WeakHashMap<Msg, Triple<String, Int, MutableList<CharSequence?>>>()
+    private val CIT = Regex("\\[(\\d{1,2})\\]")
     // Item 9 (fork): RecyclerView.Adapter. All per-role view builders below
     // are unchanged — they still build into one reused LinearLayout per row.
     val count: Int get() = itemCount
@@ -308,7 +318,7 @@ class ChatAdapter(private val act: MainActivity, private val conv: Conversation)
         val base = tv.text ?: return
         val sp = android.text.SpannableStringBuilder(base)
         var changed = false
-        for (mm in Regex("\\[(\\d{1,2})\\]").findAll(base)) {
+        for (mm in CIT.findAll(base)) {
             val n = mm.groupValues[1].toIntOrNull() ?: continue
             if (n < 1 || n > srcs.size) continue
             val url = srcs[n - 1].second
@@ -461,6 +471,11 @@ class ChatAdapter(private val act: MainActivity, private val conv: Conversation)
                 if (blockCache.size > 200) blockCache.clear()
                 blockCache[m] = m.content to it
             }
+        var rcFresh = false
+        val rc: MutableList<CharSequence?> = renderCache[m]
+            ?.takeIf { it.first == m.content && it.second == Ui.themeEpoch }?.third
+            ?: MutableList<CharSequence?>(blocks.size) { null }.also { rcFresh = true }
+        var bi = 0
         for (block in blocks) {
             if (block.code != null) {
                 // MATCH_PARENT keeps the box bounded to the row width inside
@@ -479,7 +494,8 @@ class ChatAdapter(private val act: MainActivity, private val conv: Conversation)
                 bubble.addView(fileChipView(block.fileUrl.first, block.fileUrl.second))
             } else if (!block.text.isNullOrBlank()) {
                 val tv = TextView(act)
-                tv.text = Markdown.render(block.text, act, Ui.ACCENT, Ui.INLINE_CODE_BG)
+                tv.text = rc[bi] ?: Markdown.render(block.text, act, Ui.ACCENT, Ui.INLINE_CODE_BG)
+                    .also { rc[bi] = it }
                 tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
                 tv.setTextColor(Ui.TEXT)
                 tv.setTextIsSelectable(true)
@@ -494,6 +510,11 @@ class ChatAdapter(private val act: MainActivity, private val conv: Conversation)
                 lp.topMargin = Ui.dp(act, 2)
                 bubble.addView(tv, lp)
             }
+            bi++
+        }
+        if (rcFresh) {
+            if (renderCache.size > 200) renderCache.clear()
+            renderCache[m] = Triple(m.content, Ui.themeEpoch, rc)
         }
 
         // P0-1: thinking indicator while the placeholder is still blank, and
