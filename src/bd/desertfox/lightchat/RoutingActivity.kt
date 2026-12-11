@@ -281,6 +281,32 @@ class RoutingActivity : Activity() {
             entries.removeAt(index)
             Store.save(); onChange()
         })
+        // v1.4.5: long-press a row and drop it on another row to move the
+        // entry there (the user's drag-and-drop preference for combos); the
+        // arrows stay for single steps. Router.comboMove adjusts the target
+        // for the removal shift.
+        row.setOnLongClickListener {
+            val cd = android.content.ClipData("lc-combo-index", arrayOf("text/plain"),
+                android.content.ClipData.Item(index.toString()))
+            row.startDragAndDrop(cd, android.view.View.DragShadowBuilder(row), null, 0)
+            true
+        }
+        // The slim build-time android.jar lacks DragEvent's named constants,
+        // so the actions are matched by their stable values: 5 = ENTERED,
+        // 6 = EXITED, 4 = DRAG_ENDED, 3 = DROP.
+        row.setOnDragListener { v, ev ->
+            when (ev.action) {
+                5 -> { v.alpha = 0.55f; true }
+                6, 4 -> { v.alpha = 1f; true }
+                3 -> {
+                    v.alpha = 1f
+                    val from = ev.clipData?.getItemAt(0)?.text?.toString()?.toIntOrNull() ?: -1
+                    if (from < 0 || from >= entries.size || from == index) true
+                    else { Router.comboMove(entries, from, index); Store.save(); onChange(); true }
+                }
+                else -> true
+            }
+        }
         val lp = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         lp.topMargin = Ui.dp(this, 6)
@@ -358,30 +384,59 @@ class RoutingActivity : Activity() {
 
     /** v1.4.3 wishlist 65: one combo's editor — the ordered entries with
      *  arrows, Rename (66), Add models and Test all over this combo's
-     *  entries (each test is a real request; >30 confirms once). */
+     *  entries (each test is a real request; >30 confirms once).
+     *  v1.4.5: the Rename/Add models/Test all row is PINNED at the bottom
+     *  of the dialog — with many entries it used to sit below the fold —
+     *  and the header always shows the live entry count. Every change
+     *  rebuilds the entry list into a fresh container, and a row that
+     *  fails to build falls back to a raw line instead of silently
+     *  truncating the list (the v1.4.4 report: only the first entry drew).
+     *  Rows also reorder by long-press drag; the arrows stay. */
     private fun openComboEditor(c: Combo) {
         val pad = Ui.dp(this, 12)
+        val wrap = LinearLayout(this)
+        wrap.orientation = LinearLayout.VERTICAL
         val box = LinearLayout(this)
         box.orientation = LinearLayout.VERTICAL
         box.setPadding(pad, pad / 2, pad, pad)
+        val scroll = ScrollView(this)
+        scroll.addView(box, ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        wrap.addView(scroll, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
         val info = Ui.tv(this, lastTestLine(), 12f, Ui.DIM)
         box.addView(info)
+        val countLine = Ui.tv(this, c.entries.size.toString() + " models", 12f, Ui.DIM)
+        box.addView(countLine)
 
         val list = LinearLayout(this)
         box.addView(list)
         fun refresh() {
-            list.removeAllViews()
-            if (c.entries.isEmpty()) list.addView(label("Empty — add models below.", true))
-            else c.entries.forEachIndexed { i, e ->
-                list.addView(comboRow(c.entries, e, i, c.entries.size) { Store.save(); refresh() })
+            countLine.text = c.entries.size.toString() + " models"
+            val fresh = LinearLayout(this)
+            fresh.orientation = LinearLayout.VERTICAL
+            if (c.entries.isEmpty()) {
+                fresh.addView(label("Empty — add models below.", true))
+            } else c.entries.forEachIndexed { i, e ->
+                try {
+                    fresh.addView(comboRow(c.entries, e, i, c.entries.size) { Store.save(); refresh() })
+                } catch (ex: Exception) {
+                    // A row that fails to build must never truncate the list
+                    // silently — the entry shows raw and the rest still draw.
+                    fresh.addView(label((i + 1).toString() + ". " + e.p + " | " + e.m, true))
+                }
             }
+            list.removeAllViews()
+            list.addView(fresh, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         }
         refresh()
 
         val btnRow = LinearLayout(this)
         btnRow.orientation = LinearLayout.HORIZONTAL
         btnRow.gravity = android.view.Gravity.CENTER_VERTICAL
+        btnRow.setPadding(pad, Ui.dp(this, 8), pad, 0)
         fun smallBtn(text: String, onClick: () -> Unit): Button {
             val b = Button(this)
             b.text = text
@@ -427,13 +482,12 @@ class RoutingActivity : Activity() {
                     "Test all") { go() }
             else go()
         }
-        box.addView(btnRow)
+        wrap.addView(btnRow, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
-        val scroll = ScrollView(this)
-        scroll.addView(box)
         val dlg = AlertDialog.Builder(this)
             .setTitle(c.name)
-            .setView(scroll)
+            .setView(wrap)
             .setPositiveButton("Done", null)
             .create()
         dlg.show()

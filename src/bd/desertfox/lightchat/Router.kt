@@ -142,6 +142,19 @@ object Router {
         return true
     }
 
+    /** v1.4.5: the editor's drag-and-drop drop target — move the entry at
+     *  [from] so it lands at [to], adjusting for the removal shift (when
+     *  moving down, the destination shrinks by one after the removal). Pure,
+     *  so the editor row and the JVM tests share one rule. */
+    fun comboMove(list: MutableList<ComboEntry>, from: Int, to: Int): Boolean {
+        if (from < 0 || from >= list.size || to < 0 || to >= list.size || from == to) return false
+        val moved = list.removeAt(from)
+        // The moved entry takes the drop target's slot and everything
+        // between shifts by one, whichever direction the drag went.
+        list.add(to, moved)
+        return true
+    }
+
     /** v1.4.2: one Test-all result in the combo selector. rateLimited marks
      *  the 429-still-works probe answer; ms is the measured probe time. */
     class ComboResult(val ok: Boolean, val rateLimited: Boolean, val ms: Long)
