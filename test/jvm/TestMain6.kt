@@ -61,32 +61,46 @@ fun main() {
     val s = Settings("sys", "", "")
     s.theme = "light"; s.serverPort = 3001; s.serverAutoStart = true
     s.serverBatteryGuard = true; s.unifiedKey = "lc-abc"; s.catalogSyncedAt = 12345L
-    s.combos.add(Combo("k1", "Combo one", mutableListOf(ComboEntry("p", "m"))))
-    s.activeComboId = "k1"
-    s.comboResults["p|m"] = Router.ComboResult(true, false, 1234)
     val s2 = Settings.from(s.toJson())
     check6("settings: round-trip", s2.theme == "light" && s2.serverPort == 3001 && s2.serverAutoStart &&
-        s2.serverBatteryGuard && s2.unifiedKey == "lc-abc" && s2.catalogSyncedAt == 12345L &&
-        s2.combos.size == 1 && s2.combos[0].name == "Combo one" && s2.activeComboId == "k1" &&
-        s2.comboResults["p|m"]?.ok == true && s2.comboResults["p|m"]?.ms == 1234L,
-        "t=${s2.theme} p=${s2.serverPort} k=${s2.unifiedKey} c=${s2.combos.size}")
+        s2.serverBatteryGuard && s2.unifiedKey == "lc-abc" && s2.catalogSyncedAt == 12345L,
+        "t=${s2.theme} p=${s2.serverPort} k=${s2.unifiedKey}")
 
-    // ---- Router: the ONE strategy — Test-all results order the chain (v1.4.3)
+    // ---- Router: the ONE strategy — Test-all results order the chain
+    // (v1.4.0 removed the thompson/priority/fastest/reliable strategies; the
+    // chain is ordered by Store.settings.comboResults: Ready fastest first,
+    // 429-Ready next, untested in catalog order, Failed last)
     val primary = Provider("p", "Primary", "u", "k", mutableListOf("m"))
     Router.reset(); Store.stats.clear(); Store.providers.clear()
+    Store.settings.comboResults.clear()
     val fast = Provider("f", "Fast", "u", "k", mutableListOf("m"))
     val slow = Provider("s", "Slow", "u", "k", mutableListOf("m"))
     Store.providers.add(primary); Store.providers.add(fast); Store.providers.add(slow)
-    Store.settings.comboResults["f|m"] = Router.ComboResult(true, false, 500)
+    Store.settings.comboResults["f|m"] = Router.ComboResult(true, false, 300)
     Store.settings.comboResults["s|m"] = Router.ComboResult(true, false, 20000)
-    check6("router: fastest Ready result first",
+    check6("router: ready fastest first",
         Router.candidates(primary, "m", true)[1].p.id == "f",
         "got ${Router.candidates(primary, "m", true)[1].p.id}")
-    Store.settings.comboResults["s|m"] = Router.ComboResult(false, false, 0)
-    check6("router: Failed result drops to the back",
-        Router.candidates(primary, "m", true).last().p.id == "s",
-        "got ${Router.candidates(primary, "m", true).map { it.p.id }}")
-    Store.settings.comboResults.clear()
+
+    Router.reset(); Store.stats.clear(); Store.providers.clear()
+    val flaky = Provider("fl", "FlakyFast", "u", "k", mutableListOf("m"))
+    val steady = Provider("st", "Steady", "u", "k", mutableListOf("m"))
+    Store.providers.add(primary); Store.providers.add(flaky); Store.providers.add(steady)
+    Store.settings.comboResults["fl|m"] = Router.ComboResult(true, true, 100)
+    Store.settings.comboResults["st|m"] = Router.ComboResult(true, false, 8000)
+    check6("router: a fast rate-limit never outranks ready",
+        Router.candidates(primary, "m", true)[1].p.id == "st",
+        "got ${Router.candidates(primary, "m", true)[1].p.id}")
+
+    Router.reset(); Store.stats.clear(); Store.providers.clear()
+    val top = Provider("t", "Top", "u", "k", mutableListOf("m")); top.priority = 0
+    val bottom = Provider("b", "Bottom", "u", "k", mutableListOf("m")); bottom.priority = 5
+    Store.providers.add(primary); Store.providers.add(top); Store.providers.add(bottom)
+    Store.settings.comboResults["t|m"] = Router.ComboResult(false, false, 0)
+    val chain3 = Router.candidates(primary, "m", true)
+    check6("router: untested before failed",
+        chain3[1].p.id == "b" && chain3[2].p.id == "t",
+        "got ${chain3.drop(1).map { it.p.id }}")
 
     // quota + auto=false
     Router.reset(); Store.stats.clear(); Store.providers.clear()

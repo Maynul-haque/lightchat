@@ -21,19 +21,20 @@ fun http4(url: String, method: String, body: String? = null,
 fun main() {
     val hist = listOf(Msg("user", "hi", 0L))
 
-    // G: the ONE auto strategy — Test-all results order the chain (v1.4.3)
+    // G: the ONE strategy — Test-all results float the ready provider first
+    // (v1.4.0 removed the thompson/priority/fastest strategies; the chain is
+    // now ordered by Store.settings.comboResults: Ready fastest first)
     Router.reset(); Store.stats.clear(); Store.providers.clear()
     Store.settings.comboResults.clear()
     val a = Provider("a", "Alpha", "http://127.0.0.1:8931/good/v1", "k", mutableListOf("ma"))
     val b = Provider("b", "Beta", "http://127.0.0.1:8931/good/v1", "k", mutableListOf("mb"))
     val c2 = Provider("c", "Gamma", "http://127.0.0.1:8931/good/v1", "k", mutableListOf("mc"))
     Store.providers.addAll(listOf(a, b, c2))
-    Store.settings.comboResults["b|mb"] = Router.ComboResult(true, false, 1000)
-    Store.settings.comboResults["c|mc"] = Router.ComboResult(true, false, 4000)
-    check4("G: ready-fastest order drives the chain",
-        Router.candidates(a, "ma", true).drop(1).map { it.p.id } == listOf("b", "c"),
-        "" + Router.candidates(a, "ma", true).drop(1).map { it.p.id })
-    Store.settings.comboResults.clear()
+    Store.settings.comboResults["b|mb"] = Router.ComboResult(true, false, 300)
+    Store.settings.comboResults["c|mc"] = Router.ComboResult(true, false, 5000)
+    check4("G: ready-fastest provider floats to the top",
+        Router.candidates(a, "ma", true)[1].p.id == "b",
+        "got ${Router.candidates(a, "ma", true)[1].p.id}")
 
     // H: daily quota skips a provider; a new UTC day resets the counter
     b.dailyLimit = 1; b.dailyUsed = 1

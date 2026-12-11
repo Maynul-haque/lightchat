@@ -1667,6 +1667,16 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
             }
             placeholder.content = text
             if (tokens > 0) placeholder.tokens = tokens
+            // v1.4.4 hard dedup: whatever race produced a copy of this reply
+            // beside the placeholder, the chat must never show the same
+            // completed answer twice — drop the identical twin before paint.
+            val pi = c.messages.indexOf(placeholder)
+            if (pi > 0) {
+                val prev = c.messages[pi - 1]
+                if (prev.role == "assistant" && prev.content == text &&
+                    prev.tokens == placeholder.tokens)
+                    c.messages.removeAt(pi - 1)
+            }
         }
         Store.touch(c)
         Store.save()
@@ -1771,8 +1781,15 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
         // v1.3.19 item 63: a palette change repaints every row in one pass
         // instead of only the streaming row.
         if (!repaintIfThemeChanged() && lastPos in first..last) {
-            val row = chatList.getChildAt(lastPos - first)
-            adapter.repaint(lastPos, row)
+            // v1.4.4 dup-reply fix: getChildAt(lastPos - first) assumed every
+            // position between first and last had a laid-out child. Right
+            // after the completion's notifyDataSetChanged that mapping can be
+            // off by a row, and the tick then re-bound the PREVIOUS row with
+            // this reply — the same answer painted on two rows at once (the
+            // Dec 11 19:19 device screenshot). Ask the LayoutManager for the
+            // row that really holds lastPos instead of counting children.
+            val row = chatList.findViewHolderForAdapterPosition(lastPos)?.itemView
+            if (row != null) adapter.repaint(lastPos, row)
         }
         if (isStreaming()) {
             if (atBottom) scrollToBottom()

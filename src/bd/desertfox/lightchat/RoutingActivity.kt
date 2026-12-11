@@ -398,11 +398,14 @@ class RoutingActivity : Activity() {
             return b
         }
         smallBtn("Rename") { renameCombo(c) }
-        smallBtn("Add models") { openComboSelector(c) }
+        // The listener lands below: syncTestBtn is a local fun declared after
+        // the buttons, and Kotlin locals must be declared before reference.
+        val addBtn = smallBtn("Add models") {}
         val testBtn = smallBtn("Test all") {}
         var run: TestAllRun? = null
         fun syncTestBtn() { testBtn.text = "Test all (" + c.entries.size + ")" }
         syncTestBtn()
+        addBtn.setOnClickListener { openComboSelector(c) { refresh(); syncTestBtn() } }
         testBtn.setOnClickListener {
             val r = run
             if (r != null && r.running) { r.stopReq = true; return@setOnClickListener }
@@ -437,6 +440,7 @@ class RoutingActivity : Activity() {
         Dialogs.beautify(dlg)
         dlg.window?.setLayout((resources.displayMetrics.widthPixels * 0.88f).toInt(),
             (resources.displayMetrics.heightPixels * 0.85f).toInt())
+        dlg.setOnDismissListener { rebuild() }
     }
 
     /** The combo model picker: every enabled provider's visible models (the
@@ -445,7 +449,7 @@ class RoutingActivity : Activity() {
      *  Tapping a row toggles the entry in this combo immediately (duplicate
      *  pairs refused, no length cap — wishlist 67). Test all here tests the
      *  whole shown catalog; results persist globally (wishlist 63). */
-    private fun openComboSelector(c: Combo) {
+    private fun openComboSelector(c: Combo, onChange: (() -> Unit)? = null) {
         class Item(val p: Provider, val m: String)
         val all = ArrayList<Item>()
         for (p in Store.providers) {
@@ -487,6 +491,12 @@ class RoutingActivity : Activity() {
                     Ui.dp(this@RoutingActivity, 4), Ui.dp(this@RoutingActivity, 6))
                 val cb = android.widget.CheckBox(this@RoutingActivity)
                 fun inCombo() = c.entries.any { x -> x.p == item.p.id && x.m == item.m }
+                // The checkbox must not eat the tap: a tap on it toggled only
+                // the checkmark and the entry never changed, so scrolling
+                // showed the unticked truth. Non-clickable = the whole row
+                // (checkbox included) goes through the row toggle below.
+                cb.isClickable = false
+                cb.isFocusable = false
                 cb.isChecked = inCombo()
                 row.addView(cb, LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -627,6 +637,9 @@ class RoutingActivity : Activity() {
         Dialogs.beautify(dlg)
         dlg.window?.setLayout((resources.displayMetrics.widthPixels * 0.88f).toInt(),
             (resources.displayMetrics.heightPixels * 0.90f).toInt())
+        // The editor behind stays open while this picker runs — hand it the
+        // fresh entries when the picker closes.
+        dlg.setOnDismissListener { onChange?.invoke() }
     }
 
     private fun arrowBtn(glyph: String, onClick: () -> Unit): Button {

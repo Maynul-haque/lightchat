@@ -402,6 +402,10 @@ class ChatAdapter(private val act: MainActivity, private val conv: Conversation)
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         lp.gravity = Gravity.END
         lp.marginStart = Ui.dp(act, 56)
+        // v1.4.4: the bubble sat flush on the screen edge — on the top row the
+        // display's corner curve cut the rounded corner off and the theme read
+        // broken. A real gutter on both sides now.
+        lp.marginEnd = Ui.dp(act, 12)
         root.addView(bubble, lp)
         // No action row under user messages: the copy/edit buttons used to
         // overlay the bubble (FrameLayout root). Copy/Edit stay in the
@@ -566,9 +570,10 @@ class ChatAdapter(private val act: MainActivity, private val conv: Conversation)
             val blp = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             // Wishlist item 32: 56 dp mirrored the sender's margin and
-            // wasted a third of the row on long replies — 24 dp keeps a
-            // gutter but gives the reply the room back.
-            blp.marginEnd = Ui.dp(act, 24)
+            // wasted a third of the row on long replies. v1.4.4: the user
+            // asked for the reply even wider — 24 → 8 dp keeps a hairline
+            // gutter and hands nearly the whole row to the answer.
+            blp.marginEnd = Ui.dp(act, 8)
             root.addView(bubble, blp)
             bubble.setOnLongClickListener { act.messageMenu(m); true }
         }

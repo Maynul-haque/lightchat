@@ -38,7 +38,8 @@ object LanServer {
     /** P0-4: at most 8 worker threads and 16 queued connections; a reject
      *  closes the socket instead of growing without bound. */
     private val pool = ThreadPoolExecutor(4, 8, 30L, TimeUnit.SECONDS,
-        ArrayBlockingQueue(16), ThreadPoolExecutor.AbortPolicy())
+        ArrayBlockingQueue(16), { r -> Thread(r, "lan-pool").apply { isDaemon = true } },
+        ThreadPoolExecutor.AbortPolicy())
 
     fun isRunning(): Boolean = running.get()
 

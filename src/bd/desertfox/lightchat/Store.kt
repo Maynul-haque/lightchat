@@ -47,7 +47,9 @@ object Store {
     private var appCtx: Context? = null
     /** Wishlist item 8: read-only app context for TlsKit's cert storage. */
     fun appContext(): Context? = appCtx
-    private val saveExecutor = Executors.newSingleThreadScheduledExecutor()
+    private val saveExecutor = Executors.newSingleThreadScheduledExecutor { r ->
+        Thread(r, "lc-save").apply { isDaemon = true }
+    }
     private val lock = Any()
     private var saveScheduled = false
     private var lastSaveMs = 0L
