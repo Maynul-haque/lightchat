@@ -669,6 +669,11 @@ class SettingsActivity : Activity() {
             defaultSub.text = "Auto (" + Store.settings.routingStrategy + " routing)"
             return
         }
+        // v1.4.2: the combo sentinel never renders raw.
+        if (model == Router.COMBO) {
+            defaultSub.text = "Favourite combo"
+            return
+        }
         defaultSub.text = (p?.name ?: "No default") +
             (if (model.isNotBlank()) " / " + model else " / (no model)")
     }

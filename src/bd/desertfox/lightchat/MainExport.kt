@@ -103,7 +103,7 @@ internal fun MainActivity.exportChatPdf(c: Conversation) {
         val stamp = java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.US)
             .format(java.util.Date())
         place("Exported " + stamp +
-            (if (c.modelId.isNotBlank()) " · model " + c.modelId else ""),
+            (if (c.modelId.isNotBlank()) " · model " + Router.displayModel(c.modelId) else ""),
             false, 9f, 0xFF666666.toInt(), 12f)
         for (m in c.messages) {
             if (m.content.isBlank()) continue

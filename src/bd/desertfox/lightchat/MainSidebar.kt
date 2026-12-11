@@ -160,7 +160,7 @@ internal fun MainActivity.refreshSidebar() {
 internal fun MainActivity.sidebarChatRow(c: Conversation): SidebarRow.Chat {
     val preview = c.messages.lastOrNull { it.content.isNotBlank() }
         ?.content?.replace(Regex("\\s+"), " ")?.trim() ?: ""
-    return SidebarRow.Chat(c, preview, c.modelId, shortDate(c.updatedAt), conv === c)
+    return SidebarRow.Chat(c, preview, Router.displayModel(c.modelId), shortDate(c.updatedAt), conv === c)
 }
 
 /** "MMM d" — the same date format the old sidebar row used. */

@@ -12,7 +12,7 @@ import java.util.concurrent.ConcurrentHashMap
 object Router {
     class Candidate(val p: Provider, val model: String)
 
-    private val modelCool = ConcurrentHashMap<String, Long>()    // "pid|model" -> until ms
+    internal val modelCool = ConcurrentHashMap<String, Long>()    // "pid|model" -> until ms
     private val providerCool = ConcurrentHashMap<String, Long>() // "pid" -> until ms (bad key / bot wall)
     // v1.2.0: multi-key rotation — every provider may hold several keys on the
     // same base URL; quota stacks across them. keyCursor is the next key slot
@@ -22,6 +22,11 @@ object Router {
 
     /** v1.2.0: model-id sentinel for "Auto — the routing strategy picks". */
     const val AUTO = "__auto__"
+
+    /** v1.4.2: model-id sentinel for "Favourite combo" — the chat's model
+     *  field holds this exactly like Auto, and it must never be displayed
+     *  raw or sent to a provider (Router.displayModel maps it for UI/export). */
+    const val COMBO = "__combo__"
 
     private const val LIMIT_COOL_MS = 90_000L          // 429 / busy / overload
     private const val DAY_COOL_MS = 15 * 60_000L       // daily quota or credits exhausted
@@ -114,6 +119,78 @@ object Router {
             }
         }
         return out
+    }
+
+    /** v1.4.2: the favourite-combo chain — the user's hand-picked entries in
+     *  combo order. No strategy reordering (Priority/Thompson/etc. do not
+     *  apply; the user hand-ordered this list). An entry is skipped when its
+     *  provider was deleted, is disabled, has no valid keys, has no quota,
+     *  or the model is dead; cooled entries stay (streamAuto skips cooled
+     *  candidates silently, same as the Auto chain). Allowed does NOT apply
+     *  inside the combo — the user hand-picked these from all models. */
+    fun comboCandidates(): List<Candidate> {
+        sweep()
+        resetDay()
+        val out = ArrayList<Candidate>()
+        for (e in Store.settings.favouriteCombo) {
+            val p = Store.providers.firstOrNull { it.id == e.p } ?: continue
+            if (!p.enabled) continue
+            if (p.validKeys().isEmpty()) continue
+            if (!anyQuota(p)) continue
+            if (isDead(Candidate(p, e.m))) continue
+            out.add(Candidate(p, e.m))
+        }
+        return out
+    }
+
+    /** v1.4.2: add one entry to the combo — no duplicate (provider, model)
+     *  pair, hard cap of 12 (the same cap candidates() walks). Returns false
+     *  when the entry is a duplicate or the list is full; the caller toasts.
+     *  Pure, so the editor and the JVM tests share one rule. */
+    fun comboAdd(list: MutableList<ComboEntry>, p: String, m: String, cap: Int = 12): Boolean {
+        if (p.isBlank() || m.isBlank()) return false
+        if (list.any { it.p == p && it.m == m }) return false
+        if (list.size >= cap) return false
+        list.add(ComboEntry(p, m))
+        return true
+    }
+
+    /** v1.4.2: one Test-all result in the combo selector. rateLimited marks
+     *  the 429-still-works probe answer; ms is the measured probe time. */
+    class ComboResult(val ok: Boolean, val rateLimited: Boolean, val ms: Long)
+
+    /** v1.4.2: the combo selector's display ranking, pure so the JVM tests
+     *  pin it. Entries are (key, result-or-null, original index). Order:
+     *  (1) Ready models, fastest probe time first; (2) 429-Ready — a fast
+     *  rate limit must never outrank a model that actually answered;
+     *  (3) untested models in their original order; (4) Failed models. */
+    fun comboRank(entries: List<Triple<String, ComboResult?, Int>>): List<String> {
+        fun bucket(r: ComboResult?): Int = when {
+            r == null -> 2
+            r.ok && !r.rateLimited -> 0
+            r.ok -> 1
+            else -> 3
+        }
+        return entries.sortedWith(compareBy(
+            { bucket(it.second) },
+            { r -> if (bucket(r.second) == 0) r.second!!.ms else 0L },
+            { it.third }
+        )).map { it.first }
+    }
+
+    /** v1.4.2: a short cooldown for the combo's slow first-response timeout —
+     *  the model answered slowly, it is not busy or broken, so it gets a
+     *  brief park instead of the 90 s busy cooldown. */
+    fun coolSlow(c: Candidate, ms: Long) {
+        modelCool[c.p.id + "|" + c.model] = System.currentTimeMillis() + ms
+    }
+
+    /** v1.4.2: the display name for a conversation's model field — sentinels
+     *  never reach the UI or an export raw. */
+    fun displayModel(id: String): String = when (id) {
+        COMBO -> "Favourite combo"
+        AUTO -> "Auto"
+        else -> id
     }
 
     /** v1.4.0 routing (findings: primary always candidate 0 / strategy never

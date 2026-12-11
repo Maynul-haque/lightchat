@@ -7,8 +7,8 @@ import org.json.JSONObject
  *  build.sh must be kept in sync (aapt2 link --version-code/--version-name);
  *  ChatClient.USER_AGENT and the Settings About line read this constant. */
 object BuildInfo {
-    const val VERSION_NAME = "1.4.1"
-    const val VERSION_CODE = 57
+    const val VERSION_NAME = "1.4.2"
+    const val VERSION_CODE = 58
 }
 
 class Provider(
@@ -404,6 +404,14 @@ class ClientKey(val id: String, var name: String, var key: String,
     }
 }
 
+/** v1.4.2: one entry of the ONE favourite-model combo — a provider ID (never
+ *  the name, which the user can edit) plus a model id. Stored as an ordered
+ *  plain list in config.json so a future multi-combo change stays a UI
+ *  change, not a data migration. */
+class ComboEntry(val p: String, val m: String) {
+    fun toJson(): JSONObject = JSONObject().put("p", p).put("m", m)
+}
+
 class Settings(var systemPrompt: String, var defaultProviderId: String, var defaultModel: String,
                 var lastUsedModel: String = "",
                 /** v0.8.0: auto-failover across providers on a retryable failure. */
@@ -489,6 +497,11 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
     /** Wishlist item 8: per-client LAN-server keys; the unified key stays
      *  valid too, so nothing breaks on upgrade. */
     var clientKeys: MutableList<ClientKey> = ArrayList()
+    /** v1.4.2: the ONE favourite-model combo, in the user's hand-picked
+     *  order. The model picker's "Favourite combo" row routes through these
+     *  entries only (no Auto escape). Old configs without the key load
+     *  empty. Capped at 12 entries, matching Router.candidates(). */
+    var favouriteCombo: MutableList<ComboEntry> = ArrayList()
     fun toJson(): JSONObject = JSONObject()
         .put("systemPrompt", systemPrompt)
         .put("defaultProviderId", defaultProviderId)
@@ -530,6 +543,9 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
         .put("serverTls", serverTls)
         .put("clientKeys", JSONArray().apply {
             for (k in clientKeys) put(k.toJson())
+        })
+        .put("favouriteCombo", JSONArray().apply {
+            for (e in favouriteCombo) put(e.toJson())
         })
 
     companion object {
@@ -605,6 +621,19 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
             val ka = j.optJSONArray("clientKeys")
             if (ka != null) for (i in 0 until ka.length()) {
                 try { clientKeys.add(ClientKey.from(ka.getJSONObject(i))) } catch (e: Exception) {}
+            }
+            // v1.4.2: the favourite combo — absent in old configs = empty.
+            favouriteCombo = ArrayList()
+            val ca = j.optJSONArray("favouriteCombo")
+            if (ca != null) for (i in 0 until ca.length()) {
+                try {
+                    val o = ca.getJSONObject(i)
+                    val pid = o.optString("p")
+                    val mid = o.optString("m")
+                    if (pid.isNotBlank() && mid.isNotBlank() &&
+                        favouriteCombo.none { it.p == pid && it.m == mid })
+                        favouriteCombo.add(ComboEntry(pid, mid))
+                } catch (e: Exception) {}
             }
         }
     }

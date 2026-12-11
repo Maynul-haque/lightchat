@@ -888,6 +888,7 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
         else if (Store.settings.defaultModel.isNotBlank()) Store.settings.defaultModel else ""
         // v1.2.0: Auto shows the routing strategy instead of provider/model.
         modelBtn.text = if (model == Router.AUTO) "Auto (" + Store.settings.routingStrategy + ")"
+            else if (model == Router.COMBO) "Favourite combo"
             else (p?.name ?: "No provider") + (if (model.isNotBlank()) " / " + model else "")
     }
 
@@ -1278,6 +1279,19 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
         // provider); "priority" keeps the old opener, so the default is
         // unchanged.
         var model = if (c.modelId.isNotBlank()) c.modelId else Store.settings.defaultModel
+        // v1.4.2: combo mode — resolve the chain first; empty = the §3 error,
+        // never an Auto escape. The first entry feeds the key/blank checks and
+        // the toolbar state; the chain itself comes from comboCandidates().
+        val isCombo = model == Router.COMBO
+        if (isCombo) {
+            val chain = Router.comboCandidates()
+            if (chain.isEmpty()) {
+                failStream("Favourite combo is empty or all its models are unavailable — edit it in Routing")
+                return
+            }
+            p = chain[0].p
+            model = chain[0].model
+        }
         if (model == Router.AUTO) {
             val picked = Router.pickAuto(p)
             if (picked == null) {
@@ -1540,7 +1554,8 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
                         thinkFinal = thinkSb.toString()
                         done = full to tokens
                     },
-                    onError = { msg, partial -> err = msg to partial })
+                    onError = { msg, partial -> err = msg to partial },
+                    combo = isCombo)
                 val d = done
                 val e2 = err
                 val cc = calls
@@ -1778,7 +1793,7 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
         val current = if (c != null && c.modelId.isNotBlank()) c.modelId
         else Store.settings.defaultModel
         Dialogs.modelPicker(this, current, { p, model -> applyModel(p, model) },
-            conv?.lastServedModel ?: "") { applyAuto() }
+            conv?.lastServedModel ?: "", { applyAuto() }, { applyCombo() })
     }
 
     /** v1.2.0: "Auto" — the default routing strategy picks provider + model
@@ -1803,6 +1818,32 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
         }
         if (c.messages.isEmpty()) {
             Store.settings.defaultModel = Router.AUTO
+        }
+        Store.touch(c)
+        Store.save()
+        chatAdapter?.notifyDataSetChanged()
+        updateToolbar()
+    }
+
+    /** v1.4.2: "Favourite combo" — the chat routes through the user's
+     *  hand-picked chain only. Mirrors applyAuto(); lastUsedModel is NOT set
+     *  to the sentinel (it keeps the last real model or Auto). */
+    private fun applyCombo() {
+        activeModelNote = null
+        val c = conv
+        if (c == null) {
+            Store.settings.defaultModel = Router.COMBO
+            Store.save()
+            updateToolbar()
+            return
+        }
+        val changed = c.modelId != Router.COMBO
+        c.modelId = Router.COMBO
+        if (c.messages.isNotEmpty() && changed) {
+            c.messages.add(Msg("note", "Switched to Favourite combo", System.currentTimeMillis()))
+        }
+        if (c.messages.isEmpty()) {
+            Store.settings.defaultModel = Router.COMBO
         }
         Store.touch(c)
         Store.save()

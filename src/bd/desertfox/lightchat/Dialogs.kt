@@ -61,10 +61,13 @@ object Dialogs {
      *  v0.6.0: the current model gets a ✓, and the last-used model is
      *  sorted first within its provider's list. */
     fun modelPicker(act: Activity, currentModel: String = "", onPick: (Provider, String) -> Unit,
-                    lastServed: String = "", onAuto: (() -> Unit)? = null) {
+                    lastServed: String = "", onAuto: (() -> Unit)? = null,
+                    onCombo: (() -> Unit)? = null) {
         var dlgRef: android.app.Dialog? = null
-        // rows: model (1, provider name under it) / fetch-hint (2) / Auto (3)
-        class Row(val type: Int, val text: String, val provider: Provider?, val model: String?)
+        // rows: model (1, provider name under it) / fetch-hint (2) / Auto (3) /
+        // Favourite combo (4, entry preview under it)
+        class Row(val type: Int, val text: String, val provider: Provider?, val model: String?,
+                  val sub: String? = null)
 
         val rows = ArrayList<Row>()
         // v1.2.3: open with the CURRENT model's provider pre-selected — its
@@ -82,6 +85,19 @@ object Dialogs {
             // the provider and model for every message.
             if (onAuto != null && (t.isEmpty() || "auto".contains(t)))
                 rows.add(Row(3, "Auto — " + Store.settings.routingStrategy + " routing", null, null))
+            // v1.4.2: the ONE favourite-combo row sits directly under Auto —
+            // only when the chat picker can switch to it (onCombo != null),
+            // at least one entry exists, the search matches, and the All chip
+            // is selected (a specific provider chip filters the list to that
+            // provider, so the combo row hides there).
+            if (onCombo != null && Store.settings.favouriteCombo.isNotEmpty() && selProv == null &&
+                (t.isEmpty() || "combo".contains(t) || "favourite".contains(t))) {
+                val es = Store.settings.favouriteCombo
+                val head = es.take(2).joinToString(" · ") { it.m }
+                val rest = es.size - 2
+                rows.add(Row(4, "Favourite combo", null, null,
+                    head + (if (rest > 0) " · +" + rest else "")))
+            }
             val lastUsed = Store.settings.lastUsedModel
             val targets = if (selProv != null) listOf<Provider>(selProv!!)
             else Store.providers.filter { it.enabled }
@@ -139,7 +155,8 @@ object Dialogs {
                     }
                 } else {
                     val isCurrent = (r.type == 1 && r.model != null && r.model == currentModel) ||
-                        (r.type == 3 && currentModel == Router.AUTO)
+                        (r.type == 3 && currentModel == Router.AUTO) ||
+                        (r.type == 4 && currentModel == Router.COMBO)
                     val label = if (isCurrent) "✓ " + r.text else r.text
                     val tv = Ui.tv(act, label, 15f, Ui.TEXT)
                     if (isCurrent) tv.typeface = android.graphics.Typeface.DEFAULT_BOLD
@@ -161,12 +178,20 @@ object Dialogs {
                     if (r.type == 3 && lastServed.isNotBlank()) {
                         box.addView(Ui.tv(act, "Last reply by " + lastServed, 12f, Ui.DIM))
                     }
+                    // v1.4.2: the combo row previews its entries — the
+                    // __combo__ sentinel itself never renders.
+                    if (r.type == 4 && r.sub != null) {
+                        box.addView(Ui.tv(act, r.sub, 12f, Ui.DIM))
+                    }
                     box.setOnClickListener {
                         if (r.type == 1 && r.provider != null && r.model != null) {
                             onPick(r.provider, r.model)
                             dlgRef?.dismiss()
                         } else if (r.type == 3) {
                             onAuto?.invoke()
+                            dlgRef?.dismiss()
+                        } else if (r.type == 4) {
+                            onCombo?.invoke()
                             dlgRef?.dismiss()
                         } else if (r.type == 2) {
                             act.startActivity(Intent(act, ProvidersActivity::class.java))
@@ -186,7 +211,8 @@ object Dialogs {
             // the ✓ row — instead of the top of the list.
             val idx = rows.indexOfFirst {
                 (it.type == 1 && it.model != null && it.model == currentModel) ||
-                    (it.type == 3 && currentModel == Router.AUTO)
+                    (it.type == 3 && currentModel == Router.AUTO) ||
+                    (it.type == 4 && currentModel == Router.COMBO)
             }
             list.setSelection(if (idx >= 0) idx else 0)
         }

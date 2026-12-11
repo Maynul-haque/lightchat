@@ -48,6 +48,13 @@ object ChatClient {
     // socket read timeout and the 15 s connect timeout.
     private const val STREAM_DEADLINE_MS = 600000L
     private const val READ_MS = 60000L
+    // v1.4.2 combo: if no first response (first delta, first thinking piece,
+    // or a tool call) arrives within this window, the candidate is cancelled
+    // and the combo chain moves to its next entry. One named constant, one place.
+    const val COMBO_FIRST_RESPONSE_MS = 10_000L
+    // v1.4.2 combo: a slow first response parks the model briefly — the model
+    // was slow, not broken, so it does not take the 90 s busy cooldown.
+    private const val COMBO_SLOW_COOL_MS = 30_000L
     // v1.2.8 item 25: heavy reasoning "sol" models on the Responses API send
     // response.created fast, then go silent for minutes in the reasoning
     // phase; codex mode gets much wider first-chunk and idle windows so the
@@ -235,7 +242,26 @@ object ChatClient {
                    apiKey: String? = null, tools: JSONArray? = null, tail: JSONArray? = null,
                    promptTools: Boolean = false, allowPages: Boolean = true,
                    deepThink: Boolean = false, onThinking: (String) -> Unit = {},
-                   onToolCalls: ((JSONArray) -> Unit)? = null) {
+                   onToolCalls: ((JSONArray) -> Unit)? = null,
+                   watchdogMs: Long = 0L, timedOutFlag: AtomicBoolean? = null) {
+        // v1.4.2 combo watchdog: the "first response" is the first onDelta,
+        // the first onThinking piece, or a tool call. Wrapping the callbacks
+        // at the door catches every call site (SSE deltas, the plain-JSON
+        // reply, prompt-mode flushes) without touching each one. watchdogMs
+        // 0 (every non-combo caller) arms nothing — behaviour unchanged.
+        val firstResp = AtomicBoolean(false)
+        var watchdog: Thread? = null
+        val rawDelta = onDelta
+        val rawThink = onThinking
+        val onDelta2: (String) -> Unit
+        val onThinking2: (String) -> Unit
+        if (watchdogMs > 0L) {
+            onDelta2 = { s -> firstResp.set(true); watchdog?.interrupt(); rawDelta(s) }
+            onThinking2 = { s -> firstResp.set(true); watchdog?.interrupt(); rawThink(s) }
+        } else {
+            onDelta2 = rawDelta
+            onThinking2 = rawThink
+        }
         // v1.2.7 item 24: codex-mode providers speak the Responses API.
         val responses = ResponsesApi.uses(p)
         TraceLog.log("net", "stream start provider=" + p.name + " model=" + model +
@@ -295,6 +321,21 @@ object ChatClient {
             // continues normally with thinking empty. Logged, never an error.
             var dropped = false
             var respX: Response? = null
+            // v1.4.2: arm the combo watchdog once per attempt — no first
+            // response within the budget cancels THIS candidate's call only
+            // (never flag.stop, which would abort the whole message), so the
+            // combo chain can move to its next entry.
+            if (watchdogMs > 0L) {
+                watchdog = Thread {
+                    try { Thread.sleep(watchdogMs) } catch (e: InterruptedException) { return@Thread }
+                    if (!firstResp.get() && !flag.stop.get()) {
+                        timedOutFlag?.set(true)
+                        try { flag.call?.cancel() } catch (e: Exception) {}
+                    }
+                }
+                watchdog?.isDaemon = true
+                watchdog?.start()
+            }
             while (true) {
                 val body = reqBody(dropped)
                 firstMs = STREAM_DEADLINE_MS
@@ -451,6 +492,9 @@ object ChatClient {
                             val h = held
                             if (h != null) {
                                 h.append(piece)
+                                // v1.4.2: even held (possible tool-call) text
+                                // means the provider answered.
+                                firstResp.set(true); watchdog?.interrupt()
                                 val lead = h.toString().trimStart()
                                 if (lead.isNotEmpty() && !lead.startsWith("{")) {
                                     held = null
@@ -485,6 +529,8 @@ object ChatClient {
                             val tcs = delta?.optJSONArray("tool_calls")
                             if (tcs != null) for (k in 0 until tcs.length()) {
                                 val tc = tcs.optJSONObject(k) ?: continue
+                                // v1.4.2: a tool call is a first response too.
+                                firstResp.set(true); watchdog?.interrupt()
                                 val acc = tcAcc.getOrPut(tc.optInt("index", k)) { ToolAcc() }
                                 val id = tc.optString("id")
                                 if (id.isNotEmpty()) acc.id = id
@@ -509,6 +555,9 @@ object ChatClient {
                             val h = held
                             if (h != null) {
                                 h.append(piece)
+                                // v1.4.2: even held (possible tool-call) text
+                                // means the provider answered.
+                                firstResp.set(true); watchdog?.interrupt()
                                 val lead = h.toString().trimStart()
                                 if (lead.isNotEmpty() && !lead.startsWith("{")) {
                                     held = null
@@ -596,8 +645,22 @@ object ChatClient {
             if (flag.stop.get()) onDone(sb.toString(), -1)
             else onError(netMsg(e, sawFirstChunk, (firstMs / 1000).toInt()), sb.toString())
         } finally {
+            watchdog?.interrupt()
             try { resp?.close() } catch (e: Exception) {}
         }
+    }
+
+    /** v1.4.2 combo: classify one candidate's failure. The 10 s first-response
+     *  watchdog timeout counts as ONE failure outcome and the chain moves on
+     *  (a short park, never the busy cooldown, never a user stop); a
+     *  retryable provider error moves on too; anything else is a hard fail
+     *  for the whole message. A user stop keeps today's path — the callers
+     *  discard it. Pure, so the JVM tests pin the classification. */
+    internal fun comboOutcome(msg: String, timedOut: Boolean, stopped: Boolean): String = when {
+        stopped -> "fail"
+        timedOut -> "next"
+        Router.retryable(msg) -> "next"
+        else -> "fail"
     }
 
     /** A non-streaming result: normal content, or a tool-call round. */
@@ -675,8 +738,17 @@ object ChatClient {
                    tools: JSONArray? = null, tail: JSONArray? = null,
                    promptTools: Boolean = false, allowPages: Boolean = true,
                    deepThink: Boolean = false, onThinking: (String) -> Unit = {},
-                   onToolCalls: ((JSONArray) -> Unit)? = null) {
-        val cands = Router.candidates(primary, model, auto)
+                   onToolCalls: ((JSONArray) -> Unit)? = null,
+                   combo: Boolean = false) {
+        // v1.4.2: combo mode walks the user's favourite-combo chain IN COMBO
+        // ORDER (no strategy reordering), and fallback happens regardless of
+        // autoFailover — fallback is the point of the combo. A model outside
+        // the combo is never tried; no Auto escape.
+        val cands = if (combo) Router.comboCandidates() else Router.candidates(primary, model, auto)
+        if (combo && cands.isEmpty()) {
+            onError("Favourite combo is empty or all its models are unavailable — edit it in Routing", "")
+            return
+        }
         var idx = 0
         var authFail: String? = null
         var switched = false
@@ -688,6 +760,9 @@ object ChatClient {
             if (flag.stop.get()) { onDone("", -1); return }
             val cand = cands[idx]
             if (Router.isCool(cand) || Router.isDead(cand)) { idx++; continue }
+            // v1.4.2: per-candidate watchdog flag — set when the 10 s combo
+            // watchdog fires (no first response yet), read by the classifier.
+            val timedOut = AtomicBoolean(false)
             val candId = cand.p.name + " / " + cand.model
             if (firstTried.isEmpty()) firstTried = candId
             // v1.2.0: rotate through this provider's keys before the candidate
@@ -719,6 +794,8 @@ object ChatClient {
                 errPair = null
                 streamChat(cand.p, cand.model, system, history, flag, onDelta = onDelta,
                     apiKey = keyStr,
+                    watchdogMs = if (combo) COMBO_FIRST_RESPONSE_MS else 0L,
+                    timedOutFlag = timedOut,
                     tools = tools, tail = tail, promptTools = promptTools, allowPages = allowPages,
                     deepThink = deepThink, onThinking = onThinking,
                     onToolCalls = { c -> toolArr = c },
@@ -727,7 +804,17 @@ object ChatClient {
                         doneLat = System.currentTimeMillis() - t0
                     },
                     onError = { msg, partial ->
-                        if (partial.isBlank() && !flag.stop.get() && Router.retryable(msg)) {
+                        val oc = if (combo) comboOutcome(msg, timedOut.get(), flag.stop.get()) else ""
+                        if (combo && oc == "next") {
+                            // v1.4.2: the 10 s first-response timeout counts as
+                            // ONE failure outcome — the chain moves on with a
+                            // short park (the model was slow, not broken), never
+                            // the 90 s busy cooldown, and never as a user stop.
+                            Router.coolSlow(cand, COMBO_SLOW_COOL_MS)
+                            Store.log("combo: " + cand.p.name + " / " + cand.model +
+                                " no first response in " + (COMBO_FIRST_RESPONSE_MS / 1000) + "s — moving on")
+                            outcome = "next"
+                        } else if (partial.isBlank() && !flag.stop.get() && Router.retryable(msg)) {
                             if (msg.startsWith("401") || msg.startsWith("403")) {
                                 // v1.2.3: name the offending key's account label
                                 val lbl = cand.p.keyLabels.getOrNull(kIdx)
@@ -786,8 +873,9 @@ object ChatClient {
                     for (j in idx until cands.size) if (!Router.isCool(cands[j]) && !Router.isDead(cands[j])) { next = j; break }
                     if (next >= 0) {
                         switched = true
-                        onSwitch("Provider busy — switching to " + cands[next].p.name +
-                            " / " + cands[next].model)
+                        onSwitch((if (combo) "Favourite combo: switching to "
+                            else "Provider busy — switching to ") +
+                            cands[next].p.name + " / " + cands[next].model)
                         idx = next
                     }
                 }
@@ -802,7 +890,9 @@ object ChatClient {
         if (parked != null)
             onError(parked + ": the API key is missing or invalid — add the correct key in Providers", "")
         else
-            onError("every provider is busy or out of free quota — add more keys or wait for the limits to reset", "")
+            onError(if (combo)
+                "Favourite combo: every entry failed or was unavailable — edit the combo in Routing"
+            else "every provider is busy or out of free quota — add more keys or wait for the limits to reset", "")
     }
 
     /** v0.9.0: blocking full-reply call for the LAN server. Routes through the

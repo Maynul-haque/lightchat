@@ -24,7 +24,7 @@ object ChatExport {
         val sb = StringBuilder()
         sb.append("# ").append(c.title.ifBlank { "Chat" }).append("\n\n")
         sb.append("_Exported ").append(df.format(now))
-        if (c.modelId.isNotBlank()) sb.append(" · model ").append(c.modelId)
+        if (c.modelId.isNotBlank()) sb.append(" · model ").append(Router.displayModel(c.modelId))
         sb.append("_\n\n")
         for (m in c.messages) {
             if (m.content.isBlank()) continue
