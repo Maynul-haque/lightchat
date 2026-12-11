@@ -1,6 +1,6 @@
 # LightChat
 
-A tiny, fast, ChatGPT-style AI chat client for Android. Bring your own API key and talk to any OpenAI-compatible provider — the whole app is about **4 MB**, built with zero third-party libraries.
+A tiny, fast, ChatGPT-style AI chat client for Android. Bring your own API key and talk to any OpenAI-compatible provider — the whole app is **under 2 MB** (R8 release build ~1.5 MB), built with zero third-party libraries.
 
 ## Why LightChat
 
@@ -33,6 +33,14 @@ A tiny, fast, ChatGPT-style AI chat client for Android. Bring your own API key a
 - Per-provider allowed-models whitelist
 - Per-provider custom headers (e.g. HTTP-Referer / X-Title for OpenRouter)
 - 180-second first-chunk and idle timeouts for slow reasoning models
+
+**Routing & failover**
+- Provider priority with auto failover — busy or rate-limited providers are skipped automatically
+- Named combos: one ordered chain per combo, edited in place — drag a row onto another to reorder (arrows still work), rename combos, no model cap
+- Test all: sends one real request per model in a combo (with a one-tap confirm for big runs) and the results persist globally
+- One auto strategy: the chain runs in Test-all order — Ready fastest first, then rate-limited Ready, then untested, Failed last
+- Combo test results also order the model picker's combo row; a combo keeps fallback inside itself
+- Last-reply marker in the model picker, per-provider stats with time decay
 
 **Organise**
 - Chat folders / projects with collapsible sidebar groups
