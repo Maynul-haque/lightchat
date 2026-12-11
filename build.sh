@@ -30,6 +30,18 @@ AAPT2="$BT/aapt2"
 D8="$BT/d8"
 ZIPALIGN="$BT/zipalign"
 APKSIGNER="$BT/apksigner"
+# R8 experimental (USE_R8=1): run R8 shrink instead of the D8 step. Default 0 -
+# without the flag the script behaves exactly as before (D8, debug keystore).
+USE_R8="${USE_R8:-0}"
+# RELEASE_SIGN=1: sign with the local-only release keystore instead of the
+# throwaway debug keystore. Passwords come from KEYSTORE_PASS / KEY_PASS env
+# vars ONLY - never files, never printed.
+RELEASE_SIGN="${RELEASE_SIGN:-0}"
+RELEASE_KS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/release/lightchat-release.keystore"
+# R8 lives inside the build-tools jar (lib/r8.jar; older build-tools carry the
+# same com.android.tools.r8.R8 class inside lib/d8.jar). Needed only in R8 mode.
+R8_JAR="${R8_JAR:-$BT/lib/r8.jar}"
+[ -e "$R8_JAR" ] || R8_JAR="$BT/lib/d8.jar"
 ANDROID_JAR="${ANDROID_JAR:-$ANDROID_SDK/platform/android-$API/android.jar}"
 KOTLINC="$KOTLINC_HOME/bin/kotlinc"
 STDLIB="${STDLIB:-$KOTLINC_HOME/lib/kotlin-stdlib.jar}"
@@ -51,6 +63,20 @@ for t in "$AAPT2" "$D8" "$ZIPALIGN" "$APKSIGNER" "$ANDROID_JAR" "$KOTLINC" "$STD
   fi
 done
 command -v java >/dev/null || { echo "MISSING TOOL: java (JDK17=$JDK17)"; exit 1; }
+# R8 mode checks its tool only when requested, so normal builds never break
+# on a machine without R8.
+if [ "$USE_R8" = "1" ] && [ ! -e "$R8_JAR" ]; then
+  echo "MISSING TOOL: R8 jar ($R8_JAR). R8 ships in build-tools as lib/r8.jar (or lib/d8.jar, which carries com.android.tools.r8.R8)."
+  echo "Set R8_JAR in the environment to point at a valid R8 jar."
+  exit 1
+fi
+if [ "$RELEASE_SIGN" = "1" ]; then
+  [ -e "$RELEASE_KS" ] || { echo "MISSING TOOL: $RELEASE_KS - release keystore is local-only (release/README.md); place it first or unset RELEASE_SIGN."; exit 1; }
+  if [ -z "${KEYSTORE_PASS:-}" ] || [ -z "${KEY_PASS:-}" ]; then
+    echo "RELEASE_SIGN=1 requires KEYSTORE_PASS and KEY_PASS env vars. FAILING LOUDLY - no debug-keystore fallback for a release build."
+    exit 1
+  fi
+fi
 # Item 9 (fork): androidx RecyclerView vendored as plain jars under
 # $ANDROID_SDK/dl/ax. The first build downloads the AARs/jars from Google
 # Maven and extracts classes.jar + the default-locale res/values once;
@@ -102,7 +128,7 @@ if [ -z "$VER_NAME" ] || [ -z "$VER_CODE" ]; then
   exit 1
 fi
 
-rm -rf build/classes build/gen build/app.jar build/res.zip build/classes.dex build/base.apk build/aligned.apk build/lightchat.apk
+rm -rf build/classes build/gen build/app.jar build/res.zip build/classes.dex build/base.apk build/aligned.apk build/lightchat.apk build/r8 build/mapping.txt build/lightchat-r8-exp.apk build/r8.log
 mkdir -p build/classes
 
 echo "== aapt2 compile =="
@@ -198,9 +224,28 @@ for n in ["recyclerview", "core", "customview"]:
             else: o.writestr(nm, z.read(nm))
 PYAXSLIM
 
+DEX_PATH="build/classes.dex"
+if [ "$USE_R8" = "1" ]; then
+  echo "== r8 ($($JAVA_HOME/bin/java -cp "$R8_JAR" com.android.tools.r8.R8 --version 2>/dev/null | head -1)) =="
+  rm -rf build/r8 && mkdir -p build/r8
+  if ! $JAVA_HOME/bin/java -cp "$R8_JAR" com.android.tools.r8.R8 --release --min-api 24 \
+      --lib "$ANDROID_JAR" --output build/r8 \
+      --pg-conf proguard-rules.pro --pg-map-output build/mapping.txt \
+      build/app.jar "$STDLIB" "$OKHTTP" "$OKIO" \
+      "$AX_DIR/recyclerview-slim.jar" "$AX_DIR/core-slim.jar" "$AX_DIR/customview-slim.jar" \
+      "$AX_DIR/collection.jar" "$AX_DIR/annotation.jar" > build/r8.log 2>&1; then
+    echo "R8 FAILED:"; tail -30 build/r8.log; exit 1
+  fi
+  tail -15 build/r8.log
+  [ -e build/r8/classes.dex ] || { echo "R8 FAILED: no classes.dex produced (see build/r8.log)"; exit 1; }
+  DEX_PATH="build/r8/classes.dex"
+else
+  echo "== d8 =="
 $D8 --min-api 24 --lib $ANDROID_JAR --output build build/app.jar $STDLIB $OKHTTP $OKIO \
   $AX_DIR/recyclerview-slim.jar $AX_DIR/core-slim.jar $AX_DIR/customview-slim.jar \
   $AX_DIR/collection.jar $AX_DIR/annotation.jar
+fi
+if [ "$DEX_PATH" != "build/classes.dex" ]; then cp "$DEX_PATH" build/classes.dex; fi
 
 echo "== package =="
 cd build
@@ -212,13 +257,22 @@ z.close()
 print('dex added')
 PY2
 $ZIPALIGN -f 4 base.apk aligned.apk
-if [ ! -f debug.keystore ]; then
-  keytool -genkeypair -keystore debug.keystore -alias lightchat -keyalg RSA \
-    -keysize 2048 -validity 10000 -storepass lightchat -keypass lightchat \
-    -dname "CN=LightChat, OU=LightChat, O=DesertFox, L=Dhaka, C=BD"
+if [ "$RELEASE_SIGN" = "1" ]; then
+  echo "== sign (release keystore) =="
+  $APKSIGNER sign --ks "$RELEASE_KS" --ks-pass env:KEYSTORE_PASS --key-pass env:KEY_PASS \
+    --out lightchat.apk aligned.apk
+else
+  if [ ! -f debug.keystore ]; then
+    keytool -genkeypair -keystore debug.keystore -alias lightchat -keyalg RSA \
+      -keysize 2048 -validity 10000 -storepass lightchat -keypass lightchat \
+      -dname "CN=LightChat, OU=LightChat, O=DesertFox, L=Dhaka, C=BD"
+  fi
+  $APKSIGNER sign --ks debug.keystore --ks-pass pass:lightchat --key-pass pass:lightchat \
+    --out lightchat.apk aligned.apk
 fi
-$APKSIGNER sign --ks debug.keystore --ks-pass pass:lightchat --key-pass pass:lightchat \
-  --out lightchat.apk aligned.apk
 $APKSIGNER verify lightchat.apk
+if [ "$USE_R8" = "1" ]; then
+  cp lightchat.apk lightchat-r8-exp.apk
+fi
 ls -la lightchat.apk
 md5sum lightchat.apk
