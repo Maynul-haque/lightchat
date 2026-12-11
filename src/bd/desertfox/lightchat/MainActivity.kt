@@ -42,6 +42,11 @@ internal lateinit var input: EditText
     private lateinit var sendBtn: TextView
     private lateinit var searchBtn: GlobeIcon
     private lateinit var thinkBtn: BrainIcon
+    // v1.3.20 item 58: one collapsible button holds web search, prompt
+    // templates and thinking so the input row keeps its width while streaming.
+    private lateinit var morePanel: LinearLayout
+    private var moreBtn: android.widget.FrameLayout? = null
+    private var moreBadge: View? = null
     // Batch C: manual web search — on for one message only, default off.
     // The user turns it on when they want that message searched; it resets
     // after sending, so ordinary messages never search.
@@ -79,6 +84,20 @@ internal var pendingFolderId = ""
     private val uiHandler = Handler(Looper.getMainLooper())
     private var lastPaint = 0L
     private var pendingPaint = false
+    /** v1.3.19 item 63: the theme epoch the chat rows were last painted with. */
+    private var lastThemeEpoch = 0
+
+    /** v1.3.19 item 63: when the palette actually changed while rows were on
+     *  screen (applyTheme on resume, a system dark-mode flip mid-stream), ONE
+     *  full pass re-binds every row together — repainting only the streaming
+     *  row in place is what left half the chat in the old palette. Returns
+     *  true when a full pass just ran. */
+    private fun repaintIfThemeChanged(): Boolean {
+        if (Ui.themeEpoch == lastThemeEpoch) return false
+        lastThemeEpoch = Ui.themeEpoch
+        chatAdapter?.notifyDataSetChanged()
+        return true
+    }
 
     fun isStreaming(): Boolean = flag != null
 
@@ -408,6 +427,23 @@ internal var pendingFolderId = ""
         content.addView(chipsScroll, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
+        // v1.3.20 item 58: the collapsible panel above the input row holds
+        // the three toggles the bar used to carry inline (templates, web
+        // search, thinking). Hidden until the … button opens it; any touch
+        // on the chat list collapses it again.
+        morePanel = LinearLayout(this)
+        morePanel.orientation = LinearLayout.HORIZONTAL
+        morePanel.gravity = Gravity.CENTER_VERTICAL
+        morePanel.background = Ui.round(Ui.SURFACE, 16f)
+        morePanel.setPadding(Ui.dp(this, 8), Ui.dp(this, 4), Ui.dp(this, 8), Ui.dp(this, 4))
+        morePanel.visibility = View.GONE
+        content.addView(morePanel, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        chatList.setOnTouchListener { v, ev ->
+            if (ev.action == android.view.MotionEvent.ACTION_DOWN) hideMore()
+            v.onTouchEvent(ev)
+        }
+
         content.addView(bar2, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
@@ -493,6 +529,36 @@ internal var pendingFolderId = ""
         plp.marginEnd = Ui.dp(this, 6)
         bar2.addView(plus, plp)
 
+        // v1.3.20 item 58: the collapsible toggles button; the accent badge
+        // dot lights up when search or thinking is on so state stays visible
+        // while the panel is closed.
+        val moreWrap = android.widget.FrameLayout(this)
+        val moreLabel = TextView(this)
+        moreLabel.text = "\u2026"
+        moreLabel.textSize = 20f
+        moreLabel.setTextColor(Ui.TEXT)
+        moreLabel.gravity = Gravity.CENTER
+        moreWrap.addView(moreLabel, android.widget.FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        val badge = View(this)
+        badge.background = Ui.round(Ui.ACCENT, 99f)
+        badge.visibility = View.GONE
+        val blp = android.widget.FrameLayout.LayoutParams(
+            Ui.dp(this, 9), Ui.dp(this, 9), Gravity.TOP or Gravity.END)
+        blp.setMargins(0, Ui.dp(this, 5), Ui.dp(this, 5), 0)
+        moreWrap.addView(badge, blp)
+        moreWrap.background = Ui.round(Ui.INPUT_BG, 22f)
+        moreWrap.setOnClickListener {
+            if (morePanel.visibility == View.VISIBLE) hideMore() else showMore()
+        }
+        moreBadge = badge
+        moreBtn = moreWrap
+        val mlp = LinearLayout.LayoutParams(Ui.dp(this, 40), Ui.dp(this, 48))
+        mlp.gravity = Gravity.CENTER_VERTICAL
+        mlp.marginEnd = Ui.dp(this, 6)
+        bar2.addView(moreWrap, mlp)
+        refreshMoreBadge()
+
         // v1.2.1: manual web-search toggle — sticky now: it stays on across
         // messages and restarts until you tap it off. White when on (like
         // the send button), dim when off.
@@ -503,9 +569,8 @@ internal var pendingFolderId = ""
         tplBtn.background = Ui.round(Ui.SURFACE, 26f)
         tplBtn.setOnClickListener { templatesDialog() }
         val tlp = LinearLayout.LayoutParams(Ui.dp(this, 40), Ui.dp(this, 48))
-        tlp.gravity = Gravity.CENTER_VERTICAL
         tlp.marginEnd = Ui.dp(this, 6)
-        bar2.addView(tplBtn, tlp)
+        morePanel.addView(tplBtn, tlp)
 
         // v1.2.3: a drawn globe — the 🌐 emoji rendered violet on this device.
         searchBtn = GlobeIcon(this)
@@ -516,11 +581,11 @@ internal var pendingFolderId = ""
             Store.settings.searchOn = searchEnabled
             Store.save()
             if (searchEnabled) Ui.toast(this, "Web search on — stays on until you turn it off")
+            refreshMoreBadge()
         }
         val wlp = LinearLayout.LayoutParams(Ui.dp(this, 40), Ui.dp(this, 48))
-        wlp.gravity = Gravity.CENTER_VERTICAL
         wlp.marginEnd = Ui.dp(this, 6)
-        bar2.addView(searchBtn, wlp)
+        morePanel.addView(searchBtn, wlp)
         refreshSearchBtn()
 
         // DeepThink: a drawn spark — accent-dark when on, dim when off, like
@@ -533,11 +598,11 @@ internal var pendingFolderId = ""
             Store.save()
             if (Store.settings.deepThinkOn)
                 Ui.toast(this, "Show Thinking on — thinking shows when the model sends it")
+            refreshMoreBadge()
         }
         val thp = LinearLayout.LayoutParams(Ui.dp(this, 40), Ui.dp(this, 48))
-        thp.gravity = Gravity.CENTER_VERTICAL
         thp.marginEnd = Ui.dp(this, 6)
-        bar2.addView(thinkBtn, thp)
+        morePanel.addView(thinkBtn, thp)
         refreshThinkBtn()
 
         bar2.addView(input, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -999,9 +1064,16 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
             android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
         et.minLines = 3
         et.gravity = Gravity.TOP
-        val wrap = android.widget.FrameLayout(this)
+        val wrap = LinearLayout(this)
+        wrap.orientation = LinearLayout.VERTICAL
         wrap.setPadding(Ui.dp(this, 20), Ui.dp(this, 8), Ui.dp(this, 20), 0)
-        wrap.addView(et)
+        wrap.addView(et, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+        // v1.3.19 item 62: say plainly what saving does — the later replies
+        // go away and a fresh reply regenerates from this message.
+        val hint = Ui.tv(this, "Saving removes the later replies and resends from this point.", 12f, Ui.DIM)
+        hint.setPadding(0, Ui.dp(this, 8), 0, 0)
+        wrap.addView(hint)
         Dialogs.beautify(android.app.AlertDialog.Builder(this)
             .setTitle("Edit message")
             .setView(wrap)
@@ -1012,7 +1084,9 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
                 // after the truncation already happened.
                 if (isStreaming()) { Ui.toast(this, "Stop the current reply first"); return@setPositiveButton }
                 val t = et.text.toString().trim()
-                if (t.isNotEmpty() && t != m.content) {
+                // v1.3.19 item 62: an unchanged save now still fires — it
+                // acts as regenerate-from-this-point (same truncate + resend).
+                if (t.isNotEmpty()) {
                     val resend = EditKit.truncateForEdit(c.messages, m) ?: return@setPositiveButton
                     val nm = Msg("user", t, System.currentTimeMillis(), -1)
                     nm.atts.addAll(resend.second)
@@ -1033,7 +1107,8 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
         // markdown source, .docx converts it to WordprocessingML.
         if (m.role == "assistant") { items.add("Save as .md"); items.add("Save as .docx") }
         if (m.role == "assistant") items.add("Regenerate")
-        if (m.role == "user") items.add("Edit")
+        // v1.3.19 item 62: the menu item now names what saving does.
+        if (m.role == "user") items.add("Edit & resend")
         items.add("Delete")
         Dialogs.beautify(android.app.AlertDialog.Builder(this)
             .setTitle(if (m.role == "user") "Your message" else "Reply")
@@ -1050,7 +1125,7 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
                     "Save as .md" -> saveReplyFile(m, "md")
                     "Save as .docx" -> saveReplyFile(m, "docx")
                     "Regenerate" -> regenerateFrom(m)
-                    "Edit" -> editFrom(m)
+                    "Edit & resend" -> editFrom(m)
                     "Delete" -> {
                         if (isStreaming()) { Ui.toast(this, "Stop the current reply first"); return@setItems }
                         Attachments.deleteAtts(m.atts)
@@ -1062,6 +1137,24 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
     }
 
 
+
+    // v1.3.20 item 58: open/close the toggles panel above the input bar.
+    private fun showMore() {
+        morePanel.visibility = View.VISIBLE
+        moreBtn?.background = Ui.round(Ui.SURFACE, 22f)
+    }
+
+    private fun hideMore() {
+        if (morePanel.visibility == View.VISIBLE) {
+            morePanel.visibility = View.GONE
+            moreBtn?.background = Ui.round(Ui.INPUT_BG, 22f)
+        }
+    }
+
+    private fun refreshMoreBadge() {
+        moreBadge?.visibility =
+            if (searchEnabled || Store.settings.deepThinkOn) View.VISIBLE else View.GONE
+    }
 
     private fun refreshSearchBtn() {
         searchBtn.on = searchEnabled
@@ -1131,6 +1224,7 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
         val doSearch = searchEnabled
         input.setText("")
         hideKeyboard()
+        hideMore()
         if (conv == null) {
             conv = Store.newConversation(pendingFolderId)
             pendingFolderId = ""
@@ -1175,6 +1269,7 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
         // covered by this guard.
         if (isStreaming()) return
         val c = conv ?: return
+        hideMore()
         val p = Store.effectiveProvider(c)
         if (p == null) { failStream("Add a provider first (Providers in the sidebar)"); return }
         // v1.2.0: Auto — the routing strategy picks provider + model per message.
@@ -1653,7 +1748,9 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
         val first = lm?.findFirstVisibleItemPosition() ?: -1
         val last = lm?.findLastVisibleItemPosition() ?: -1
         val atBottom = chatAtBottom(last, lastPos + 1)
-        if (lastPos in first..last) {
+        // v1.3.19 item 63: a palette change repaints every row in one pass
+        // instead of only the streaming row.
+        if (!repaintIfThemeChanged() && lastPos in first..last) {
             val row = chatList.getChildAt(lastPos - first)
             adapter.repaint(lastPos, row)
         }
@@ -1749,6 +1846,10 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
         // DeepThink: the Settings row may have flipped the toggle while we
         // were away — keep the composer button in sync.
         refreshThinkBtn()
+        // v1.3.19 item 63: onResume's own notifyDataSetChanged below already
+        // re-binds every row — keep the epoch marker in sync with any palette
+        // change that happened while we were away.
+        lastThemeEpoch = Ui.themeEpoch
         TraceLog.log("app", "onResume")
         refreshSidebar()
         chatAdapter?.notifyDataSetChanged()

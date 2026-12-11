@@ -51,9 +51,14 @@ object Ui {
     var themeMode = "dark"
     /** v1.3.7 item 42: bubble corner radius — the Material style rounds more. */
     var bubbleRadiusDp = 20
-    /** Perf (v1.3.17): bumped on every applyTheme — render caches key on it, so
-     *  a theme switch repaints with the new palette instead of stale colors. */
+    /** Perf (v1.3.17): bumped on applyTheme when the palette CHANGES — render
+     *  caches key on it, so a theme switch repaints with the new palette
+     *  instead of stale colors. v1.3.19 item 63: an unchanged applyTheme call
+     *  no longer bumps it (see lastAppliedKey). */
     var themeEpoch = 0
+    /** v1.3.19 item 63: the palette identity applyTheme last built; a repeat
+     *  call with the same key no-ops instead of bumping the epoch. */
+    private var lastAppliedKey: String? = null
     /** v1.2.6 item 21, reworked in v1.2.8 item 28: the theme each Activity
      *  was BUILT with, tracked per instance. The old single global flag broke:
      *  Settings applying the new palette updated the global for every screen,
@@ -67,8 +72,6 @@ object Ui {
     fun stale(a: Activity): Boolean = builtWith[a] != Store.settings.theme
 
     fun applyTheme(mode: String, ctx: Context) {
-        themeEpoch++
-        themeMode = mode
         val dark = when (mode) {
             "light" -> false
             "system" -> (ctx.resources.configuration.uiMode and
@@ -76,6 +79,16 @@ object Ui {
                 android.content.res.Configuration.UI_MODE_NIGHT_NO
             else -> true
         }
+        // v1.3.19 item 63: every activity's onCreate AND onResume calls this,
+        // and the user switches screens mid-stream constantly — each call used
+        // to bump themeEpoch and churn the render caches even when nothing
+        // changed. "system" re-reads the night mode every call, so the
+        // EFFECTIVE dark value is in the key, not just the mode string.
+        val key = themeKey(mode, dark, Store.settings.dynamicColor, Store.settings.themeStyle)
+        if (key == lastAppliedKey) { themeMode = mode; return }
+        lastAppliedKey = key
+        themeEpoch++
+        themeMode = mode
         // Modernisation: Material 3 surface colours on the same dark theme.
         if (dark) {
             BG = 0xFF131218.toInt(); SURFACE = 0xFF1D1B20.toInt(); SIDEBAR = 0xFF17161B.toInt()
@@ -364,7 +377,10 @@ class ChatAdapter(private val act: MainActivity, private val conv: Conversation)
             tv.text = m.content
             tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
             tv.setTextColor(Color.WHITE)
-            tv.setTextIsSelectable(true)
+            // v1.3.20: selectable text swallowed the long-press (selection
+            // handles came up instead of the menu) — the long-press menu owns
+            // the gesture now; Copy in the menu copies the whole message.
+            tv.setTextIsSelectable(false)
             val lp = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             if (m.atts.isNotEmpty()) lp.setMargins(0, Ui.dp(act, 8), 0, Ui.dp(act, 2))
@@ -498,7 +514,10 @@ class ChatAdapter(private val act: MainActivity, private val conv: Conversation)
                     .also { rc[bi] = it }
                 tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
                 tv.setTextColor(Ui.TEXT)
-                tv.setTextIsSelectable(true)
+                // v1.3.20: same long-press ownership as user bubbles — the
+                // menu (Copy / Regenerate / Save as .md/.docx) replaces
+                // drag-selection; code blocks below stay selectable.
+                tv.setTextIsSelectable(false)
                 tv.movementMethod = LinkMovementMethod.getInstance()
                 tv.setLineSpacing(0f, 1.15f)
                 // v1.2.1: [1] citations open their web-search source.

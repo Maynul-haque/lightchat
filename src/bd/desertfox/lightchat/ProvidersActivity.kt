@@ -163,25 +163,91 @@ class ProvidersActivity : Activity() {
      *  URL with a blank key, then opens the edit form; the signup page is
      *  named in the toast so the user knows where to get the key. */
     private fun showCatalog() {
-        val names = FreeCatalog.ENTRIES.map { it.name + " (" + it.note + ")" }
-        AlertDialog.Builder(this)
-            .setTitle("Free provider catalog")
-            .setItems(names.toTypedArray()) { _, which ->
-                val e = FreeCatalog.ENTRIES[which]
-                val dup = Store.providers.any { it.name == e.name && normUrl(it.baseUrl) == normUrl(e.baseUrl) }
-                if (dup) {
-                    Ui.toast(this, e.name + " is already added")
-                    return@setItems
-                }
-                val p = Provider(UUID.randomUUID().toString(), e.name, e.baseUrl, "")
-                Store.providers.add(p)
-                Store.save()
-                refresh()
-                editProvider(p)
-                Ui.toast(this, "Get a free key at " + e.signup)
+        // v1.3.20 item 60: a search box above the catalog list — 30+ free
+        // gateways in a flat AlertDialog are hard to scan, so the picker is
+        // a custom popup with a filter field (matches name and note).
+        val wrap = LinearLayout(this)
+        wrap.orientation = LinearLayout.VERTICAL
+        val filter = EditText(this)
+        filter.hint = "Search providers..."
+        filter.setHintTextColor(Ui.DIM)
+        filter.setTextColor(Ui.TEXT)
+        filter.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+        filter.background = Ui.round(Ui.INPUT_BG, 10f)
+        filter.isSingleLine = true
+        filter.setPadding(Ui.dp(this, 14), Ui.dp(this, 10), Ui.dp(this, 14), Ui.dp(this, 10))
+        val fip = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        fip.setMargins(Ui.dp(this, 12), Ui.dp(this, 8), Ui.dp(this, 12), Ui.dp(this, 4))
+        wrap.addView(filter, fip)
+        val lv = ListView(this)
+        lv.divider = null
+        wrap.addView(lv, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
+        val shown = ArrayList<FreeCatalog.Entry>()
+        fun resort() {
+            shown.clear()
+            val t = filter.text.toString().trim().lowercase()
+            for (e in FreeCatalog.ENTRIES) {
+                if (t.isEmpty() || e.name.lowercase().contains(t) ||
+                    e.note.lowercase().contains(t)) shown.add(e)
             }
+            (lv.adapter as? android.widget.BaseAdapter)?.notifyDataSetChanged()
+            if (shown.isNotEmpty()) lv.setSelection(0)
+        }
+        lv.adapter = object : android.widget.BaseAdapter() {
+            override fun getCount(): Int = shown.size
+            override fun getItem(pos: Int): FreeCatalog.Entry = shown[pos]
+            override fun getItemId(pos: Int): Long = pos.toLong()
+            override fun getView(pos: Int, cv: View?, parent: ViewGroup): View {
+                val e = shown[pos]
+                val row = cv as? LinearLayout ?: LinearLayout(this@ProvidersActivity)
+                row.removeAllViews()
+                row.orientation = LinearLayout.VERTICAL
+                row.setPadding(Ui.dp(this@ProvidersActivity, 20), Ui.dp(this@ProvidersActivity, 8),
+                    Ui.dp(this@ProvidersActivity, 20), Ui.dp(this@ProvidersActivity, 8))
+                val n = row.getChildAt(0) as? TextView ?: Ui.tv(this@ProvidersActivity, "", 15f, Ui.TEXT)
+                n.text = e.name
+                n.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                n.setTextColor(Ui.TEXT)
+                if (n.parent == null) row.addView(n)
+                val d = row.getChildAt(1) as? TextView ?: Ui.tv(this@ProvidersActivity, "", 12f, Ui.DIM)
+                d.text = e.note
+                d.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                d.setTextColor(Ui.DIM)
+                if (d.parent == null) row.addView(d)
+                return row
+            }
+        }
+        resort()
+        filter.addTextChangedListener(object : android.text.TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) { resort() }
+            override fun afterTextChanged(s: android.text.Editable?) {}
+        })
+        lv.setOnItemClickListener { _, _, pos, _ ->
+            val e = shown[pos]
+            val dup = Store.providers.any { it.name == e.name && normUrl(it.baseUrl) == normUrl(e.baseUrl) }
+            if (dup) {
+                Ui.toast(this, e.name + " is already added")
+                return@setOnItemClickListener
+            }
+            val p = Provider(UUID.randomUUID().toString(), e.name, e.baseUrl, "")
+            Store.providers.add(p)
+            Store.save()
+            refresh()
+            editProvider(p)
+            Ui.toast(this, "Get a free key at " + e.signup)
+        }
+        val ad = AlertDialog.Builder(this)
+            .setTitle("Free provider catalog (" + FreeCatalog.ENTRIES.size + ")")
+            .setView(wrap)
             .setNegativeButton("Cancel", null)
-            .show()
+            .create()
+        ad.show()
+        Dialogs.beautify(ad)
+        ad.window?.setLayout((resources.displayMetrics.widthPixels * 0.88f).toInt(),
+            (resources.displayMetrics.heightPixels * 0.80f).toInt())
     }
 
     fun refresh() {
@@ -676,8 +742,12 @@ class ProvidersActivity : Activity() {
                 if (sel.isEmpty()) prog.text = "No Ready models yet - run Test all first"
             }
             Dialogs.beautify(ad)
-            ad.window?.setLayout((resources.displayMetrics.widthPixels * 0.85f).toInt(),
-                (resources.displayMetrics.heightPixels * 0.72f).toInt())
+            // v1.3.20 item 59: near-full-height popup — more rows fit, the
+            // pinned header never leaves the top, and the Edit provider
+            // dialog's own Save/Cancel stay hidden behind the popup instead
+            // of peeking underneath it.
+            ad.window?.setLayout((resources.displayMetrics.widthPixels * 0.88f).toInt(),
+                (resources.displayMetrics.heightPixels * 0.90f).toInt())
         }
 
         val dlg = AlertDialog.Builder(this)

@@ -85,6 +85,12 @@ object ChatClient {
 
     private fun key(p: Provider): String = p.validKeys().firstOrNull() ?: "x"
 
+    /** v1.3.20 item 61: the testable auth decision. A provider with no key
+     *  sends NO Authorization header at all — the old fake "Bearer x" made
+     *  keyless gateways answer 401 INVALID_TOKEN. */
+    internal fun authHeader(k: String): String? =
+        if (k.isNotBlank() && k != "x") "Bearer " + k else null
+
     private fun readBounded(ins: InputStream, cap: Int): ByteArray {
         val out = ByteArrayOutputStream()
         val buf = ByteArray(8192)
@@ -125,8 +131,13 @@ object ChatClient {
         val k = keyOverride ?: key(p)
         val b = Request.Builder()
             .url(baseUrl(p) + path)
-            .header("Authorization", "Bearer " + k)
-            .header("Accept", accept)
+        // v1.3.20 item 61: a provider with no key sends NO Authorization
+        // header at all. Keyless gateways (Kilo kilo-auto/free, llm7,
+        // api.airforce) reject the old fake "Bearer x" with 401
+        // INVALID_TOKEN while the headerless request passes.
+        val auth = authHeader(k)
+        if (auth != null) b.header("Authorization", auth)
+        b.header("Accept", accept)
             .header("User-Agent", USER_AGENT)
         // Per-provider custom headers (e.g. HTTP-Referer / X-Title for OpenRouter).
         // They must never override Authorization or the LightChat User-Agent.
@@ -555,7 +566,11 @@ object ChatClient {
                 // P1-8: fall back to non-streaming only on 5xx. Auth (401/403)
                 // and rate-limit (429) errors must not be sent twice.
                 val errBody = try { bodyText(r, MAX_BODY) } catch (e: Exception) { "" }
-                val msg = code.toString() + " — " + providerMsg(errBody).ifEmpty { "HTTP " + code }
+                var msg = code.toString() + " — " + providerMsg(errBody).ifEmpty { "HTTP " + code }
+                // v1.3.20 item 61: a keyless provider's 401/403 must say what
+                // it means, not show a bare INVALID_TOKEN.
+                if (code in 401..403 && p.validKeys().isEmpty())
+                    msg += " — this provider has no API key: add one in Providers, or this model needs an account"
                 if (code in 500..599) {
                     Store.log("chat HTTP " + code + " — retrying non-streaming once after backoff")
                     try { Thread.sleep(750) } catch (e: Exception) {}
@@ -865,7 +880,10 @@ object ChatClient {
                 return if (content.isNotEmpty()) TestResult(true, "ok")
                 else TestResult(false, "empty reply")
             }
-            val detail = "HTTP " + code + " — " + providerMsg(bodyText(resp, MAX_BODY))
+            var detail = "HTTP " + code + " — " + providerMsg(bodyText(resp, MAX_BODY))
+            // v1.3.20 item 61: same plain hint inside Test all's per-row chips.
+            if (code in 401..403 && p.validKeys().isEmpty())
+                detail += " — no API key on this provider; add one in Providers or the model needs an account"
             return if (code == 400) TestResult(false, "RETRY400:" + detail)
             else TestResult(false, detail)
         }

@@ -7,8 +7,8 @@ import org.json.JSONObject
  *  build.sh must be kept in sync (aapt2 link --version-code/--version-name);
  *  ChatClient.USER_AGENT and the Settings About line read this constant. */
 object BuildInfo {
-    const val VERSION_NAME = "1.3.18"
-    const val VERSION_CODE = 52
+    const val VERSION_NAME = "1.3.20"
+    const val VERSION_CODE = 54
 }
 
 class Provider(
@@ -606,3 +606,10 @@ fun trimForRetryTail(msgs: MutableList<Msg>): Boolean {
     }
     return removed
 }
+
+/** v1.3.19 item 63: identity of the palette Ui.applyTheme would build from
+ *  these inputs. Equal keys mean "nothing changed" — the caller no-ops
+ *  instead of bumping the theme epoch and invalidating every render cache.
+ *  Pure so the test suite can pin each field's effect. */
+fun themeKey(mode: String, dark: Boolean, dynamicColor: Boolean, themeStyle: String): String =
+    mode + "|" + dark + "|" + dynamicColor + "|" + themeStyle
