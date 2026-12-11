@@ -11,18 +11,29 @@ fun check29(name: String, cond: Boolean, extra: String = "") {
     if (cond) { p29++; println("PASS  $name") } else { f29++; println("FAIL  $name  $extra") }
 }
 
+/** v1.4.3: set up one active combo for the current section. */
+fun combo29(entries: List<ComboEntry>, id: String = "favourite",
+            name: String = "Favourite combo"): Combo {
+    Store.settings.combos.clear()
+    Store.settings.activeComboId = id
+    Store.settings.combos.add(Combo(id, name, entries.toMutableList()))
+    return Store.settings.combos[0]
+}
+
 fun main() {
     java.io.File("/tmp/mockcount").delete()
 
     // --- A: combo persistence ---
-    Store.settings.favouriteCombo.clear()
-    check29("A: absent key loads empty", Settings.from(Store.settings.toJson()).favouriteCombo.isEmpty())
-    Store.settings.favouriteCombo.add(ComboEntry("p1", "m1"))
-    Store.settings.favouriteCombo.add(ComboEntry("p2", "m2"))
+    Store.settings.combos.clear(); Store.settings.activeComboId = ""
+    check29("A: absent key loads empty", Settings.from(Store.settings.toJson()).combos.isEmpty())
+    combo29(listOf(ComboEntry("p1", "m1"), ComboEntry("p2", "m2")))
     val back = Settings.from(Store.settings.toJson())
     check29("A: round-trip keeps user order",
-        back.favouriteCombo.size == 2 && back.favouriteCombo[0].p == "p1" &&
-            back.favouriteCombo[0].m == "m1" && back.favouriteCombo[1].p == "p2")
+        back.combos.size == 1 && back.combos[0].entries.size == 2 &&
+            back.combos[0].entries[0].p == "p1" && back.combos[0].entries[0].m == "m1" &&
+            back.combos[0].entries[1].p == "p2")
+    check29("A: name + active id round-trip",
+        back.combos[0].name == "Favourite combo" && back.activeComboId == "favourite")
     val ej = ComboEntry("x", "y").toJson()
     check29("A: entry json shape", ej.optString("p") == "x" && ej.optString("m") == "y")
     // duplicate pairs collapse, blank ids skipped
@@ -31,10 +42,26 @@ fun main() {
         .put(org.json.JSONObject().put("p", "a").put("m", "m"))
         .put(org.json.JSONObject().put("p", "").put("m", "m"))
         .put(org.json.JSONObject().put("p", "b").put("m", ""))
-    val sj = Store.settings.toJson().put("favouriteCombo", raw)
+    val sj = Store.settings.toJson()
+        .put("combos", org.json.JSONArray().put(
+            org.json.JSONObject().put("id", "c9").put("name", "T").put("entries", raw)))
     val from2 = Settings.from(sj)
     check29("A: dedupe + blanks skipped",
-        from2.favouriteCombo.size == 1 && from2.favouriteCombo[0].p == "a", "" + from2.favouriteCombo)
+        from2.combos.size == 1 && from2.combos[0].entries.size == 1 &&
+            from2.combos[0].entries[0].p == "a", "" + from2.combos[0].entries)
+    // legacy migration: an old config carries only the single favouriteCombo
+    val legacy = Store.settings.toJson()
+        .put("combos", org.json.JSONArray())
+        .put("favouriteCombo", org.json.JSONArray()
+            .put(org.json.JSONObject().put("p", "a").put("m", "m")))
+    val mig = Settings.from(legacy)
+    check29("A: legacy favouriteCombo migrates as a renameable combo",
+        mig.combos.size == 1 && mig.combos[0].id == "favourite" &&
+            mig.combos[0].name == "Favourite combo" && mig.combos[0].entries.size == 1,
+        "" + mig.combos)
+    // dangling active id clears instead of pointing at nothing
+    val dang = Settings.from(Store.settings.toJson().put("activeComboId", "ghost"))
+    check29("A: dangling active id cleared", dang.activeComboId.isEmpty())
 
     // --- B: comboAdd rules ---
     val list = mutableListOf<ComboEntry>()
@@ -44,12 +71,11 @@ fun main() {
         Router.comboAdd(list, "z", "m") && !Router.comboAdd(list, "a", ""))
     check29("B: blank ids rejected", !Router.comboAdd(list, "", "m") && !Router.comboAdd(list, "b", ""))
     while (list.size < 12) Router.comboAdd(list, "p" + list.size, "m")
-    check29("B: cap 12 reached then refused",
-        list.size == 12 && !Router.comboAdd(list, "zz", "m") && list.size == 12)
+    check29("B: no cap — entries past 12 still add",
+        Router.comboAdd(list, "zz", "m") && Router.comboAdd(list, "yy", "m") && list.size == 14)
 
     // --- C: comboCandidates filters ---
     Router.reset(); Store.stats.clear(); Store.providers.clear()
-    Store.settings.favouriteCombo.clear()
     val c1 = Provider("c1", "C1", "http://127.0.0.1:8931/good/v1", "k", mutableListOf("m1"))
     val c2 = Provider("c2", "C2", "http://127.0.0.1:8931/good/v1", "k", mutableListOf("m2"))
     c2.enabled = false
@@ -60,7 +86,7 @@ fun main() {
     Store.providers.addAll(listOf(c1, c2, c3, c5, c6))
     c1.allowed.add("other")                       // Allowed must NOT gate the combo
     Store.settings.deadModels.getOrPut("C3") { LinkedHashSet() }.add("m3")
-    Store.settings.favouriteCombo.addAll(listOf(
+    combo29(listOf(
         ComboEntry("c1", "m1"), ComboEntry("c2", "m2"), ComboEntry("c3", "m3"),
         ComboEntry("gone", "m4"), ComboEntry("c5", "m5"), ComboEntry("c6", "m6")))
     Router.coolSlow(Router.Candidate(c6, "m6"), 30_000L)
@@ -104,13 +130,11 @@ fun main() {
 
     // --- G: the combo send loop (mock upstream) ---
     Router.reset(); Store.stats.clear(); Store.providers.clear()
-    Store.settings.favouriteCombo.clear()
+    combo29(listOf(ComboEntry("bad", "m1"), ComboEntry("good", "g1")))
     Store.settings.autoFailover = false
     val bad = Provider("bad", "Bad", "http://127.0.0.1:8931/bad/v1", "k", mutableListOf("m1"))
     val good = Provider("good", "Good", "http://127.0.0.1:8931/good/v1", "gk", mutableListOf("g1"))
     Store.providers.addAll(listOf(bad, good))
-    Store.settings.favouriteCombo.add(ComboEntry("bad", "m1"))
-    Store.settings.favouriteCombo.add(ComboEntry("good", "g1"))
     val hist = listOf(Msg("user", "hi", System.currentTimeMillis()))
     var reply = ""; var err = ""; var switches = ""
     ChatClient.streamAuto(bad, "m1", true, "sys", hist, StopFlag(), onDelta = { reply += it },
@@ -122,14 +146,14 @@ fun main() {
         switches.startsWith("Favourite combo: switching to"), switches)
 
     // empty combo
-    Store.settings.favouriteCombo.clear()
+    combo29(emptyList())
     var err2 = ""
     ChatClient.streamAuto(bad, "m1", true, "sys", hist, StopFlag(), onDelta = {},
         onSwitch = {}, onDone = { _, _ -> }, onError = { m, _ -> err2 = m }, combo = true)
     check29("G: empty combo error", err2.contains("empty"), err2)
 
     // every entry fails
-    Store.settings.favouriteCombo.add(ComboEntry("bad", "m1"))
+    combo29(listOf(ComboEntry("bad", "m1")))
     var err3 = ""; var reply3 = ""
     ChatClient.streamAuto(bad, "m1", true, "sys", hist, StopFlag(), onDelta = { reply3 += it },
         onSwitch = {}, onDone = { full, _ -> reply3 = full }, onError = { m, _ -> err3 = m }, combo = true)
@@ -139,7 +163,7 @@ fun main() {
         Store.stat("good").attempts == 1 && Store.stat("good").successes == 1)
 
     // regression: plain Auto with failover off stays single-model
-    Store.settings.favouriteCombo.clear()
+    combo29(emptyList())
     Store.settings.autoFailover = false
     var reply4 = ""; var err4 = ""
     ChatClient.streamAuto(bad, "m1", false, "sys", hist, StopFlag(), onDelta = { reply4 += it },

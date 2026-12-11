@@ -40,13 +40,11 @@ fun main() {
 
     // --- B: pickAuto ---
     Router.reset(); Store.stats.clear(); Store.providers.clear()
-    Router.rng = java.util.Random(7)
     val a = Provider("a", "Alpha", "http://127.0.0.1:8931/good/v1", "k", mutableListOf("ma", "ma2", "ma3"))
     val b = Provider("b", "Beta", "http://127.0.0.1:8931/good/v1", "k", mutableListOf("mb"))
     Store.providers.addAll(listOf(a, b))
-    Store.settings.routingStrategy = "priority"
     val pr = Router.pickAuto(a)
-    check28("B: priority keeps the old opener", pr != null && pr.first.id == "a" && pr.second == "ma",
+    check28("B: catalog order keeps the old opener", pr != null && pr.first.id == "a" && pr.second == "ma",
         "pr=$pr")
 
     // priority walks to the next non-dead, allowed model
@@ -55,40 +53,30 @@ fun main() {
     check28("B: priority skips a dead model", pr2 != null && pr2.second == "ma2", "pr=$pr2")
     Router.clearDead("Alpha")
 
-    // thompson picks the strong provider as the opener (strategy picks first now)
-    Store.settings.routingStrategy = "thompson"
-    Store.stat("a").attempts = 100; Store.stat("a").successes = 0
-    Store.stat("b").attempts = 100; Store.stat("b").successes = 100
-    var betaWins = 0
-    repeat(20) {
-        Router.rng = java.util.Random(it.toLong())
-        val r = Router.pickAuto(a)
-        if (r != null && r.first.id == "b") betaWins++
-    }
-    check28("B: thompson opener = strong provider", betaWins >= 19, "betaWins=$betaWins")
+    // the ONE strategy: a fast Ready result floats that provider as the opener
+    Store.settings.comboResults["b|mb"] = Router.ComboResult(true, false, 800)
+    val th = Router.pickAuto(a)
+    check28("B: fastest Ready result becomes the opener", th != null && th.first.id == "b", "pr=$th")
 
-    // smartest: priority dominates, so the priority-0 primary still opens
-    Store.settings.routingStrategy = "smartest"
-    b.priority = 5
+    // the primary's own faster Ready result keeps it on top
+    Store.settings.comboResults["a|ma"] = Router.ComboResult(true, false, 500)
     val sm = Router.pickAuto(a)
-    check28("B: smartest keeps priority-0 primary on top", sm != null && sm.first.id == "a", "pr=$sm")
-    b.priority = 0
+    check28("B: primary's own fastest Ready keeps the opener",
+        sm != null && sm.first.id == "a" && sm.second == "ma", "pr=$sm")
+    Store.settings.comboResults.remove("a|ma"); Store.settings.comboResults.remove("b|mb")
 
-    // decay folds into the opener: a stale perfect record no longer outranks
-    Store.settings.routingStrategy = "reliable"
+    // a Failed result ranks last: the untested primary still opens
     Store.providers.clear(); Store.providers.addAll(listOf(a, b))
-    Store.stats.clear()
     val c = Provider("c", "Gamma", "http://127.0.0.1:8931/good/v1", "k", mutableListOf("mc"))
     c.priority = 3
     Store.providers.add(c)
-    Store.stat("c").attempts = 100; Store.stat("c").successes = 100
-    Store.stat("c").lastTouched = now - 30L * 86_400_000L   // month idle -> ~0/0
+    Store.settings.comboResults["c|mc"] = Router.ComboResult(false, false, 0)
     val rel = Router.pickAuto(a)
-    check28("B: stale perfect record decays out of the opener", rel != null && rel.first.id == "a", "pr=$rel")
+    check28("B: Failed model never opens over an untested primary", rel != null && rel.first.id == "a", "pr=$rel")
+    Store.settings.comboResults.clear()
 
     // --- C: candidates() honours Allowed on the primary's own models ---
     Router.reset(); Store.stats.clear(); Store.providers.clear()
-    Store.settings.routingStrategy = "priority"
     val ap = Provider("ap", "AlphaP", "http://127.0.0.1:8931/good/v1", "k",
         mutableListOf("x1", "x2", "x3"))
     ap.allowed.add("x1")
@@ -100,7 +88,6 @@ fun main() {
 
     // --- D: one attempt per candidate, not per key (mock upstream) ---
     Router.reset(); Store.stats.clear(); Store.providers.clear()
-    Store.settings.routingStrategy = "priority"
     val bad2 = Provider("bad2", "TwoKey", "http://127.0.0.1:8931/bad/v1", "k1",
         mutableListOf("m1"))
     bad2.keys.clear(); bad2.keys.addAll(listOf("k1", "k2"))

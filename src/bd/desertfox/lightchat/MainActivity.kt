@@ -887,8 +887,8 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
         val model = if (c != null && c.modelId.isNotBlank()) c.modelId
         else if (Store.settings.defaultModel.isNotBlank()) Store.settings.defaultModel else ""
         // v1.2.0: Auto shows the routing strategy instead of provider/model.
-        modelBtn.text = if (model == Router.AUTO) "Auto (" + Store.settings.routingStrategy + ")"
-            else if (model == Router.COMBO) "Favourite combo"
+        modelBtn.text = if (model == Router.AUTO) "Auto"
+            else if (model == Router.COMBO) Router.activeCombo()?.name ?: "Favourite combo"
             else (p?.name ?: "No provider") + (if (model.isNotBlank()) " / " + model else "")
     }
 
@@ -1813,8 +1813,7 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
         val changed = c.modelId != Router.AUTO
         c.modelId = Router.AUTO
         if (c.messages.isNotEmpty() && changed) {
-            c.messages.add(Msg("note", "Switched to Auto — " + Store.settings.routingStrategy +
-                " routing", System.currentTimeMillis()))
+            c.messages.add(Msg("note", "Switched to Auto", System.currentTimeMillis()))
         }
         if (c.messages.isEmpty()) {
             Store.settings.defaultModel = Router.AUTO

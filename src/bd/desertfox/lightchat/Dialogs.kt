@@ -84,19 +84,24 @@ object Dialogs {
             // v1.2.0: "Auto" sits at the very top — the routing strategy picks
             // the provider and model for every message.
             if (onAuto != null && (t.isEmpty() || "auto".contains(t)))
-                rows.add(Row(3, "Auto — " + Store.settings.routingStrategy + " routing", null, null))
-            // v1.4.2: the ONE favourite-combo row sits directly under Auto —
-            // only when the chat picker can switch to it (onCombo != null),
-            // at least one entry exists, the search matches, and the All chip
-            // is selected (a specific provider chip filters the list to that
-            // provider, so the combo row hides there).
-            if (onCombo != null && Store.settings.favouriteCombo.isNotEmpty() && selProv == null &&
-                (t.isEmpty() || "combo".contains(t) || "favourite".contains(t))) {
-                val es = Store.settings.favouriteCombo
-                val head = es.take(2).joinToString(" · ") { it.m }
-                val rest = es.size - 2
-                rows.add(Row(4, "Favourite combo", null, null,
-                    head + (if (rest > 0) " · +" + rest else "")))
+                rows.add(Row(3, "Auto", null, null))
+            // v1.4.3 wishlist 65/66: the ACTIVE combo's row sits directly
+            // under Auto — only when the chat picker can switch to it
+            // (onCombo != null), the active combo has entries, the search
+            // matches, and the All chip is selected (a specific provider
+            // chip filters the list to that provider, so the combo row
+            // hides there).
+            if (onCombo != null && selProv == null) {
+                val combo = Router.activeCombo()
+                if (combo != null && combo.entries.isNotEmpty() &&
+                    (t.isEmpty() || "combo".contains(t) || "favourite".contains(t) ||
+                        combo.name.lowercase().contains(t))) {
+                    val es = combo.entries
+                    val head = es.take(2).joinToString(" · ") { it.m }
+                    val rest = es.size - 2
+                    rows.add(Row(4, combo.name, null, null,
+                        head + (if (rest > 0) " · +" + rest else "")))
+                }
             }
             val lastUsed = Store.settings.lastUsedModel
             val targets = if (selProv != null) listOf<Provider>(selProv!!)

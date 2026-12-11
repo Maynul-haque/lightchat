@@ -7,8 +7,8 @@ import org.json.JSONObject
  *  build.sh must be kept in sync (aapt2 link --version-code/--version-name);
  *  ChatClient.USER_AGENT and the Settings About line read this constant. */
 object BuildInfo {
-    const val VERSION_NAME = "1.4.2"
-    const val VERSION_CODE = 58
+    const val VERSION_NAME = "1.4.3"
+    const val VERSION_CODE = 59
 }
 
 class Provider(
@@ -412,12 +412,37 @@ class ComboEntry(val p: String, val m: String) {
     fun toJson(): JSONObject = JSONObject().put("p", p).put("m", m)
 }
 
+/** v1.4.3 wishlist 65: one named combo — a stable id (activeComboId points
+ *  here), a user-editable name (wishlist 66: every combo renames, the
+ *  migrated favourite included), and its ordered entries (wishlist 67: no
+ *  length cap; duplicate pairs still refused). */
+class Combo(val id: String, var name: String, val entries: MutableList<ComboEntry> = ArrayList()) {
+    fun toJson(): JSONObject = JSONObject()
+        .put("id", id).put("name", name)
+        .put("entries", JSONArray().apply { for (e in entries) put(e.toJson()) })
+    companion object {
+        fun from(j: JSONObject): Combo {
+            val entries = ArrayList<ComboEntry>()
+            val a = j.optJSONArray("entries")
+            if (a != null) for (i in 0 until a.length()) {
+                try {
+                    val o = a.getJSONObject(i)
+                    val pid = o.optString("p"); val mid = o.optString("m")
+                    if (pid.isNotBlank() && mid.isNotBlank() &&
+                        entries.none { it.p == pid && it.m == mid })
+                        entries.add(ComboEntry(pid, mid))
+                } catch (e: Exception) {}
+            }
+            return Combo(j.optString("id"),
+                j.optString("name", "Combo").ifBlank { "Combo" }, entries)
+        }
+    }
+}
+
 class Settings(var systemPrompt: String, var defaultProviderId: String, var defaultModel: String,
                 var lastUsedModel: String = "",
                 /** v0.8.0: auto-failover across providers on a retryable failure. */
                 var autoFailover: Boolean = true,
-                /** v0.9.0: "priority" (fixed order) or "thompson" (success-rate sampling). */
-                var routingStrategy: String = "priority",
                 var onboarded: Boolean = false,
                 /** v1.0.0: FreeLLMAPI-style appearance + LAN server options. */
                 var theme: String = "dark",
@@ -497,18 +522,28 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
     /** Wishlist item 8: per-client LAN-server keys; the unified key stays
      *  valid too, so nothing breaks on upgrade. */
     var clientKeys: MutableList<ClientKey> = ArrayList()
-    /** v1.4.2: the ONE favourite-model combo, in the user's hand-picked
-     *  order. The model picker's "Favourite combo" row routes through these
-     *  entries only (no Auto escape). Old configs without the key load
-     *  empty. Capped at 12 entries, matching Router.candidates(). */
-    var favouriteCombo: MutableList<ComboEntry> = ArrayList()
+    /** v1.4.3 wishlist 65: named combos — one ordered chain each. The model
+     *  picker's combo row uses the active one (no Auto escape). Old configs
+     *  migrate the single favouriteCombo into a combo named "Favourite
+     *  combo"; entries carry no length cap (wishlist 67). */
+    var combos: MutableList<Combo> = ArrayList()
+    /** v1.4.3 wishlist 66: which combo the picker's combo row routes
+     *  through; blank = the first combo. */
+    var activeComboId: String = ""
+    /** v1.4.3 wishlist 63: global Test-all results, keyed "providerId|model".
+     *  One result per model no matter which combo tested it, so the same
+     *  model is never retested per combo. Old configs load empty. */
+    var comboResults: LinkedHashMap<String, Router.ComboResult> = LinkedHashMap()
+    var comboResultDetails: MutableMap<String, String> = HashMap()
+    /** v1.4.3: the last Test-all summary line and when it ran. */
+    var comboTestSummary: String = ""
+    var comboTestAt: Long = 0
     fun toJson(): JSONObject = JSONObject()
         .put("systemPrompt", systemPrompt)
         .put("defaultProviderId", defaultProviderId)
         .put("defaultModel", defaultModel)
         .put("lastUsedModel", lastUsedModel)
         .put("autoFailover", autoFailover)
-        .put("routingStrategy", routingStrategy)
         .put("onboarded", onboarded)
         .put("theme", theme)
         .put("serverPort", serverPort)
@@ -544,9 +579,17 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
         .put("clientKeys", JSONArray().apply {
             for (k in clientKeys) put(k.toJson())
         })
-        .put("favouriteCombo", JSONArray().apply {
-            for (e in favouriteCombo) put(e.toJson())
+        .put("activeComboId", activeComboId)
+        .put("combos", JSONArray().apply { for (c in combos) put(c.toJson()) })
+        .put("comboResults", JSONObject().apply {
+            for ((k, r) in comboResults)
+                put(k, JSONObject().put("ok", r.ok).put("rl", r.rateLimited).put("ms", r.ms))
         })
+        .put("comboResultDetails", JSONObject().apply {
+            for ((k, v) in comboResultDetails) put(k, v)
+        })
+        .put("comboTestSummary", comboTestSummary)
+        .put("comboTestAt", comboTestAt)
 
     companion object {
         /** Wishlist item 7: the compression choice maps to (maxDim, jpeg
@@ -564,7 +607,6 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
             j.optString("defaultProviderId"), j.optString("defaultModel"),
             j.optString("lastUsedModel", ""),
             j.optBoolean("autoFailover", true),
-            j.optString("routingStrategy", "priority"),
             j.optBoolean("onboarded", false),
             j.optString("theme", "dark"),
             j.optInt("serverPort", 3001),
@@ -622,19 +664,61 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
             if (ka != null) for (i in 0 until ka.length()) {
                 try { clientKeys.add(ClientKey.from(ka.getJSONObject(i))) } catch (e: Exception) {}
             }
-            // v1.4.2: the favourite combo — absent in old configs = empty.
-            favouriteCombo = ArrayList()
-            val ca = j.optJSONArray("favouriteCombo")
-            if (ca != null) for (i in 0 until ca.length()) {
+            // v1.4.3 wishlist 65: named combos. Old configs without the
+            // "combos" key migrate the single favouriteCombo into one combo
+            // named "Favourite combo" (wishlist 66: it renames like the rest).
+            combos = ArrayList()
+            val ca2 = j.optJSONArray("combos")
+            if (ca2 != null) for (i in 0 until ca2.length()) {
                 try {
-                    val o = ca.getJSONObject(i)
-                    val pid = o.optString("p")
-                    val mid = o.optString("m")
-                    if (pid.isNotBlank() && mid.isNotBlank() &&
-                        favouriteCombo.none { it.p == pid && it.m == mid })
-                        favouriteCombo.add(ComboEntry(pid, mid))
+                    val c = Combo.from(ca2.getJSONObject(i))
+                    if (c.id.isNotBlank() && combos.none { it.id == c.id }) combos.add(c)
                 } catch (e: Exception) {}
             }
+            if (combos.isEmpty()) {
+                val legacy = ArrayList<ComboEntry>()
+                val ca = j.optJSONArray("favouriteCombo")
+                if (ca != null) for (i in 0 until ca.length()) {
+                    try {
+                        val o = ca.getJSONObject(i)
+                        val pid = o.optString("p")
+                        val mid = o.optString("m")
+                        if (pid.isNotBlank() && mid.isNotBlank() &&
+                            legacy.none { it.p == pid && it.m == mid })
+                            legacy.add(ComboEntry(pid, mid))
+                    } catch (e: Exception) {}
+                }
+                if (legacy.isNotEmpty())
+                    combos.add(Combo("favourite", "Favourite combo", legacy))
+            }
+            activeComboId = j.optString("activeComboId", "")
+            if (activeComboId.isNotBlank() && combos.none { it.id == activeComboId })
+                activeComboId = ""
+            // v1.4.3 wishlist 63: Test-all results survive restarts.
+            comboResults = LinkedHashMap()
+            val crj = j.optJSONObject("comboResults")
+            if (crj != null) {
+                val kit = crj.keys()
+                while (kit.hasNext()) {
+                    val k = kit.next()
+                    try {
+                        val o = crj.getJSONObject(k)
+                        comboResults[k] = Router.ComboResult(
+                            o.optBoolean("ok"), o.optBoolean("rl"), o.optLong("ms"))
+                    } catch (e: Exception) {}
+                }
+            }
+            comboResultDetails = HashMap()
+            val cdj = j.optJSONObject("comboResultDetails")
+            if (cdj != null) {
+                val kit2 = cdj.keys()
+                while (kit2.hasNext()) {
+                    val k2 = kit2.next()
+                    try { comboResultDetails[k2] = cdj.optString(k2) } catch (e: Exception) {}
+                }
+            }
+            comboTestSummary = j.optString("comboTestSummary", "")
+            comboTestAt = j.optLong("comboTestAt", 0)
         }
     }
 }

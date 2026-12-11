@@ -21,21 +21,21 @@ fun http4(url: String, method: String, body: String? = null,
 fun main() {
     val hist = listOf(Msg("user", "hi", 0L))
 
-    // G: Thompson sampling floats the provider with the best record first
+    // G: the ONE auto strategy — Test-all results order the chain (v1.4.3)
     Router.reset(); Store.stats.clear(); Store.providers.clear()
-    Store.settings.routingStrategy = "thompson"
+    Store.settings.comboResults.clear()
     val a = Provider("a", "Alpha", "http://127.0.0.1:8931/good/v1", "k", mutableListOf("ma"))
     val b = Provider("b", "Beta", "http://127.0.0.1:8931/good/v1", "k", mutableListOf("mb"))
     val c2 = Provider("c", "Gamma", "http://127.0.0.1:8931/good/v1", "k", mutableListOf("mc"))
     Store.providers.addAll(listOf(a, b, c2))
-    Store.stat("b").attempts = 100; Store.stat("b").successes = 100
-    Store.stat("c2").attempts = 100; Store.stat("c2").successes = 50
-    var betaFirst = 0
-    repeat(20) { if (Router.candidates(a, "ma", true)[1].p.id == "b") betaFirst++ }
-    check4("G: thompson puts the strong provider first", betaFirst >= 19, "betaFirst=$betaFirst")
+    Store.settings.comboResults["b|mb"] = Router.ComboResult(true, false, 1000)
+    Store.settings.comboResults["c|mc"] = Router.ComboResult(true, false, 4000)
+    check4("G: ready-fastest order drives the chain",
+        Router.candidates(a, "ma", true).drop(1).map { it.p.id } == listOf("b", "c"),
+        "" + Router.candidates(a, "ma", true).drop(1).map { it.p.id })
+    Store.settings.comboResults.clear()
 
     // H: daily quota skips a provider; a new UTC day resets the counter
-    Store.settings.routingStrategy = "priority"
     b.dailyLimit = 1; b.dailyUsed = 1
     // Bug hunt: v1.2.0 made per-key keyUsed the real quota gate — the test
     // must exhaust the KEY, not just the legacy display counter.
@@ -49,7 +49,6 @@ fun main() {
 
     // I: complete() routes and records stats + daily usage
     Router.reset(); Store.stats.clear(); Store.providers.clear()
-    Store.settings.routingStrategy = "priority"
     val good = Provider("good", "Good", "http://127.0.0.1:8931/good/v1", "gk", mutableListOf("g1"))
     Store.providers.add(good)
     val (text, err) = ChatClient.complete(good, "g1", "sys", hist)

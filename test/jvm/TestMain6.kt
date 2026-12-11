@@ -61,53 +61,32 @@ fun main() {
     val s = Settings("sys", "", "")
     s.theme = "light"; s.serverPort = 3001; s.serverAutoStart = true
     s.serverBatteryGuard = true; s.unifiedKey = "lc-abc"; s.catalogSyncedAt = 12345L
-    s.routingStrategy = "smartest"
+    s.combos.add(Combo("k1", "Combo one", mutableListOf(ComboEntry("p", "m"))))
+    s.activeComboId = "k1"
+    s.comboResults["p|m"] = Router.ComboResult(true, false, 1234)
     val s2 = Settings.from(s.toJson())
     check6("settings: round-trip", s2.theme == "light" && s2.serverPort == 3001 && s2.serverAutoStart &&
         s2.serverBatteryGuard && s2.unifiedKey == "lc-abc" && s2.catalogSyncedAt == 12345L &&
-        s2.routingStrategy == "smartest",
-        "t=${s2.theme} p=${s2.serverPort} k=${s2.unifiedKey} r=${s2.routingStrategy}")
+        s2.combos.size == 1 && s2.combos[0].name == "Combo one" && s2.activeComboId == "k1" &&
+        s2.comboResults["p|m"]?.ok == true && s2.comboResults["p|m"]?.ms == 1234L,
+        "t=${s2.theme} p=${s2.serverPort} k=${s2.unifiedKey} c=${s2.combos.size}")
 
-    // ---- Router: the four score strategies order the chain correctly
-    fun stat(id: String, att: Int, ok: Int, lat: Long) {
-        Store.stats[id] = Stats(att, ok, 0, lat)
-    }
+    // ---- Router: the ONE strategy — Test-all results order the chain (v1.4.3)
     val primary = Provider("p", "Primary", "u", "k", mutableListOf("m"))
     Router.reset(); Store.stats.clear(); Store.providers.clear()
     val fast = Provider("f", "Fast", "u", "k", mutableListOf("m"))
     val slow = Provider("s", "Slow", "u", "k", mutableListOf("m"))
     Store.providers.add(primary); Store.providers.add(fast); Store.providers.add(slow)
-    stat("f", 10, 10, 500); stat("s", 10, 10, 20000)
-    Store.settings.routingStrategy = "fastest"
-    check6("router: fastest puts the quick provider first",
+    Store.settings.comboResults["f|m"] = Router.ComboResult(true, false, 500)
+    Store.settings.comboResults["s|m"] = Router.ComboResult(true, false, 20000)
+    check6("router: fastest Ready result first",
         Router.candidates(primary, "m", true)[1].p.id == "f",
         "got ${Router.candidates(primary, "m", true)[1].p.id}")
-
-    Router.reset(); Store.stats.clear(); Store.providers.clear()
-    val flaky = Provider("fl", "FlakyFast", "u", "k", mutableListOf("m"))
-    val steady = Provider("st", "Steady", "u", "k", mutableListOf("m"))
-    Store.providers.add(primary); Store.providers.add(flaky); Store.providers.add(steady)
-    stat("fl", 10, 5, 500); stat("st", 10, 10, 8000)
-    Store.settings.routingStrategy = "reliable"
-    check6("router: reliable prefers the steady record",
-        Router.candidates(primary, "m", true)[1].p.id == "st",
-        "got ${Router.candidates(primary, "m", true)[1].p.id}")
-
-    Router.reset(); Store.stats.clear(); Store.providers.clear()
-    val top = Provider("t", "Top", "u", "k", mutableListOf("m")); top.priority = 0
-    val bottom = Provider("b", "Bottom", "u", "k", mutableListOf("m")); bottom.priority = 5
-    Store.providers.add(primary); Store.providers.add(top); Store.providers.add(bottom)
-    stat("t", 10, 5, 5000); stat("b", 10, 10, 8000)
-    Store.settings.routingStrategy = "smartest"
-    check6("router: smartest prefers the top of the chain",
-        Router.candidates(primary, "m", true)[1].p.id == "t",
-        "got ${Router.candidates(primary, "m", true)[1].p.id}")
-
-    Store.settings.routingStrategy = "thompson"
-    stat("t", 10, 10, 0); stat("b", 10, 0, 0)
-    var topFirst = 0
-    for (i in 0 until 20) if (Router.candidates(primary, "m", true)[1].p.id == "t") topFirst++
-    check6("router: thompson floats the proven provider", topFirst >= 15, "won $topFirst/20")
+    Store.settings.comboResults["s|m"] = Router.ComboResult(false, false, 0)
+    check6("router: Failed result drops to the back",
+        Router.candidates(primary, "m", true).last().p.id == "s",
+        "got ${Router.candidates(primary, "m", true).map { it.p.id }}")
+    Store.settings.comboResults.clear()
 
     // quota + auto=false
     Router.reset(); Store.stats.clear(); Store.providers.clear()
@@ -118,7 +97,6 @@ fun main() {
     q1.keyUsed[0] = 5
     val q2 = Provider("q2", "Free", "u", "k", mutableListOf("m"))
     Store.providers.add(primary); Store.providers.add(q1); Store.providers.add(q2)
-    Store.settings.routingStrategy = "priority"
     check6("router: quota-exhausted provider is out of the chain",
         Router.candidates(primary, "m", true).none { it.p.id == "q1" })
     check6("router: auto off = primary only", Router.candidates(primary, "m", false).size == 1)
@@ -130,7 +108,6 @@ fun main() {
     Store.providers.add(good); Store.providers.add(jgood)
     Store.settings.unifiedKey = "lc-suite6"
     Store.settings.defaultProviderId = "good"
-    Store.settings.routingStrategy = "priority"
     LanServer.port = 8932
     LanServer.start()
     Thread.sleep(300)

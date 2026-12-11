@@ -62,77 +62,65 @@ object Router {
         return false
     }
 
-    /** The auto chain: the conversation's pair first, then the primary's other
-     *  models, then every other enabled keyed provider by strategy. Capped. */
+    /** The auto chain: the conversation's pair first, then every other
+     *  visible model ordered by the ONE auto strategy — Test-all results
+     *  (v1.4.3 wishlist 64): Ready fastest first, 429-Ready next, untested
+     *  in catalog order, Failed last. Capped, like the old chain. */
     fun candidates(primary: Provider, model: String, auto: Boolean): List<Candidate> {
         sweep()
         resetDay()
         val out = ArrayList<Candidate>()
         out.add(Candidate(primary, model))
         if (!auto) return out
+        val rest = ArrayList<Candidate>()
         if (anyQuota(primary)) {
             for (m in primary.models) {
                 if (m == model) continue
                 // v1.4.0 routing (finding: the primary loop ignored Allowed):
-                // the failover walk over the primary's own models now honours
+                // the failover walk over the primary's own models honours
                 // the Allowed set like every other provider's loop does.
                 if (primary.allowed.isNotEmpty() && m !in primary.allowed) continue
                 if (isDead(Candidate(primary, m))) continue
-                if (out.size >= 12) return out
-                out.add(Candidate(primary, m))
+                rest.add(Candidate(primary, m))
             }
         }
         val pool = Store.providers.filter {
             it.enabled && it.id != primary.id && it.validKeys().isNotEmpty() &&
                 it.models.isNotEmpty() && anyQuota(it)
         }
-        val ordered = when (Store.settings.routingStrategy) {
-            "thompson" -> pool.map { p ->
-                val st = Store.stat(p.id).decayed()
-                p to betaDraw(st.successes, st.attempts - st.successes)
-            }.sortedByDescending { it.second }.map { it.first }
-            "balanced", "fastest", "reliable", "smartest" -> {
-                // FreeLLMAPI score axes: reliability (success rate), speed
-                // (rolling latency), intelligence (your priority order).
-                val (wr, ws, wm) = when (Store.settings.routingStrategy) {
-                    "fastest" -> Triple(0.35, 0.55, 0.10)
-                    "reliable" -> Triple(0.70, 0.15, 0.15)
-                    "smartest" -> Triple(0.35, 0.10, 0.55)
-                    else -> Triple(0.50, 0.25, 0.25)
-                }
-                pool.map { p ->
-                    val st = Store.stat(p.id).decayed()
-                    val rel = if (st.attempts > 0) st.successes.toDouble() / st.attempts else 0.5
-                    val spd = if (st.latMs > 0) 1.0 / (1.0 + st.latMs / 4000.0) else 0.5
-                    val smart = 1.0 / (1.0 + p.priority)
-                    p to wr * rel + ws * spd + wm * smart
-                }.sortedByDescending { it.second }.map { it.first }
-            }
-            else -> pool.sortedBy { it.priority }
-        }
-        for (p in ordered) {
+        for (p in pool) {
             for (m in p.models) {
                 if (p.allowed.isNotEmpty() && m !in p.allowed) continue
                 if (isDead(Candidate(p, m))) continue
-                if (out.size >= 12) return out
-                out.add(Candidate(p, m))
+                rest.add(Candidate(p, m))
             }
+        }
+        // v1.4.3: the single strategy — Test-all results decide the order.
+        val res = Store.settings.comboResults
+        val triples = rest.mapIndexed { i, c ->
+            val k = c.p.id + "|" + c.model
+            Triple(k, res[k], i)
+        }
+        for (k in comboRank(triples)) {
+            val c = rest.firstOrNull { it.p.id + "|" + it.model == k } ?: continue
+            if (out.size >= 12) break
+            out.add(c)
         }
         return out
     }
 
-    /** v1.4.2: the favourite-combo chain — the user's hand-picked entries in
-     *  combo order. No strategy reordering (Priority/Thompson/etc. do not
-     *  apply; the user hand-ordered this list). An entry is skipped when its
-     *  provider was deleted, is disabled, has no valid keys, has no quota,
-     *  or the model is dead; cooled entries stay (streamAuto skips cooled
-     *  candidates silently, same as the Auto chain). Allowed does NOT apply
-     *  inside the combo — the user hand-picked these from all models. */
+    /** v1.4.3 wishlist 65: the ACTIVE combo's chain — its entries in the
+     *  user's hand-picked order. No strategy reordering (the user hand-
+     *  ordered this list). An entry is skipped when its provider was
+     *  deleted, is disabled, has no valid keys, has no quota, or the model
+     *  is dead; cooled entries stay. Allowed does NOT apply inside a combo
+     *  — the user hand-picked these models. */
     fun comboCandidates(): List<Candidate> {
         sweep()
         resetDay()
+        val combo = activeCombo() ?: return emptyList()
         val out = ArrayList<Candidate>()
-        for (e in Store.settings.favouriteCombo) {
+        for (e in combo.entries) {
             val p = Store.providers.firstOrNull { it.id == e.p } ?: continue
             if (!p.enabled) continue
             if (p.validKeys().isEmpty()) continue
@@ -143,14 +131,13 @@ object Router {
         return out
     }
 
-    /** v1.4.2: add one entry to the combo — no duplicate (provider, model)
-     *  pair, hard cap of 12 (the same cap candidates() walks). Returns false
-     *  when the entry is a duplicate or the list is full; the caller toasts.
-     *  Pure, so the editor and the JVM tests share one rule. */
-    fun comboAdd(list: MutableList<ComboEntry>, p: String, m: String, cap: Int = 12): Boolean {
+    /** v1.4.3 wishlist 67: add one entry to a combo — no duplicate
+     *  (provider, model) pair, no length cap. Returns false when the entry
+     *  is a duplicate or blank; the caller toasts. Pure, so the editor and
+     *  the JVM tests share one rule. */
+    fun comboAdd(list: MutableList<ComboEntry>, p: String, m: String): Boolean {
         if (p.isBlank() || m.isBlank()) return false
         if (list.any { it.p == p && it.m == m }) return false
-        if (list.size >= cap) return false
         list.add(ComboEntry(p, m))
         return true
     }
@@ -178,6 +165,29 @@ object Router {
         )).map { it.first }
     }
 
+    /** v1.4.3 wishlist 62: a provider's visible models — its Allowed set,
+     *  when non-empty, keeps only those ids (catalog order); an empty set
+     *  shows the whole catalog. Pure, so the combo picker and the JVM tests
+     *  share one rule. */
+    fun comboVisibleModels(models: List<String>, allowed: Set<String>): List<String> =
+        if (allowed.isEmpty()) models else models.filter { allowed.contains(it) }
+
+    /** v1.4.3: the "providerId|model" keys a Test-all run can still address —
+     *  the given providers' visible models (Allowed-filtered). Stale result
+     *  entries are pruned to this set when a run finishes. Pure. */
+    fun comboLiveKeys(providers: List<Triple<String, List<String>, Set<String>>>): Set<String> {
+        val out = HashSet<String>()
+        for ((pid, models, allowed) in providers)
+            for (m in comboVisibleModels(models, allowed)) out.add(pid + "|" + m)
+        return out
+    }
+
+    /** v1.4.3 wishlist 66: the combo the picker's combo row routes through —
+     *  the one activeComboId names, else the first combo, else null. */
+    fun activeCombo(): Combo? =
+        Store.settings.combos.firstOrNull { it.id == Store.settings.activeComboId }
+            ?: Store.settings.combos.firstOrNull()
+
     /** v1.4.2: a short cooldown for the combo's slow first-response timeout —
      *  the model answered slowly, it is not busy or broken, so it gets a
      *  brief park instead of the 90 s busy cooldown. */
@@ -186,21 +196,21 @@ object Router {
     }
 
     /** v1.4.2: the display name for a conversation's model field — sentinels
-     *  never reach the UI or an export raw. */
+     *  never reach the UI or an export raw. v1.4.3: COMBO shows the active
+     *  combo's own name (wishlist 66: it renames too). */
     fun displayModel(id: String): String = when (id) {
-        COMBO -> "Favourite combo"
+        COMBO -> activeCombo()?.name ?: "Favourite combo"
         AUTO -> "Auto"
         else -> id
     }
 
-    /** v1.4.0 routing (findings: primary always candidate 0 / strategy never
-     *  picks first): in Auto mode the strategy used to only order the fallback
-     *  chain — the opener was always the conversation's provider and its first
-     *  allowed model, so thompson / fastest / reliable / balanced never
-     *  actually picked the first attempt. Auto now asks the strategy for the
-     *  opener too. "priority" keeps the conversation's provider first, so the
-     *  default behaviour is unchanged. Returns (provider, model), or null
-     *  when nothing is routable. */
+    /** v1.4.0 routing: in Auto mode the strategy picks the opener too, not
+     *  just the fallback chain. v1.4.3 wishlist 64: the ONE strategy — the
+     *  best Test-all result across every visible model opens (Ready fastest
+     *  first, 429-Ready next, untested in catalog order, Failed last); with
+     *  no results yet the catalog order (the conversation's provider first)
+     *  still opens. Returns (provider, model), or null when nothing is
+     *  routable. */
     fun pickAuto(primary: Provider): Pair<Provider, String>? {
         sweep()
         resetDay()
@@ -209,59 +219,29 @@ object Router {
                 it.models.isNotEmpty() && anyQuota(it)
         }
         val pool = listOf(primary) + others
-        val ordered = when (Store.settings.routingStrategy) {
-            "thompson" -> pool.map { p ->
-                val st = Store.stat(p.id).decayed()
-                p to betaDraw(st.successes, st.attempts - st.successes)
-            }.sortedByDescending { it.second }.map { it.first }
-            "balanced", "fastest", "reliable", "smartest" -> {
-                val (wr, ws, wm) = when (Store.settings.routingStrategy) {
-                    "fastest" -> Triple(0.35, 0.55, 0.10)
-                    "reliable" -> Triple(0.70, 0.15, 0.15)
-                    "smartest" -> Triple(0.35, 0.10, 0.55)
-                    else -> Triple(0.50, 0.25, 0.25)
-                }
-                pool.map { p ->
-                    val st = Store.stat(p.id).decayed()
-                    val rel = if (st.attempts > 0) st.successes.toDouble() / st.attempts else 0.5
-                    val spd = if (st.latMs > 0) 1.0 / (1.0 + st.latMs / 4000.0) else 0.5
-                    val smart = 1.0 / (1.0 + p.priority)
-                    p to wr * rel + ws * spd + wm * smart
-                }.sortedByDescending { it.second }.map { it.first }
+        val pairs = ArrayList<Pair<Provider, String>>()
+        for (p in pool) {
+            for (m in p.models) {
+                if (m.isBlank()) continue
+                if (p.allowed.isNotEmpty() && m !in p.allowed) continue
+                if (isDead(Candidate(p, m))) continue
+                pairs.add(p to m)
             }
-            else -> listOf(primary) + others.sortedBy { it.priority }
         }
-        for (p in ordered) {
-            val m = p.models.firstOrNull {
-                it.isNotBlank() && (p.allowed.isEmpty() || p.allowed.contains(it)) &&
-                    !isDead(Candidate(p, it))
-            }
-            if (m != null) return p to m
+        val res = Store.settings.comboResults
+        val triples = pairs.mapIndexed { i, pm ->
+            val k = pm.first.id + "|" + pm.second
+            Triple(k, res[k], i)
         }
-        return null
+        val best = comboRank(triples).firstOrNull() ?: return null
+        return pairs.firstOrNull { it.first.id + "|" + it.second == best }
     }
 
-    /** One draw from Beta(s+1, f+1): exact for the integer shapes used here
-     *  (Erlang sum of exponentials for each Gamma side). A provider with no
-     *  history draws from a flat prior, so it still gets explored. */
-    fun betaDraw(successes: Int, failures: Int): Double {
-        val a = (successes + 1).coerceAtLeast(1).coerceAtMost(40)
-        val b = (failures + 1).coerceAtLeast(1).coerceAtMost(40)
-        val x = gammaErlang(a)
-        val y = gammaErlang(b)
-        return x / (x + y)
-    }
-
-    /** P2-6: a single shared Random instead of Math.random(), so the draw is
-     *  testable (tests can inject a seeded rng). Random's seed update is
-     *  atomic, so concurrent draws are safe. */
+    /** P2-6: a single shared Random instead of Math.random(), so a draw is
+     *  testable (tests inject a seeded rng). v1.4.3: the Thompson sampler is
+     *  gone (the ONE auto strategy is Test-all results); the field stays for
+     *  the seeded tests. */
     @Volatile var rng: java.util.Random = java.util.Random()
-
-    private fun gammaErlang(k: Int): Double {
-        var sum = 0.0
-        for (i in 0 until k) sum += -Math.log(rng.nextDouble().coerceIn(1e-12, 1.0))
-        return sum
-    }
 
     /** v1.2.0: the key index for this attempt — the cursor walks the key
      *  list, skipping cooled and quota-exhausted keys. When every key is

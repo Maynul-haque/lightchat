@@ -666,12 +666,12 @@ class SettingsActivity : Activity() {
         val p = Store.defaultProvider()
         val model = Store.settings.defaultModel
         if (model == Router.AUTO) {
-            defaultSub.text = "Auto (" + Store.settings.routingStrategy + " routing)"
+            defaultSub.text = "Auto"
             return
         }
         // v1.4.2: the combo sentinel never renders raw.
         if (model == Router.COMBO) {
-            defaultSub.text = "Favourite combo"
+            defaultSub.text = Router.activeCombo()?.name ?: "Favourite combo"
             return
         }
         defaultSub.text = (p?.name ?: "No default") +

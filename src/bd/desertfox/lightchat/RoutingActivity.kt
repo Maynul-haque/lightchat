@@ -19,11 +19,9 @@ import android.widget.TextView
  *  daily quota and the drag-free priority chain with reorder arrows. */
 class RoutingActivity : Activity() {
     private lateinit var listHost: LinearLayout
-    // v1.4.2: combo-selector test results for this screen session, keyed
-    // "providerId|model" — kept in memory only, never persisted. Reopening
-    // the selector shows the last run's chips and ranking.
-    private val comboTests = LinkedHashMap<String, Router.ComboResult>()
-    private val comboDetails = HashMap<String, String>()
+    // v1.4.3 wishlist 63: Test-all results live in Store.settings now
+    // (comboResults/comboResultDetails) — they survive restarts and every
+    // combo shares the one global result per "providerId|model".
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -85,35 +83,25 @@ class RoutingActivity : Activity() {
     private fun rebuild() {
         listHost.removeAllViews()
 
-        listHost.addView(label("Ordering strategy", true))
-        listHost.addView(label("How the auto chain picks its next provider.", true))
-        val w = Store.settings.routingStrategy
-        listHost.addView(stratCard("priority", "Priority order",
-            "Your drag order below. The chain runs top to bottom."))
-        listHost.addView(stratCard("thompson", "Thompson sampling",
-            "Success-rate sampling — learns which providers actually answer."))
-        listHost.addView(stratCard("balanced", "Balanced",
-            "50% reliability · 25% speed · 25% intelligence."))
-        listHost.addView(stratCard("fastest", "Fastest",
-            "55% speed · 35% reliability · 10% intelligence."))
-        listHost.addView(stratCard("reliable", "Reliable",
-            "70% reliability · 15% speed · 15% intelligence."))
-        listHost.addView(stratCard("smartest", "Smartest",
-            "55% intelligence · 35% reliability · 10% speed."))
+        // v1.4.3 wishlist 64: ONE auto strategy — Test-all results order the
+        // chain: Ready fastest first, 429-Ready next, untested, Failed last.
+        listHost.addView(label("Auto order", true))
+        listHost.addView(label("One strategy: models run in Test all order — Ready " +
+            "fastest first, then rate-limited Ready, then untested, Failed last. " +
+            "Test all in a combo or the picker ranks them.", true))
         listHost.addView(spacer())
 
-        // v1.4.2: the ONE favourite-model combo, edited right here.
-        listHost.addView(label("Favourite combo", true))
-        listHost.addView(label("One ordered chain of favourite models. The picker's " +
-            "\"Favourite combo\" tries them in order and never falls back outside it.", true))
-        val combo = Store.settings.favouriteCombo
-        if (combo.isEmpty()) {
-            listHost.addView(label("No favourite models yet — add a few and pick " +
-                "\"Favourite combo\" in the model picker.", true))
+        // v1.4.3 wishlist 65: named combos, edited right here.
+        listHost.addView(label("Combos", true))
+        listHost.addView(label("One ordered chain per combo. The model picker's combo " +
+            "row routes through the active one and never falls back outside it.", true))
+        val combos = Store.settings.combos
+        if (combos.isEmpty()) {
+            listHost.addView(label("No combos yet — make one below.", true))
         } else {
-            combo.forEachIndexed { i, e -> listHost.addView(comboRow(e, i, combo.size)) }
+            for (c in combos) listHost.addView(comboCard(c))
         }
-        listHost.addView(addModelsBtn())
+        listHost.addView(newComboBtn())
         listHost.addView(spacer())
 
         listHost.addView(toggleRow("Auto failover",
@@ -134,39 +122,14 @@ class RoutingActivity : Activity() {
         })
         listHost.addView(spacer())
 
-        listHost.addView(label("Provider chain", true))
+        listHost.addView(label("Providers", true))
         listHost.addView(label("Tap the name to switch a provider in or out of the " +
-            "auto chain. Arrows reorder by priority.", true))
-        val sorted = Store.providers.sortedBy { it.priority }
-        sorted.forEachIndexed { i, p ->
-            listHost.addView(providerRow(p, i, sorted.size, sorted))
-        }
+            "auto chain.", true))
+        for (p in Store.providers) listHost.addView(providerRow(p))
         listHost.addView(spacer())
     }
 
-    private fun stratCard(key: String, title: String, sub: String): LinearLayout {
-        val active = Store.settings.routingStrategy == key
-        val row = LinearLayout(this)
-        row.orientation = LinearLayout.VERTICAL
-        row.setPadding(Ui.dp(this, 12), Ui.dp(this, 10), Ui.dp(this, 12), Ui.dp(this, 10))
-        row.background = Ui.round(if (active) 0xFF123527.toInt() else Ui.SURFACE, 12f)
-        val t = Ui.tv(this, title, 15f, if (active) Ui.ACCENT else Ui.TEXT)
-        t.typeface = Typeface.DEFAULT_BOLD
-        row.addView(t)
-        row.addView(Ui.tv(this, sub, 12f, Ui.DIM))
-        row.setOnClickListener {
-            Store.settings.routingStrategy = key
-            Store.save()
-            rebuild()
-        }
-        val lp = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        lp.topMargin = Ui.dp(this, 6)
-        row.layoutParams = lp
-        return row
-    }
-
-    private fun providerRow(p: Provider, index: Int, count: Int, sorted: List<Provider>): LinearLayout {
+    private fun providerRow(p: Provider): LinearLayout {
         val row = LinearLayout(this)
         row.orientation = LinearLayout.HORIZONTAL
         row.gravity = android.view.Gravity.CENTER_VERTICAL
@@ -190,16 +153,6 @@ class RoutingActivity : Activity() {
         quota.setPadding(Ui.dp(this, 8), 0, Ui.dp(this, 8), 0)
         quota.setOnClickListener { editQuota(p) }
         row.addView(quota)
-        if (index > 0) row.addView(arrowBtn("↑") {
-            val prev = sorted[index - 1]
-            val t = p.priority; p.priority = prev.priority; prev.priority = t
-            Store.save(); rebuild()
-        })
-        if (index < count - 1) row.addView(arrowBtn("↓") {
-            val next = sorted[index + 1]
-            val t = p.priority; p.priority = next.priority; next.priority = t
-            Store.save(); rebuild()
-        })
         val lp = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         lp.topMargin = Ui.dp(this, 6)
@@ -225,13 +178,83 @@ class RoutingActivity : Activity() {
             .show()
     }
 
-    // ---- v1.4.2: the favourite-combo section ----
+    // ---- v1.4.3: the combos section ----
+
+    /** v1.4.3 wishlist 63: the persisted last-test summary with an age. */
+    private fun lastTestLine(): String {
+        val s = Store.settings.comboTestSummary
+        if (s.isEmpty()) return ""
+        val mins = (System.currentTimeMillis() - Store.settings.comboTestAt) / 60000
+        val ago = when {
+            mins < 1 -> "just now"
+            mins < 60 -> mins.toString() + "m ago"
+            mins < 1440 -> (mins / 60).toString() + "h ago"
+            else -> (mins / 1440).toString() + "d ago"
+        }
+        return "Last test all: " + s + " \u00b7 " + ago
+    }
+
+    /** v1.4.3: the shared Test-all runner — one real request per model,
+     *  results stored globally (wishlist 63), repaints after each answer,
+     *  and on finish records the summary + prunes stale entries. The button
+     *  flips to Stop while running; a second tap stops after the current
+     *  model, results already gathered stay. */
+    private inner class TestAllRun(
+        val queue: List<Pair<Provider, String>>,
+        val prog: TextView,
+        val btn: Button,
+        val onTick: () -> Unit,
+        val onDone: () -> Unit
+    ) {
+        var running = false
+        var stopReq = false
+        fun start() {
+            running = true; stopReq = false
+            btn.text = "Stop"
+            Thread {
+                var done = 0; var ready = 0; var failed = 0
+                for ((pr, m) in queue) {
+                    if (stopReq) break
+                    val k = pr.id + "|" + m
+                    val t0 = System.currentTimeMillis()
+                    val r = ChatClient.testProvider(pr, m)
+                    val ms = System.currentTimeMillis() - t0
+                    Store.settings.comboResults[k] =
+                        Router.ComboResult(r.ok, r.ok && r.detail.contains("rate limited"), ms)
+                    if (!r.ok) Store.settings.comboResultDetails[k] = r.detail.take(300)
+                    else Store.settings.comboResultDetails.remove(k)
+                    done++; if (r.ok) ready++ else failed++
+                    runOnUiThread {
+                        prog.text = done.toString() + "/" + queue.size + " — " + ready + " ready" +
+                            (if (failed > 0) ", " + failed + " failed" else "")
+                        onTick()
+                    }
+                }
+                runOnUiThread {
+                    Store.settings.comboTestSummary = ready.toString() + " ready, " + failed.toString() + " failed"
+                    Store.settings.comboTestAt = System.currentTimeMillis()
+                    val live = Router.comboLiveKeys(Store.providers.filter { it.enabled }
+                        .map { Triple(it.id, it.models, it.allowed) })
+                    Store.settings.comboResults.keys.retainAll(live)
+                    Store.settings.comboResultDetails.keys.retainAll(live)
+                    Store.save()
+                    running = false; stopReq = false
+                    btn.text = "Test all"
+                    prog.text = "Test done: " + ready + " ready, " + failed + " failed"
+                    onDone()
+                }
+            }.start()
+        }
+    }
 
     /** One combo entry: model id, provider name under it (dim). Unavailable
      *  entries (provider deleted, or the model left its fetched list) show
-     *  dimmed with a suffix — never silently dropped; the runtime skips them
-     *  and the user decides. Every change saves immediately. */
-    private fun comboRow(e: ComboEntry, index: Int, count: Int): LinearLayout {
+     *  dimmed with a suffix — never silently dropped; the runtime skips
+     *  them and the user decides. Every change saves immediately. */
+    private fun comboRow(
+        entries: MutableList<ComboEntry>, e: ComboEntry, index: Int, count: Int,
+        onChange: () -> Unit
+    ): LinearLayout {
         val p = Store.providers.firstOrNull { it.id == e.p }
         val unavailable = p == null || !p.models.contains(e.m)
         val row = LinearLayout(this)
@@ -247,18 +270,16 @@ class RoutingActivity : Activity() {
         row.addView(box, LinearLayout.LayoutParams(
             0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
         if (index > 0) row.addView(arrowBtn("↑") {
-            val list = Store.settings.favouriteCombo
-            val tmp = list[index]; list[index] = list[index - 1]; list[index - 1] = tmp
-            Store.save(); rebuild()
+            val tmp = entries[index]; entries[index] = entries[index - 1]; entries[index - 1] = tmp
+            Store.save(); onChange()
         })
         if (index < count - 1) row.addView(arrowBtn("↓") {
-            val list = Store.settings.favouriteCombo
-            val tmp = list[index]; list[index] = list[index + 1]; list[index + 1] = tmp
-            Store.save(); rebuild()
+            val tmp = entries[index]; entries[index] = entries[index + 1]; entries[index + 1] = tmp
+            Store.save(); onChange()
         })
         row.addView(arrowBtn("✕") {
-            Store.settings.favouriteCombo.removeAt(index)
-            Store.save(); rebuild()
+            entries.removeAt(index)
+            Store.save(); onChange()
         })
         val lp = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
@@ -267,15 +288,52 @@ class RoutingActivity : Activity() {
         return row
     }
 
-    private fun addModelsBtn(): Button {
+    /** v1.4.3 wishlist 65: one combo card on the Routing screen — tap to
+     *  edit, ★ makes it the picker's active combo, ✎ renames (wishlist 66). */
+    private fun comboCard(c: Combo): LinearLayout {
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.gravity = android.view.Gravity.CENTER_VERTICAL
+        row.setPadding(Ui.dp(this, 10), Ui.dp(this, 8), Ui.dp(this, 10), Ui.dp(this, 8))
+        row.background = Ui.round(Ui.SURFACE, 10f)
+        row.setOnClickListener { openComboEditor(c) }
+        val active = Router.activeCombo()?.id == c.id
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.addView(Ui.tv(this, c.name + (if (active) "  · in use" else ""), 15f,
+            if (active) Ui.ACCENT else Ui.TEXT))
+        box.addView(Ui.tv(this, c.entries.size.toString() + " models", 12f, Ui.DIM))
+        row.addView(box, LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        row.addView(arrowBtn("★") {
+            Store.settings.activeComboId = c.id
+            Store.save(); rebuild()
+        })
+        row.addView(arrowBtn("✎") { renameCombo(c) })
+        val lp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        lp.topMargin = Ui.dp(this, 6)
+        row.layoutParams = lp
+        return row
+    }
+
+    /** v1.4.3 wishlist 65: make a new named combo and open its editor. */
+    private fun newComboBtn(): Button {
         val b = Button(this)
-        b.text = "Add models"
+        b.text = "+ New combo"
         b.textSize = 14f
         b.setTextColor(Ui.TEXT)
         b.background = Ui.round(Ui.SURFACE, 10f)
         b.isAllCaps = false
         b.setPadding(Ui.dp(this, 12), Ui.dp(this, 10), Ui.dp(this, 12), Ui.dp(this, 10))
-        b.setOnClickListener { openComboSelector() }
+        b.setOnClickListener {
+            val id = "c" + System.currentTimeMillis()
+            Store.settings.combos.add(Combo(id, "Combo " + (Store.settings.combos.size + 1)))
+            if (Store.settings.activeComboId.isBlank()) Store.settings.activeComboId = id
+            Store.save()
+            rebuild()
+            Store.settings.combos.firstOrNull { it.id == id }?.let { openComboEditor(it) }
+        }
         val lp = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         lp.topMargin = Ui.dp(this, 6)
@@ -283,23 +341,123 @@ class RoutingActivity : Activity() {
         return b
     }
 
-    /** The combo model selector: ALL enabled providers' models (Allowed is
-     *  deliberately ignored here — that is the point), the Allow-models
-     *  popup's cross-provider sibling: search box + Test all pinned at the
-     *  top, near-full-height dialog. Tapping a row toggles the entry in the
-     *  combo immediately (12-entry cap, duplicate pairs refused). */
-    private fun openComboSelector() {
+    /** v1.4.3 wishlist 66: every combo renames — the migrated favourite too. */
+    private fun renameCombo(c: Combo) {
+        val input = EditText(this)
+        input.setText(c.name)
+        AlertDialog.Builder(this)
+            .setTitle("Rename combo")
+            .setView(input)
+            .setPositiveButton("Save") { _, _ ->
+                val n = input.text.toString().trim()
+                if (n.isNotEmpty()) { c.name = n; Store.save(); rebuild() }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    /** v1.4.3 wishlist 65: one combo's editor — the ordered entries with
+     *  arrows, Rename (66), Add models and Test all over this combo's
+     *  entries (each test is a real request; >30 confirms once). */
+    private fun openComboEditor(c: Combo) {
+        val pad = Ui.dp(this, 12)
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.setPadding(pad, pad / 2, pad, pad)
+
+        val info = Ui.tv(this, lastTestLine(), 12f, Ui.DIM)
+        box.addView(info)
+
+        val list = LinearLayout(this)
+        box.addView(list)
+        fun refresh() {
+            list.removeAllViews()
+            if (c.entries.isEmpty()) list.addView(label("Empty — add models below.", true))
+            else c.entries.forEachIndexed { i, e ->
+                list.addView(comboRow(c.entries, e, i, c.entries.size) { Store.save(); refresh() })
+            }
+        }
+        refresh()
+
+        val btnRow = LinearLayout(this)
+        btnRow.orientation = LinearLayout.HORIZONTAL
+        btnRow.gravity = android.view.Gravity.CENTER_VERTICAL
+        fun smallBtn(text: String, onClick: () -> Unit): Button {
+            val b = Button(this)
+            b.text = text
+            b.textSize = 12f
+            b.setTextColor(Ui.TEXT)
+            b.background = Ui.round(Ui.SURFACE, 10f)
+            b.isAllCaps = false
+            b.setPadding(Ui.dp(this, 10), Ui.dp(this, 8), Ui.dp(this, 10), Ui.dp(this, 8))
+            b.setOnClickListener { onClick() }
+            btnRow.addView(b, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = Ui.dp(this@RoutingActivity, 8)
+            })
+            return b
+        }
+        smallBtn("Rename") { renameCombo(c) }
+        smallBtn("Add models") { openComboSelector(c) }
+        val testBtn = smallBtn("Test all") {}
+        var run: TestAllRun? = null
+        fun syncTestBtn() { testBtn.text = "Test all (" + c.entries.size + ")" }
+        syncTestBtn()
+        testBtn.setOnClickListener {
+            val r = run
+            if (r != null && r.running) { r.stopReq = true; return@setOnClickListener }
+            val queue = c.entries.mapNotNull { e ->
+                Store.providers.firstOrNull { it.id == e.p }?.let { it to e.m }
+            }
+            if (queue.isEmpty()) { Ui.toast(this, "The combo is empty"); return@setOnClickListener }
+            fun go() {
+                run = TestAllRun(queue, info, testBtn,
+                    onTick = { refresh() },
+                    onDone = { refresh(); syncTestBtn() })
+                run!!.start()
+            }
+            // Each test is a real request that can spend quota — confirm a
+            // big run once, naming the count.
+            if (queue.size > 30)
+                Dialogs.confirm(this, "Test all (" + queue.size + ")",
+                    "Testing " + queue.size + " models sends one real request each and can spend quota. Run it?",
+                    "Test all") { go() }
+            else go()
+        }
+        box.addView(btnRow)
+
+        val scroll = ScrollView(this)
+        scroll.addView(box)
+        val dlg = AlertDialog.Builder(this)
+            .setTitle(c.name)
+            .setView(scroll)
+            .setPositiveButton("Done", null)
+            .create()
+        dlg.show()
+        Dialogs.beautify(dlg)
+        dlg.window?.setLayout((resources.displayMetrics.widthPixels * 0.88f).toInt(),
+            (resources.displayMetrics.heightPixels * 0.85f).toInt())
+    }
+
+    /** The combo model picker: every enabled provider's visible models (the
+     *  Allowed set filters a provider's list when one is set — wishlist 62).
+     *  Search box + Test all pinned at the top, near-full-height dialog.
+     *  Tapping a row toggles the entry in this combo immediately (duplicate
+     *  pairs refused, no length cap — wishlist 67). Test all here tests the
+     *  whole shown catalog; results persist globally (wishlist 63). */
+    private fun openComboSelector(c: Combo) {
         class Item(val p: Provider, val m: String)
         val all = ArrayList<Item>()
         for (p in Store.providers) {
             if (!p.enabled) continue
-            for (m in p.models) all.add(Item(p, m))
+            for (m in Router.comboVisibleModels(p.models, p.allowed)) all.add(Item(p, m))
         }
         val keyOf = { it: Item -> it.p.id + "|" + it.m }
         var ranked: List<Item> = emptyList()
         val ranks = HashMap<String, Int>()
         fun reRank() {
-            val triples = all.mapIndexed { i, it -> Triple(keyOf(it), comboTests[keyOf(it)], i) }
+            val res = Store.settings.comboResults
+            val triples = all.mapIndexed { i, it -> Triple(keyOf(it), res[keyOf(it)], i) }
             val keys = Router.comboRank(triples)
             ranked = keys.mapNotNull { k -> all.firstOrNull { keyOf(it) == k } }
             ranks.clear()
@@ -308,8 +466,7 @@ class RoutingActivity : Activity() {
         reRank()
         var shown: List<Item> = ranked
         var query = ""
-        var running = false
-        var stopReq = false
+        var run: TestAllRun? = null
 
         val lv = android.widget.ListView(this)
         lv.divider = null
@@ -329,7 +486,7 @@ class RoutingActivity : Activity() {
                 row.setPadding(Ui.dp(this@RoutingActivity, 4), Ui.dp(this@RoutingActivity, 6),
                     Ui.dp(this@RoutingActivity, 4), Ui.dp(this@RoutingActivity, 6))
                 val cb = android.widget.CheckBox(this@RoutingActivity)
-                fun inCombo() = Store.settings.favouriteCombo.any { x -> x.p == item.p.id && x.m == item.m }
+                fun inCombo() = c.entries.any { x -> x.p == item.p.id && x.m == item.m }
                 cb.isChecked = inCombo()
                 row.addView(cb, LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
@@ -339,7 +496,7 @@ class RoutingActivity : Activity() {
                 box.addView(Ui.tv(this@RoutingActivity, item.p.name, 12f, Ui.DIM))
                 row.addView(box, LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                val r = comboTests[k]
+                val r = Store.settings.comboResults[k]
                 if (r != null) {
                     val label = when {
                         r.ok && !r.rateLimited ->
@@ -366,14 +523,12 @@ class RoutingActivity : Activity() {
                 }
                 row.setOnClickListener {
                     if (inCombo()) {
-                        Store.settings.favouriteCombo.removeAll { x -> x.p == item.p.id && x.m == item.m }
+                        c.entries.removeAll { x -> x.p == item.p.id && x.m == item.m }
                         Store.save()
                         cb.isChecked = false
                     } else {
-                        if (!Router.comboAdd(Store.settings.favouriteCombo, item.p.id, item.m)) {
-                            Ui.toast(this@RoutingActivity,
-                                if (Store.settings.favouriteCombo.size >= 12) "The combo is full — 12 entries max"
-                                else "Already in the combo")
+                        if (!Router.comboAdd(c.entries, item.p.id, item.m)) {
+                            Ui.toast(this@RoutingActivity, "Already in the combo")
                         } else {
                             Store.save()
                             cb.isChecked = true
@@ -401,7 +556,7 @@ class RoutingActivity : Activity() {
         testAllBtn.background = Ui.round(Ui.SURFACE, 10f)
         testAllBtn.isAllCaps = false
         testAllBtn.setPadding(Ui.dp(this, 12), Ui.dp(this, 8), Ui.dp(this, 12), Ui.dp(this, 8))
-        val prog = Ui.tv(this, "", 12f, Ui.DIM)
+        val prog = Ui.tv(this, lastTestLine(), 12f, Ui.DIM)
         val testRow = LinearLayout(this)
         testRow.orientation = LinearLayout.HORIZONTAL
         testRow.gravity = android.view.Gravity.CENTER_VERTICAL
@@ -413,40 +568,15 @@ class RoutingActivity : Activity() {
             ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
         testAllBtn.setOnClickListener {
-            // While a run is active the button stops it after the current
-            // model; results already gathered stay.
-            if (running) { stopReq = true; return@setOnClickListener }
-            val queue = ArrayList(shown)
+            val r = run
+            if (r != null && r.running) { r.stopReq = true; return@setOnClickListener }
+            val queue = ArrayList(shown.map { it.p to it.m })
             if (queue.isEmpty()) { prog.text = "Nothing shown to test"; return@setOnClickListener }
             fun go() {
-                running = true; stopReq = false
-                testAllBtn.text = "Stop"
-                var done = 0; var ready = 0; var failed = 0
-                Thread {
-                    for (item in queue) {
-                        if (stopReq) break
-                        val k = keyOf(item)
-                        val t0 = System.currentTimeMillis()
-                        val r = ChatClient.testProvider(item.p, item.m)
-                        val ms = System.currentTimeMillis() - t0
-                        comboTests[k] = Router.ComboResult(r.ok, r.ok && r.detail.contains("rate limited"), ms)
-                        if (!r.ok) comboDetails[k] = r.detail
-                        done++
-                        if (r.ok) ready++ else failed++
-                        runOnUiThread {
-                            reRank(); refilter()
-                            prog.text = done.toString() + "/" + queue.size + " — " + ready + " ready" +
-                                (if (failed > 0) ", " + failed + " failed" else "")
-                        }
-                    }
-                    runOnUiThread {
-                        running = false; stopReq = false
-                        testAllBtn.text = "Test all (" + shown.size + ")"
-                        prog.text = "Test done: " + ready + " ready, " + failed + " failed"
-                        reRank(); refilter()
-                        Store.log("combo test all: " + ready + " ready, " + failed + " failed")
-                    }
-                }.start()
+                run = TestAllRun(queue, prog, testAllBtn,
+                    onTick = { reRank(); refilter() },
+                    onDone = { reRank(); refilter(); testAllBtn.text = "Test all (" + shown.size + ")" })
+                run!!.start()
             }
             // Each test is a real request that can spend quota — confirm a
             // big run once, naming the count.
@@ -466,12 +596,12 @@ class RoutingActivity : Activity() {
         search.isSingleLine = true
         search.setPadding(Ui.dp(this, 14), Ui.dp(this, 10), Ui.dp(this, 14), Ui.dp(this, 10))
         search.addTextChangedListener(object : android.text.TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {
+            override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, q: Int) {}
+            override fun onTextChanged(s: CharSequence?, a: Int, b: Int, q: Int) {
                 query = s?.toString() ?: ""
                 refilter()
                 if (shown.isNotEmpty()) lv.setSelection(0)
-                if (!running) testAllBtn.text = "Test all (" + shown.size + ")"
+                if (run?.running != true) testAllBtn.text = "Test all (" + shown.size + ")"
             }
             override fun afterTextChanged(s: android.text.Editable?) {}
         })
@@ -489,7 +619,7 @@ class RoutingActivity : Activity() {
         wrap.addView(lv, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
         val dlg = AlertDialog.Builder(this)
-            .setTitle("Favourite combo models")
+            .setTitle(c.name + " models")
             .setView(wrap)
             .setPositiveButton("Done", null)
             .create()
