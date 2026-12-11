@@ -11,3 +11,7 @@ test/jvm/out/
 test/jvm/out*/
 release/
 keystore-info.txt
+out28/
+out28-*/
+out*/
+handover/
