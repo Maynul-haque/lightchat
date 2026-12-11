@@ -7,8 +7,8 @@ import org.json.JSONObject
  *  build.sh must be kept in sync (aapt2 link --version-code/--version-name);
  *  ChatClient.USER_AGENT and the Settings About line read this constant. */
 object BuildInfo {
-    const val VERSION_NAME = "1.3.21-exp1"
-    const val VERSION_CODE = 55
+    const val VERSION_NAME = "1.4.0"
+    const val VERSION_CODE = 56
 }
 
 class Provider(
@@ -280,7 +280,10 @@ class Conversation(
      *  the latest LLM summary of the older turns; compThrough is how many
      *  leading chat messages it covers (-1 = no summary yet). */
     var compSummary: String = "",
-    var compThrough: Int = -1
+    var compThrough: Int = -1,
+    /** v1.4.0: the "provider / model" that last served this chat's reply,
+     *  shown as the last-reply subtitle in the model picker. */
+    var lastServedModel: String = ""
 ) {
     fun toJson(): JSONObject {
         val o = JSONObject()
@@ -296,6 +299,7 @@ class Conversation(
         // old chats.json files and fresh chats stay byte-identical in shape.
         if (compSummary.isNotEmpty()) o.put("compSummary", compSummary)
         if (compThrough >= 0) o.put("compThrough", compThrough)
+        if (lastServedModel.isNotEmpty()) o.put("lastServedModel", lastServedModel)
         val a = JSONArray()
         // P1-7: blank assistant placeholders (streaming that never produced
         // text, or a stream interrupted before any text) are never persisted.
@@ -324,6 +328,7 @@ class Conversation(
             // Wishlist item 34: old chats.json files have no compaction state.
             c.compSummary = j.optString("compSummary", "")
             c.compThrough = j.optInt("compThrough", -1)
+            c.lastServedModel = j.optString("lastServedModel", "")
             return c
         }
     }
@@ -332,11 +337,31 @@ class Conversation(
 /** v0.9.0: per-provider routing stats. Failures = attempts - successes. */
 class Stats(var attempts: Int = 0, var successes: Int = 0, var tokens: Int = 0,
             /** v1.0.0: rolling average request latency in ms, for the speed routing axis. */
-            var latMs: Long = 0) {
+            var latMs: Long = 0,
+            /** v1.4.0 routing: when this record was last written. 0 = never
+             *  used, which never decays. */
+            var lastTouched: Long = 0) {
+    fun touch(now: Long = System.currentTimeMillis()) { lastTouched = now }
+    /** v1.4.0 routing (finding: cumulative stats with no decay): a provider's
+     *  history used to weigh forever, so a week-old failure streak kept
+     *  outranking a provider that has been fine lately. For scoring only, the
+     *  record halves for every full day it sat untouched; the stored totals
+     *  are never mutated. lastTouched 0 (fresh or hand-built in tests) never
+     *  decays. */
+    fun decayed(now: Long = System.currentTimeMillis()): Stats {
+        if (lastTouched == 0L) return this
+        var days = (now - lastTouched) / 86_400_000L
+        if (days <= 0) return this
+        var a = attempts; var s = successes
+        while (days > 0 && (a > 0 || s > 0)) { a /= 2; s /= 2; days-- }
+        if (a == attempts && s == successes) return this
+        return Stats(a, s, tokens, latMs)
+    }
     fun toJson(): JSONObject = JSONObject().put("a", attempts).put("s", successes)
-        .put("t", tokens).put("l", latMs)
+        .put("t", tokens).put("l", latMs).put("w", lastTouched)
     companion object {
         fun from(j: JSONObject) = Stats(j.optInt("a"), j.optInt("s"), j.optInt("t"), j.optLong("l"))
+            .also { it.lastTouched = j.optLong("w") }
     }
 }
 

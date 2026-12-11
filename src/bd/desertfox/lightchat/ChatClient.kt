@@ -693,6 +693,11 @@ object ChatClient {
             // v1.2.0: rotate through this provider's keys before the candidate
             // is given up — one exhausted key must not skip a provider that
             // still has quota on its other keys.
+            // v1.4.0 routing (finding: attempts counted per key): one logical
+            // attempt per candidate. The old code counted an attempt per KEY,
+            // so a provider that rotated through three bad keys scored three
+            // failures against a single request.
+            Store.stat(cand.p.id).let { it.attempts++; it.touch() }
             val triedKeys = HashSet<Int>()
             var outcome = ""
             var donePair: Pair<String, Int>? = null
@@ -707,7 +712,6 @@ object ChatClient {
                 triedKeys.add(kIdx)
                 usedKeyIdx = kIdx
                 val keyStr = cand.p.keys.getOrNull(kIdx)?.takeIf { it.isNotBlank() } ?: "x"
-                Store.stat(cand.p.id).attempts++
                 evtTs = System.currentTimeMillis(); evtModel = cand.model; evtPid = cand.p.id
                 val t0 = System.currentTimeMillis()
                 outcome = ""
@@ -760,6 +764,7 @@ object ChatClient {
                     val d = donePair!!
                     val st = Store.stat(cand.p.id)
                     st.successes++
+                    st.touch()
                     // providers that omit usage in the stream: estimate from the text
                     st.tokens += if (d.second > 0) d.second else d.first.length / 4
                     st.latMs = if (st.latMs == 0L) doneLat else (st.latMs + doneLat) / 2

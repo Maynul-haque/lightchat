@@ -1270,18 +1270,22 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
         if (isStreaming()) return
         val c = conv ?: return
         hideMore()
-        val p = Store.effectiveProvider(c)
+        var p = Store.effectiveProvider(c)
         if (p == null) { failStream("Add a provider first (Providers in the sidebar)"); return }
         // v1.2.0: Auto — the routing strategy picks provider + model per message.
+        // v1.4.0 routing: in Auto the strategy now picks the OPENER too (it
+        // used to only order the fallback chain behind the conversation's
+        // provider); "priority" keeps the old opener, so the default is
+        // unchanged.
         var model = if (c.modelId.isNotBlank()) c.modelId else Store.settings.defaultModel
         if (model == Router.AUTO) {
-            model = p.models.firstOrNull {
-                it.isNotBlank() && (p.allowed.isEmpty() || p.allowed.contains(it))
-            } ?: ""
-            if (model.isBlank()) {
+            val picked = Router.pickAuto(p)
+            if (picked == null) {
                 failStream("Auto needs a provider with fetched models — fetch models in Providers or pick one manually")
                 return
             }
+            p = picked.first
+            model = picked.second
         }
         // v0.8.2: a provider without a key fails with a confusing 401 from the
         // gateway; say exactly what is missing before any network call.
@@ -1629,6 +1633,7 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
         flag = null
         setStreamingUI(false)
         val served = ChatClient.lastServed
+        if (served != null) c.lastServedModel = served
         Store.log("chat ok — " + (if (tokens > 0) tokens.toString() + " tokens" else "no token count") +
             (if (served != null) " · " + served else ""))
         activeModelNote = if (ChatClient.lastSwitched && served != null) served else null
@@ -1772,7 +1777,8 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
         val c = conv
         val current = if (c != null && c.modelId.isNotBlank()) c.modelId
         else Store.settings.defaultModel
-        Dialogs.modelPicker(this, current, { p, model -> applyModel(p, model) }) { applyAuto() }
+        Dialogs.modelPicker(this, current, { p, model -> applyModel(p, model) },
+            conv?.lastServedModel ?: "") { applyAuto() }
     }
 
     /** v1.2.0: "Auto" — the default routing strategy picks provider + model

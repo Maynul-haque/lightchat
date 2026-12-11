@@ -61,7 +61,7 @@ object Dialogs {
      *  v0.6.0: the current model gets a ✓, and the last-used model is
      *  sorted first within its provider's list. */
     fun modelPicker(act: Activity, currentModel: String = "", onPick: (Provider, String) -> Unit,
-                    onAuto: (() -> Unit)? = null) {
+                    lastServed: String = "", onAuto: (() -> Unit)? = null) {
         var dlgRef: android.app.Dialog? = null
         // rows: model (1, provider name under it) / fetch-hint (2) / Auto (3)
         class Row(val type: Int, val text: String, val provider: Provider?, val model: String?)
@@ -147,8 +147,19 @@ object Dialogs {
                     // v1.2.1: the provider name sits UNDER the model — the
                     // separate header row above each group is gone.
                     if (r.type == 1 && r.provider != null) {
-                        val sub = Ui.tv(act, r.provider.name, 12f, Ui.DIM)
+                        // v1.4.0: the row that served the chat's last reply
+                        // gets a "last reply" marker on its provider line.
+                        val served = lastServed.isNotBlank() &&
+                            lastServed == r.provider.name + " / " + r.model
+                        val sub = Ui.tv(act, if (served) r.provider.name + " · last reply"
+                            else r.provider.name, 12f, Ui.DIM)
                         box.addView(sub)
+                    }
+                    // v1.4.0: the Auto row shows who served the last reply —
+                    // in Auto mode the strategy may pick a different opener
+                    // every message, so the picker says where it went.
+                    if (r.type == 3 && lastServed.isNotBlank()) {
+                        box.addView(Ui.tv(act, "Last reply by " + lastServed, 12f, Ui.DIM))
                     }
                     box.setOnClickListener {
                         if (r.type == 1 && r.provider != null && r.model != null) {

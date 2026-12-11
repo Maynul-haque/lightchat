@@ -68,6 +68,10 @@ object Router {
         if (anyQuota(primary)) {
             for (m in primary.models) {
                 if (m == model) continue
+                // v1.4.0 routing (finding: the primary loop ignored Allowed):
+                // the failover walk over the primary's own models now honours
+                // the Allowed set like every other provider's loop does.
+                if (primary.allowed.isNotEmpty() && m !in primary.allowed) continue
                 if (isDead(Candidate(primary, m))) continue
                 if (out.size >= 12) return out
                 out.add(Candidate(primary, m))
@@ -79,7 +83,7 @@ object Router {
         }
         val ordered = when (Store.settings.routingStrategy) {
             "thompson" -> pool.map { p ->
-                val st = Store.stat(p.id)
+                val st = Store.stat(p.id).decayed()
                 p to betaDraw(st.successes, st.attempts - st.successes)
             }.sortedByDescending { it.second }.map { it.first }
             "balanced", "fastest", "reliable", "smartest" -> {
@@ -92,7 +96,7 @@ object Router {
                     else -> Triple(0.50, 0.25, 0.25)
                 }
                 pool.map { p ->
-                    val st = Store.stat(p.id)
+                    val st = Store.stat(p.id).decayed()
                     val rel = if (st.attempts > 0) st.successes.toDouble() / st.attempts else 0.5
                     val spd = if (st.latMs > 0) 1.0 / (1.0 + st.latMs / 4000.0) else 0.5
                     val smart = 1.0 / (1.0 + p.priority)
@@ -110,6 +114,54 @@ object Router {
             }
         }
         return out
+    }
+
+    /** v1.4.0 routing (findings: primary always candidate 0 / strategy never
+     *  picks first): in Auto mode the strategy used to only order the fallback
+     *  chain — the opener was always the conversation's provider and its first
+     *  allowed model, so thompson / fastest / reliable / balanced never
+     *  actually picked the first attempt. Auto now asks the strategy for the
+     *  opener too. "priority" keeps the conversation's provider first, so the
+     *  default behaviour is unchanged. Returns (provider, model), or null
+     *  when nothing is routable. */
+    fun pickAuto(primary: Provider): Pair<Provider, String>? {
+        sweep()
+        resetDay()
+        val others = Store.providers.filter {
+            it.enabled && it.id != primary.id && it.validKeys().isNotEmpty() &&
+                it.models.isNotEmpty() && anyQuota(it)
+        }
+        val pool = listOf(primary) + others
+        val ordered = when (Store.settings.routingStrategy) {
+            "thompson" -> pool.map { p ->
+                val st = Store.stat(p.id).decayed()
+                p to betaDraw(st.successes, st.attempts - st.successes)
+            }.sortedByDescending { it.second }.map { it.first }
+            "balanced", "fastest", "reliable", "smartest" -> {
+                val (wr, ws, wm) = when (Store.settings.routingStrategy) {
+                    "fastest" -> Triple(0.35, 0.55, 0.10)
+                    "reliable" -> Triple(0.70, 0.15, 0.15)
+                    "smartest" -> Triple(0.35, 0.10, 0.55)
+                    else -> Triple(0.50, 0.25, 0.25)
+                }
+                pool.map { p ->
+                    val st = Store.stat(p.id).decayed()
+                    val rel = if (st.attempts > 0) st.successes.toDouble() / st.attempts else 0.5
+                    val spd = if (st.latMs > 0) 1.0 / (1.0 + st.latMs / 4000.0) else 0.5
+                    val smart = 1.0 / (1.0 + p.priority)
+                    p to wr * rel + ws * spd + wm * smart
+                }.sortedByDescending { it.second }.map { it.first }
+            }
+            else -> listOf(primary) + others.sortedBy { it.priority }
+        }
+        for (p in ordered) {
+            val m = p.models.firstOrNull {
+                it.isNotBlank() && (p.allowed.isEmpty() || p.allowed.contains(it)) &&
+                    !isDead(Candidate(p, it))
+            }
+            if (m != null) return p to m
+        }
+        return null
     }
 
     /** One draw from Beta(s+1, f+1): exact for the integer shapes used here
