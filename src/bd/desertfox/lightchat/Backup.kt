@@ -48,11 +48,17 @@ object Backup {
         val chats = j.optJSONArray("chats")
         if (chats != null) for (i in 0 until chats.length())
             if (chats.optJSONObject(i) == null) return null
-        Store.save()  // P2-1: marks both files dirty
-        atomicWrite(ctx, "config.json", cfg.toString())
-        atomicWrite(ctx, "chats.json", chats?.toString() ?: "[]")
-        Store.reload(ctx)
-        Store.save()  // P2-1: marks both files dirty
+        // P0-3: quiesce pending saves and hold the store lock across the
+        // whole restore. The old pre-write save() let a flush land between
+        // the atomic writes and the reload, rewriting the OLD in-memory
+        // state over the restored files (restore silently undone), and a
+        // flush snapshotting mid-reload could write empty lists. reload()
+        // ends with one normal save() of the restored state.
+        Store.withRestoreQuiesced {
+            atomicWrite(ctx, "config.json", cfg.toString())
+            atomicWrite(ctx, "chats.json", chats?.toString() ?: "[]")
+            Store.reload(ctx)
+        }
         val n = try { provs?.length() ?: 0 } catch (e: Exception) { 0 }
         val c = try { chats?.length() ?: 0 } catch (e: Exception) { 0 }
         return "Restored $n providers, $c chats"

@@ -265,7 +265,26 @@ object Store {
             if (saveScheduled) return
             val delay = (SAVE_DEBOUNCE_MS - (System.currentTimeMillis() - lastSaveMs)).coerceAtLeast(0L)
             saveScheduled = true
-            saveExecutor.schedule({ flushNow() }, delay, TimeUnit.MILLISECONDS)
+            pendingFlush = saveExecutor.schedule({ flushNow() }, delay, TimeUnit.MILLISECONDS)
+        }
+    }
+
+    /** P0-3: quiesce pending saves and hold the store lock across a backup
+     *  restore or danger-zone wipe. A flush landing between the atomic file
+     *  writes and the reload used to rewrite the OLD in-memory state over the
+     *  restored files (restore silently undone), and a flush snapshotting
+     *  mid-reload could write empty lists. Inside this block no flush runs:
+     *  the pending one is cancelled, the dirty flags are cleared, and any
+     *  save() called during the block marks flags for the flush that runs
+     *  after release (which then writes the restored state). */
+    internal fun <T> withRestoreQuiesced(block: () -> T): T {
+        synchronized(lock) {
+            try { pendingFlush?.cancel(false) } catch (e: Exception) {}
+            pendingFlush = null
+            saveScheduled = false
+            configDirty = false
+            chatsDirty = false
+            return block()
         }
     }
 
@@ -281,6 +300,8 @@ object Store {
     // actually changed.
     @Volatile private var configDirty = true
     @Volatile private var chatsDirty = true
+    /** P0-3: the currently scheduled flush, cancellable for a restore/wipe. */
+    @Volatile private var pendingFlush: java.util.concurrent.ScheduledFuture<*>? = null
 
     /** Keep a copy of the last good file, so a corrupt file can be recovered. */
     private fun backupFile(f: File) {
