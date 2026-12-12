@@ -41,7 +41,7 @@ jobs:
           curl -fsSL -o /tmp/jars/collection-1.0.0.jar $GM/androidx/collection/collection/1.0.0/collection-1.0.0.jar
           curl -fsSL -o /tmp/jars/annotation-1.1.0.jar $GM/androidx/annotation/annotation/1.1.0/annotation-1.1.0.jar
           for n in recyclerview core customview; do
-            python3 -c "import zipfile; z=zipfile.ZipFile('/tmp/ax-'+'$n'+'.aar'); open('/tmp/jars/androidx-'+"$n"+'.jar','wb').write(z.read('classes.jar'))"
+            python3 -c "import zipfile,sys; n=sys.argv[1]; z=zipfile.ZipFile('/tmp/ax-'+n+'.aar'); open('/tmp/jars/androidx-'+n+'.jar','wb').write(z.read('classes.jar'))" "$n"
           done
 
       - name: Install Android platform jar (compile target)
