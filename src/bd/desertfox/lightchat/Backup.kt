@@ -20,6 +20,12 @@ object Backup {
 
     fun build(ctx: Context): String {
         val cfg = try { JSONObject(read(ctx, "config.json")) } catch (e: Exception) { JSONObject() }
+        // P0-4: keys live on disk as "enc1:" ciphertext bound to THIS device's
+        // keystore. A backup carrying them restores to nothing on another
+        // device or after a reinstall — and the next save then persists the
+        // emptiness over the real keys. Export decrypts instead, so the file
+        // is portable and the export dialog's plain-text warning is true.
+        decryptTree(cfg)
         val chats = try { JSONArray(read(ctx, "chats.json")) } catch (e: Exception) { JSONArray() }
         return JSONObject()
             .put("app", "LightChat")
@@ -54,6 +60,12 @@ object Backup {
         // state over the restored files (restore silently undone), and a
         // flush snapshotting mid-reload could write empty lists. reload()
         // ends with one normal save() of the restored state.
+        // P0-4: the backup may carry plain keys (new exports) or "enc1:"
+        // ciphertext from another device. Plain values are re-encrypted
+        // before they touch disk; ciphertext that cannot be decrypted on
+        // this device is reported in the result — never silently emptied.
+        val broken = ArrayList<String>()
+        prepareConfig(cfg, broken)
         Store.withRestoreQuiesced {
             atomicWrite(ctx, "config.json", cfg.toString())
             atomicWrite(ctx, "chats.json", chats?.toString() ?: "[]")
@@ -61,7 +73,72 @@ object Backup {
         }
         val n = try { provs?.length() ?: 0 } catch (e: Exception) { 0 }
         val c = try { chats?.length() ?: 0 } catch (e: Exception) { 0 }
-        return "Restored $n providers, $c chats"
+        val warn = if (broken.isEmpty()) "" else
+            " — WARNING: " + broken.size + " key(s) could not be decrypted on this device " +
+            "(backed up on another device): " + broken.joinToString(", ") +
+            "; those keys restored empty — re-enter them in Providers"
+        return "Restored $n providers, $c chats$warn"
+    }
+
+    /** P0-4: walk every string in the config; decrypt any "enc1:" value in
+     *  place. Only key values carry the prefix, so a blanket walk is safe. */
+    private fun decryptTree(j: JSONObject) {
+        for (k in j.keys()) {
+            when (val v = j.opt(k)) {
+                is String -> if (KeyVault.isEncrypted(v)) j.put(k, KeyVault.decrypt(v))
+                is JSONObject -> decryptTree(v)
+                is JSONArray -> decryptArray(v)
+            }
+        }
+    }
+
+    private fun decryptArray(a: JSONArray) {
+        for (i in 0 until a.length()) {
+            when (val v = a.opt(i)) {
+                is String -> if (KeyVault.isEncrypted(v)) a.put(i, KeyVault.decrypt(v))
+                is JSONObject -> decryptTree(v)
+                is JSONArray -> decryptArray(v)
+            }
+        }
+    }
+
+    /** P0-4: normalise every key field in a restored config. Plain values
+     *  (new portable exports) are re-encrypted before they touch disk, so
+     *  config.json never holds plaintext keys; "enc1:" values that fail to
+     *  decrypt on this device become empty and the owner is reported. */
+    private fun prepareConfig(cfg: JSONObject, broken: MutableList<String>) {
+        val provs = cfg.optJSONArray("providers")
+        if (provs != null) for (i in 0 until provs.length()) {
+            val po = provs.optJSONObject(i) ?: continue
+            val name = po.optString("name").ifBlank { "provider " + (i + 1) }
+            val ka = po.optJSONArray("keys")
+            if (ka != null) for (k in 0 until ka.length())
+                ka.put(k, rekey(ka.optString(k), name, broken))
+            val ak = po.optString("apiKey")
+            if (ak.isNotEmpty()) po.put("apiKey", rekey(ak, name, broken))
+        }
+        val st = cfg.optJSONObject("settings")
+        if (st != null) for (f in listOf("unifiedKey", "searchBraveKey",
+            "searchTavilyKey", "searchSerperKey", "searchExaKey")) {
+            val v = st.optString(f)
+            if (v.isNotEmpty()) st.put(f, rekey(v, "settings · " + f, broken))
+        }
+        val mems = cfg.optJSONArray("memories")
+        if (mems != null) for (i in 0 until mems.length()) {
+            val mo = mems.optJSONObject(i) ?: continue
+            val v = mo.optString("key")
+            if (v.isNotEmpty()) mo.put("key", rekey(v, "memory key", broken))
+        }
+    }
+
+    private fun rekey(v: String, owner: String, broken: MutableList<String>): String {
+        if (!KeyVault.isEncrypted(v)) return if (v.isBlank()) v else KeyVault.encrypt(v)
+        val plain = KeyVault.decrypt(v)
+        if (plain.isEmpty()) {
+            if (!broken.contains(owner)) broken.add(owner)
+            return ""
+        }
+        return KeyVault.encrypt(plain)
     }
 
     /** P1-5: write to a temp file and rename — the live store file is never
