@@ -61,11 +61,11 @@ fun main() {
     ck("thinkSecs stays memory-only", round2.messages[1].thinkSecs == 0)
 
     // P0-5: model-controlled recursion caps — no StackOverflowError.
-    ck("calc: nested-paren flood rejected", Calc.eval("(".repeat(200) + "1" + ")".repeat(200)) == null)
-    ck("calc: unary sign flood rejected", Calc.eval("-".repeat(500)) == null)
-    ck("calc: over-long input rejected", Calc.eval("1+".repeat(400) + "1") == null)
-    ck("calc: normal expression unchanged", Calc.eval("2+3*4") == "14")
-    ck("calc: normal parens unchanged", Calc.eval("(1+2)*4") == "12")
+    ck("calc: nested-paren flood rejected", ToolKit.Calc.eval("(".repeat(200) + "1" + ")".repeat(200)) == null)
+    ck("calc: unary sign flood rejected", ToolKit.Calc.eval("-".repeat(500)) == null)
+    ck("calc: over-long input rejected", ToolKit.Calc.eval("1+".repeat(400) + "1") == null)
+    ck("calc: normal expression unchanged", ToolKit.Calc.eval("2+3*4") == "14")
+    ck("calc: normal parens unchanged", ToolKit.Calc.eval("(1+2)*4") == "12")
     val big = (1..5000).joinToString(" ") { "**a**" }
     ck("docx: 5000 bold segments export, no crash", DocxWriter.build("t\n$big").isNotEmpty())
     ck("docx: normal doc unchanged", DocxWriter.build("# T\nhello **b** world").isNotEmpty())

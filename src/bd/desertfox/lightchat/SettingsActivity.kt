@@ -632,8 +632,17 @@ class SettingsActivity : Activity() {
             Dialogs.confirm(this, "Delete everything",
                 "Deletes every provider key, chat and setting on this device. " +
                     "Export a backup first if you might want them back.", "Delete") {
-                for (f in listOf("config.json", "chats.json", "catalog.json"))
-                    try { File(filesDir, f).delete() } catch (e: Exception) {}
+                // P0-8: the old wipe deleted three filenames and left
+                // attachments, downloads, imgcache, the LAN TLS key, trace
+                // and error logs and .tmp files behind, while the dialog
+                // promised everything. Stop the LAN server first (it may
+                // hold the TLS key open), then walk the whole app-private
+                // tree inside the store quiesce, so no pending flush can
+                // resurrect deleted files after the wipe.
+                LanServer.stop()
+                Store.withRestoreQuiesced {
+                    filesDir.listFiles()?.forEach { it.deleteRecursively() }
+                }
                 Store.settings = Settings("You are a helpful assistant.", "", "")
                 Store.reload(this)
                 sysEt.setText(Store.settings.systemPrompt)
