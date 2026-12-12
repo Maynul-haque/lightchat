@@ -550,6 +550,7 @@ class SettingsActivity : Activity() {
             Thread {
                 val msg = CatalogSync.sync(this@SettingsActivity)
                 runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread  // P0-10: toast on a finished Activity
                     Ui.toast(this, msg)
                     if (!msg.startsWith("Sync failed")) {
                         Store.settings.catalogSyncedAt = System.currentTimeMillis()

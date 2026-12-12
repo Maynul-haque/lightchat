@@ -27,6 +27,21 @@ import android.widget.Toolbar
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 
+/** P0-10: the active stream's state lives OUTSIDE the Activity. With
+ *  theme = "system" an OS dark/light flip recreates MainActivity mid-stream;
+ *  the old instance-member flag reset to null in the new instance, which
+ *  could then start a SECOND stream into the same chat while the first kept
+ *  running. The holder survives recreation; the new instance rebinds in
+ *  onResume and the finish callbacks repaint it. */
+internal object StreamHolder {
+    @Volatile var flag: StopFlag? = null
+    /** The conversation the running stream belongs to (rebind check). */
+    @Volatile var convId: String? = null
+    /** The live (latest) MainActivity instance — finish callbacks hand their
+     *  final state to it when they belong to an older instance. */
+    @Volatile var current: java.lang.ref.WeakReference<MainActivity>? = null
+}
+
 class MainActivity : Activity() {
 
     private lateinit var content: LinearLayout
@@ -69,7 +84,10 @@ internal lateinit var chatsList: RecyclerView
 
 internal var conv: Conversation? = null
     private var chatAdapter: ChatAdapter? = null
-    private var flag: StopFlag? = null
+    // P0-10: backed by StreamHolder — see the object comment above.
+    private var flag: StopFlag?
+        get() = StreamHolder.flag
+        set(v) { StreamHolder.flag = v }
     // Wishlist item 35: a stream that died while the app was away retries
     // ONCE when the user comes back — Android freezes background processes
     // and kills the socket (v1.3.1 TRACE: "Software caused connection abort").
@@ -103,6 +121,9 @@ internal var pendingFolderId = ""
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // P0-10: this instance is now the live one — finish callbacks from an
+        // older instance hand their final state here.
+        StreamHolder.current = java.lang.ref.WeakReference(this)
         // v0.5.1: crash handler FIRST, before anything that can throw —
         // in v0.5.0 it was only installed at the end of Store.load(), so a
         // crash during load left no crash.log and no trace at all.
@@ -1326,6 +1347,7 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
         setStreamingUI(true)
         val f = StopFlag()
         flag = f
+        StreamHolder.convId = c.id
         val history = c.messages.filter { it !== placeholder && it.role == "user" || it !== placeholder && it.role == "assistant" }
         Thread {
             // Batch C: search FIRST (worker thread), then stream. A failed or
@@ -1706,6 +1728,10 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
         Store.save()
         chatAdapter?.notifyDataSetChanged()
         scrollToBottom()
+        // P0-10: a recreated instance may be showing this chat — hand it the
+        // finished state (this callback still runs on the old instance).
+        val live = StreamHolder.current?.get()
+        if (live != null && live !== this) live.runOnUiThread { live.streamFinishedOnRebind() }
     }
 
     /** Plain-words version of common provider errors — the raw JSON
@@ -1744,6 +1770,18 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
         Store.save()
         chatAdapter?.notifyDataSetChanged()
         scrollToBottom()
+        // P0-10: notify a recreated instance (see doneStream).
+        val live = StreamHolder.current?.get()
+        if (live != null && live !== this) live.runOnUiThread { live.streamFinishedOnRebind() }
+    }
+
+    /** P0-10: a stream that started in another Activity instance finished —
+     *  drop the streaming UI state and repaint the rows here (the finish
+     *  callbacks run on the old instance). A stream that already started
+     *  since keeps the button in its stop state. */
+    internal fun streamFinishedOnRebind() {
+        if (StreamHolder.flag == null) setStreamingUI(false)
+        renderChat()
     }
 
     fun stopStream() {
@@ -1931,6 +1969,10 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
         }
         val wasPaused = paused
         paused = false
+        // P0-10: a stream started in a previous instance of this Activity (an
+        // OS dark/light flip with theme = system) is still running — reflect
+        // its state here instead of letting a second stream start.
+        if (StreamHolder.flag != null && conv?.id == StreamHolder.convId) setStreamingUI(true)
         // DeepThink: the Settings row may have flipped the toggle while we
         // were away — keep the composer button in sync.
         refreshThinkBtn()

@@ -197,6 +197,7 @@ class ImageActivity : Activity() {
                 }
             } catch (e: Exception) { err = e.message ?: "network error" }
             if (!ok) runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread  // P0-10: toast on a finished Activity
                 status.text = "Failed: $err"
                 Ui.toast(this, "Generation failed: $err")
             }

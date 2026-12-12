@@ -549,6 +549,7 @@ class ProvidersActivity : Activity() {
                     }
                 } catch (e: Exception) {
                     runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread  // P0-10: toast on a finished Activity
                         Store.log("fetch models failed (" + probe.name + "): " + (e.message ?: "error"))
                         status.text = "Fetch failed: " + (e.message ?: "error")
                         status.setTextColor(Ui.ERROR)

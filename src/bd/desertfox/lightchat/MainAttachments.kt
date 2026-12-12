@@ -115,6 +115,7 @@ internal fun MainActivity.viewFileImageDialog(name: String, absPath: String) {
     Thread {
         val bmp = decodeSample(absPath, 1600)
         runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread  // P0-10: a dialog on a finished Activity throws BadTokenException
             if (bmp == null) { Ui.toast(this, "Could not decode image"); return@runOnUiThread }
             val iv = android.widget.ImageView(this)
             iv.setImageBitmap(bmp)
