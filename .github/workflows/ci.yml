@@ -32,7 +32,7 @@ jobs:
           curl -sL -o /tmp/jars/okhttp-4.12.0.jar https://repo1.maven.org/maven2/com/squareup/okhttp3/okhttp/4.12.0/okhttp-4.12.0.jar
           curl -sL -o /tmp/jars/okio-jvm-3.6.0.jar https://repo1.maven.org/maven2/com/squareup/okio/okio-jvm/3.6.0/okio-jvm-3.6.0.jar
 
-      - name: Download androidx jars (item 9: RecyclerView)
+      - name: "Download androidx jars (item 9: RecyclerView)"
         run: |
           GM=https://dl.google.com/android/maven2
           curl -fsSL -o /tmp/ax-recyclerview.aar $GM/androidx/recyclerview/recyclerview/1.2.1/recyclerview-1.2.1.aar
@@ -86,7 +86,7 @@ jobs:
           curl -sL -o /tmp/kotlin.zip https://github.com/JetBrains/kotlin/releases/download/v2.0.21/kotlin-compiler-2.0.21.zip
           unzip -q /tmp/kotlin.zip -d /tmp/kotlinc
 
-      - name: Install Android SDK pieces (item 7: aligned with targetSdk 35)
+      - name: "Install Android SDK pieces (item 7: aligned with targetSdk 35)"
         run: |
           curl -sL -o /tmp/cmdtools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
           mkdir -p "$HOME/android-sdk/cmdline-tools/latest"
@@ -102,7 +102,7 @@ jobs:
           curl -fsSL -o /tmp/jars/okhttp-4.12.0.jar https://repo1.maven.org/maven2/com/squareup/okhttp3/okhttp/4.12.0/okhttp-4.12.0.jar
           curl -fsSL -o /tmp/jars/okio-jvm-3.6.0.jar https://repo1.maven.org/maven2/com/squareup/okio/okio-jvm/3.6.0/okio-jvm-3.6.0.jar
 
-      - name: Build signed APK (item 7: ./build.sh, debug keystore)
+      - name: "Build signed APK (item 7: ./build.sh, debug keystore)"
         run: |
           export JDK17="$JAVA_HOME"
           export ANDROID_SDK="$HOME/android-sdk"
