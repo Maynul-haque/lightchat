@@ -15,6 +15,9 @@ import java.util.Locale
  *
  *  Privacy: only event names, counts, durations and error messages are
  *  logged — never API keys, request bodies, message content or header values.
+ *  v1.4.6 item 73: provider ERROR bodies (first ~500 chars, whitespace
+ *  flattened) go to a separate errors.log ring via errorBody() — still no
+ *  keys and no message content, only provider error text.
  *
  *  The file is capped at ~200 KB (oldest half is dropped when it grows past
  *  the cap) so it never grows without bound. */
@@ -69,6 +72,42 @@ object TraceLog {
             val ctx = appCtx ?: return
             File(ctx.filesDir, FILE).delete()
         } catch (e: Exception) {
+        }
+    }
+
+    // v1.4.6 item 73: the last 20 provider error bodies, one line each.
+    private const val ERR_FILE = "errors.log"
+    private const val ERR_MAX = 20
+    private val errLock = Any()
+
+    /** Record a provider error body (first ~500 chars, whitespace flattened).
+     *  Provider error text only — never API keys or message content. */
+    fun errorBody(code: Int, provider: String, model: String, body: String) {
+        if (body.isBlank()) return
+        val line = ts() + " | HTTP " + code + " | " + provider + " / " + model + " | " +
+            body.replace(Regex("\\s+"), " ").trim().take(500)
+        synchronized(errLock) {
+            try {
+                val ctx = appCtx ?: return
+                val f = File(ctx.filesDir, ERR_FILE)
+                val lines = ArrayList<String>()
+                if (f.exists()) for (l in f.readText().lines()) if (l.isNotBlank()) lines.add(l)
+                lines.add(line)
+                while (lines.size > ERR_MAX) lines.removeAt(0)
+                f.writeText(lines.joinToString("\n") + "\n")
+            } catch (e: Exception) {
+            }
+        }
+    }
+
+    /** The error-body ring, for the Logs screen. Never throws. */
+    fun readErrors(): String {
+        return try {
+            val ctx = appCtx ?: return ""
+            val f = File(ctx.filesDir, ERR_FILE)
+            if (!f.exists()) "" else f.readText()
+        } catch (e: Exception) {
+            ""
         }
     }
 

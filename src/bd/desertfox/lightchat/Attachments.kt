@@ -417,8 +417,7 @@ object Attachments {
     /** OpenAI-compatible content for a user message that carries attachments.
      *  v1.2.4 item 17: [vision] gates the scanned-PDF page-image path and
      *  [allowPages] lets a send retry without the rendered pages. */
-    fun buildContent(m: Msg, vision: Boolean = true, allowPages: Boolean = true): JSONArray {
-        val sb = StringBuilder()
+    private fun appendParts(sb: StringBuilder, m: Msg, vision: Boolean, allowPages: Boolean) {
         if (m.content.isNotBlank()) sb.append(m.content)
         for (a in m.atts) when (a.kind) {
             "text" -> {
@@ -442,6 +441,24 @@ object Attachments {
             }
             "pdf", "docx" -> appendExtracted(sb, a, allowPages, m.content)
         }
+    }
+
+    /** v1.4.6 item 69: plain-text rendering of a message that carries
+     *  attachments, for providers that reject array content ("messages[N]
+     *  .content must be a string"). Images are dropped — a note says so. */
+    fun contentString(m: Msg, allowPages: Boolean = true): String {
+        val sb = StringBuilder()
+        appendParts(sb, m, true, allowPages)
+        var imgs = m.atts.count { it.kind == "image" }
+        if (allowPages) for (a in m.atts) if (a.kind == "pdf") imgs += a.pagePaths.size
+        if (imgs > 0) sb.append("\n[").append(imgs)
+            .append(" image(s) in this message were not sent — this provider accepts plain text only]")
+        return sb.toString()
+    }
+
+    fun buildContent(m: Msg, vision: Boolean = true, allowPages: Boolean = true): JSONArray {
+        val sb = StringBuilder()
+        appendParts(sb, m, vision, allowPages)
         val arr = JSONArray()
         arr.put(JSONObject().put("type", "text").put("text", sb.toString()))
         for (a in m.atts) if (a.kind == "image") {
@@ -462,7 +479,11 @@ object Attachments {
 
     // P1-1: thumbnail cache — thumbs were decoded from disk on the UI thread
     // on every repaint.
-    private val thumbCache = android.util.LruCache<String, android.graphics.Bitmap>(16)
+    // v1.4.6: lazy so the JVM test suite can touch Attachments.contentString
+    // without the android.util stubs blowing up the object's class init.
+    private val thumbCache: android.util.LruCache<String, android.graphics.Bitmap> by lazy {
+        android.util.LruCache<String, android.graphics.Bitmap>(16)
+    }
 
     /** Small bitmap for bubble/chip thumbnails; null when the file is missing. */
     fun thumb(path: String, px: Int): android.graphics.Bitmap? {

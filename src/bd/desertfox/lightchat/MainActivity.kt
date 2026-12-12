@@ -1388,18 +1388,37 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
                 if (CompKit.overBudget(history, budget)) {
                     val st = if (c.compSummary.isBlank()) null
                              else CompKit.State(c.compSummary, c.compThrough)
-                    if (CompKit.needsSummary(history, st, budget)) {
+                    // v1.4.6 item 70: a failed summary call backs off 10
+                    // minutes — with the primary provider dead (402 credits,
+                    // 429 quota) the old code paid one dead call per message
+                    // while the history kept growing.
+                    if (CompKit.needsSummary(history, st, budget) &&
+                        System.currentTimeMillis() >= c.compRetryAt) {
                         val t0 = System.currentTimeMillis()
-                        val sum = ChatClient.summarize(p, model, history, st)
+                        var sum = ChatClient.summarize(p, model, history, st)
+                        if (sum == null) {
+                            // One failover attempt: the same chain the chat
+                            // itself walks picks the summary provider instead.
+                            val alt = Router.pickAuto(p)
+                            if (alt != null && (alt.first.id != p.id || alt.second != model)) {
+                                TraceLog.log("app", "compaction: summary failed on " + p.name +
+                                    " / " + model + " — one retry on " + alt.first.name + " / " + alt.second)
+                                sum = ChatClient.summarize(alt.first, alt.second, history, st)
+                            }
+                        }
                         if (sum != null) {
                             c.compSummary = sum
                             c.compThrough = CompKit.coveredThrough(history)
+                            c.compRetryAt = 0
                             Store.touch(c)
                             Store.saveChats()
                             TraceLog.log("app", "compaction: summary " + sum.length +
                                 " chars in " + (System.currentTimeMillis() - t0) + " ms")
                         } else {
-                            TraceLog.log("app", "compaction: summary call failed — sending plain history")
+                            c.compRetryAt = System.currentTimeMillis() + 10 * 60_000L
+                            Store.touch(c)
+                            TraceLog.log("app", "compaction: summary call failed on " + p.name + " / " +
+                                model + " — sending plain history, retry after 10 min")
                         }
                     }
                     val eff = if (c.compSummary.isBlank()) null

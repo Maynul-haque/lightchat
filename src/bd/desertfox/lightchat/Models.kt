@@ -7,8 +7,8 @@ import org.json.JSONObject
  *  build.sh must be kept in sync (aapt2 link --version-code/--version-name);
  *  ChatClient.USER_AGENT and the Settings About line read this constant. */
 object BuildInfo {
-    const val VERSION_NAME = "1.4.5"
-    const val VERSION_CODE = 61
+    const val VERSION_NAME = "1.4.6"
+    const val VERSION_CODE = 62
 }
 
 class Provider(
@@ -281,6 +281,11 @@ class Conversation(
      *  leading chat messages it covers (-1 = no summary yet). */
     var compSummary: String = "",
     var compThrough: Int = -1,
+    /** v1.4.6 item 70: epoch ms until which a failed compaction summary is
+     *  NOT retried (10-minute backoff — with a dead primary the old code
+     *  paid one dead call per message while the history kept growing).
+     *  0 = no backoff. */
+    var compRetryAt: Long = 0,
     /** v1.4.0: the "provider / model" that last served this chat's reply,
      *  shown as the last-reply subtitle in the model picker. */
     var lastServedModel: String = ""
@@ -299,6 +304,7 @@ class Conversation(
         // old chats.json files and fresh chats stay byte-identical in shape.
         if (compSummary.isNotEmpty()) o.put("compSummary", compSummary)
         if (compThrough >= 0) o.put("compThrough", compThrough)
+        if (compRetryAt > 0) o.put("compRetryAt", compRetryAt)
         if (lastServedModel.isNotEmpty()) o.put("lastServedModel", lastServedModel)
         val a = JSONArray()
         // P1-7: blank assistant placeholders (streaming that never produced
@@ -328,6 +334,7 @@ class Conversation(
             // Wishlist item 34: old chats.json files have no compaction state.
             c.compSummary = j.optString("compSummary", "")
             c.compThrough = j.optInt("compThrough", -1)
+            c.compRetryAt = j.optLong("compRetryAt", 0L)
             c.lastServedModel = j.optString("lastServedModel", "")
             return c
         }

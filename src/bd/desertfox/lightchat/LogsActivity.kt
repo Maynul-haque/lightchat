@@ -120,6 +120,12 @@ class LogsActivity : Activity() {
         if (trace.isNotBlank()) {
             sb.append("=== TRACE (debug.log) ===").append('\n').append(trace).append("\n\n")
         }
+        // v1.4.6 item 73: the provider error-body ring — the raw 4xx/5xx text
+        // a diagnosis needs, kept even after the moment has passed.
+        val errs = TraceLog.readErrors()
+        if (errs.isNotBlank()) {
+            sb.append("=== PROVIDER ERROR BODIES (errors.log) ===").append('\n').append(errs).append("\n\n")
+        }
         synchronized(Store.logLines) {
             // v1.3.9 item 46: newest events on top (logLines appends newest
             // at the end, so the display walks it backwards).

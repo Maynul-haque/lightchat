@@ -51,10 +51,14 @@ object ChatClient {
     // v1.4.2 combo: if no first response (first delta, first thinking piece,
     // or a tool call) arrives within this window, the candidate is cancelled
     // and the combo chain moves to its next entry. One named constant, one place.
-    const val COMBO_FIRST_RESPONSE_MS = 10_000L
+    const val COMBO_FIRST_RESPONSE_MS = 30_000L
     // v1.4.2 combo: a slow first response parks the model briefly — the model
     // was slow, not broken, so it does not take the 90 s busy cooldown.
     private const val COMBO_SLOW_COOL_MS = 30_000L
+    // v1.4.6 item 72: per-provider custom/agent header sets are logged once —
+    // the same set was re-logged on every request (twice per send with
+    // compaction running).
+    private val hdrLogged = HashMap<String, String>()
     // v1.2.8 item 25: heavy reasoning "sol" models on the Responses API send
     // response.created fast, then go silent for minutes in the reasoning
     // phase; codex mode gets much wider first-chunk and idle windows so the
@@ -176,7 +180,18 @@ object ChatClient {
             }
             names.add("agent=" + agent.id)
         }
-        if (names.isNotEmpty()) Store.log("custom headers (" + p.name + "): " + names.joinToString(", "))
+        // v1.4.6 item 72: the same header set was re-logged on every request
+        // (and twice per send once compaction runs) — log once per provider,
+        // again only when the set actually changes.
+        if (names.isNotEmpty()) {
+            val joined = names.joinToString(", ")
+            synchronized(hdrLogged) {
+                if (hdrLogged[p.name] != joined) {
+                    hdrLogged[p.name] = joined
+                    Store.log("custom headers (" + p.name + "): " + joined)
+                }
+            }
+        }
         if (bytes != null) b.post(bytes.toRequestBody(JSON_TYPE)) else b.get()
         return b.build()
     }
@@ -186,14 +201,35 @@ object ChatClient {
     private const val MAX_HISTORY_MSGS = 20
     private const val MAX_HISTORY_CHARS = 32_000
 
+    // v1.4.6 item 73: the shape of the history last built on THIS thread —
+    // a provider 400 naming messages[N] gets a one-line answer of what that
+    // index held (role + content kind), without dumping any message content.
+    private val shapeTL = ThreadLocal<ArrayList<String>>()
+
+    /** "messages[4] = role user, ARRAY content (…)" for a 400 that names an
+     *  index; empty when the error names no index we can place. */
+    internal fun shapeHint(pmsg: String): String {
+        val m = Regex("messages\\[(\\d+)\\]").find(pmsg) ?: return ""
+        val idx = m.groupValues[1].toIntOrNull() ?: return ""
+        val shapes = shapeTL.get() ?: return ""
+        if (shapes.isEmpty()) return ""
+        val s = shapes.getOrNull(idx)
+            ?: return "messages[" + idx + "] — index beyond the history we sent (" + shapes.size + " messages)"
+        return "messages[" + idx + "] = " + s
+    }
+
     internal fun historyJson(system: String, history: List<Msg>, tail: JSONArray? = null,
                             vision: Boolean = true, allowPages: Boolean = true,
-                            identity: String = "", modelId: String = ""): JSONArray {
+                            identity: String = "", modelId: String = "",
+                            stringify: Boolean = false): JSONArray {
         val arr = JSONArray()
+        // v1.4.6 item 73: record what lands at each messages[] index.
+        val shapes = ArrayList<String>()
         if (system.isNotBlank()) {
             // v1.2.6 item 23: the agent client's system signature leads.
             val idBlock = AgentKit.byId(identity)?.system ?: ""
             arr.put(JSONObject().put("role", "system").put("content", idBlock + system))
+            shapes.add("role system, string content")
         }
         val kept = ArrayList<Msg>()
         for (m in history) if (m.role == "user" || m.role == "assistant") kept.add(m)
@@ -213,13 +249,33 @@ object ChatClient {
         if (trimmed) Store.log("history trimmed to " + kept.size + " messages for this request")
         for (m in kept) {
             if (m.role == "user" && m.atts.isNotEmpty()) {
-                arr.put(JSONObject().put("role", m.role).put("content",
-                    Attachments.buildContent(m, allowPages, allowPages)))
+                val nImg = m.atts.count { it.kind == "image" } +
+                    (if (allowPages) m.atts.filter { it.kind == "pdf" }.sumOf { it.pagePaths.size } else 0)
+                // v1.4.6 item 69: stringify=true sends a message that carries
+                // attachments as PLAIN TEXT instead of the OpenAI content
+                // array — for providers that reject arrays with "content
+                // must be a string". Images are dropped, a note says so.
+                if (stringify) {
+                    arr.put(JSONObject().put("role", m.role).put("content",
+                        Attachments.contentString(m, allowPages)))
+                    shapes.add("role " + m.role + ", string content (stringified; was " +
+                        m.atts.size + " attachment(s), " + nImg + " image part(s))")
+                } else {
+                    arr.put(JSONObject().put("role", m.role).put("content",
+                        Attachments.buildContent(m, allowPages, allowPages)))
+                    shapes.add("role " + m.role + ", ARRAY content (" + m.atts.size +
+                        " attachment(s), " + nImg + " image part(s))")
+                }
             } else if (m.content.isNotBlank()) {
                 arr.put(JSONObject().put("role", m.role).put("content", m.content))
+                shapes.add("role " + m.role + ", string content, " + m.content.length + " chars")
             }
         }
-        if (tail != null) for (i in 0 until tail.length()) arr.put(tail.get(i))
+        if (tail != null) for (i in 0 until tail.length()) {
+            arr.put(tail.get(i))
+            shapes.add("tail entry (tool result)")
+        }
+        shapeTL.set(shapes)
         return arr
     }
 
@@ -295,10 +351,12 @@ object ChatClient {
             // P1-4: no temperature parameter — reasoning models reject a
             // non-default temperature with HTTP 400.
             val vision = true   // v1.2.8 item 27: pages no longer gated on the vision catalog
-            val msgs = historyJson(sys, history, tail, vision, allowPages, p.agentMode, model)
             // DeepThink: one body builder so the unsupported-field retry can
             // rebuild the request without the reasoning fields.
-            fun reqBody(dropReasoning: Boolean): JSONObject {
+            // v1.4.6 item 69: stringify rebuilds the history with string-only
+            // content for the array-content rejection retry.
+            fun reqBody(dropReasoning: Boolean, stringify: Boolean = false): JSONObject {
+                val msgs = historyJson(sys, history, tail, vision, allowPages, p.agentMode, model, stringify)
                 val b = if (responses) ResponsesApi.buildBody(model, msgs)
                 else JSONObject()
                     .put("model", model)
@@ -320,6 +378,8 @@ object ChatClient {
             // reasoning field gets ONE retry without it; the stream then
             // continues normally with thinking empty. Logged, never an error.
             var dropped = false
+            // v1.4.6 item 69: spent after the ONE string-only content retry.
+            var stringified = false
             var respX: Response? = null
             // v1.4.2: arm the combo watchdog once per attempt — no first
             // response within the budget cancels THIS candidate's call only
@@ -337,7 +397,7 @@ object ChatClient {
                 watchdog?.start()
             }
             while (true) {
-                val body = reqBody(dropped)
+                val body = reqBody(dropped, stringified)
                 firstMs = STREAM_DEADLINE_MS
                 if (responses) firstMs = RESP_FIRST_MS
                 val call = http().newCall(
@@ -346,15 +406,25 @@ object ChatClient {
                 call.timeout().timeout(firstMs, TimeUnit.MILLISECONDS)
                 flag.call = call
                 val rr = call.execute()
-                if (rr.code == 400 && deepThink && !dropped) {
+                if (rr.code == 400) {
                     val eb = try { bodyText(rr, MAX_BODY) } catch (e: Exception) { "" }
+                    val pmsg = providerMsg(eb)
                     rr.close()
-                    if (Thinking.looksUnsupported(eb)) {
+                    // v1.4.6 item 73: the raw body joins the error ring buffer.
+                    TraceLog.errorBody(400, p.name, model, eb)
+                    // v1.4.6 item 69: array-content rejection — ONE retry with
+                    // a string-only history (images dropped, a note says so).
+                    if (!stringified && pmsg.contains("content must be a string", ignoreCase = true)) {
+                        stringified = true
+                        Store.log("chat 400 " + shapeHint(pmsg) + " — retrying once with string-only content (images dropped)")
+                        continue
+                    }
+                    if (deepThink && !dropped && Thinking.looksUnsupported(eb)) {
                         dropped = true
                         Store.log("chat 400 looks like an unsupported reasoning field — retrying once without it")
                         continue
                     }
-                    onError("400 — " + providerMsg(eb).ifEmpty { "HTTP 400" }, "")
+                    onError("400 — " + pmsg.ifEmpty { "HTTP 400" }, "")
                     return
                 }
                 respX = rr
@@ -476,6 +546,7 @@ object ChatClient {
                         failed = true
                         val m = err.optString("message").ifEmpty { err.optString("code", "error") }
                         Store.log("chat 200-with-error: " + m)
+                        TraceLog.errorBody(200, p.name, model, payload)
                         onError(m, sb.toString())
                         return
                     }
@@ -507,6 +578,7 @@ object ChatClient {
                         val fail = ResponsesApi.failMsg(j)
                         if (fail != null) {
                             Store.log("chat 200-with-error: " + fail)
+                            TraceLog.errorBody(200, p.name, model, payload)
                             onError(fail, sb.toString())
                             return
                         }
@@ -616,6 +688,15 @@ object ChatClient {
                 // and rate-limit (429) errors must not be sent twice.
                 val errBody = try { bodyText(r, MAX_BODY) } catch (e: Exception) { "" }
                 var msg = code.toString() + " — " + providerMsg(errBody).ifEmpty { "HTTP " + code }
+                // v1.4.6 item 73: rate-limit headers make the trace actionable.
+                val ra = r.header("retry-after")
+                if (!ra.isNullOrBlank()) {
+                    val secs = ra.trim().toLongOrNull()
+                    msg += if (secs != null) " (retry after " + secs + "s)"
+                    else " (retry-after: " + ra.take(40) + ")"
+                }
+                // v1.4.6 item 73: the raw body joins the error ring buffer.
+                TraceLog.errorBody(code, p.name, model, errBody)
                 // v1.3.20 item 61: a keyless provider's 401/403 must say what
                 // it means, not show a bare INVALID_TOKEN.
                 if (code in 401..403 && p.validKeys().isEmpty())
@@ -686,9 +767,14 @@ object ChatClient {
                              deepThink: Boolean = false,
                              onThinking: (String) -> Unit = {}): NSResult {
         val vision = true   // v1.2.8 item 27: pages no longer gated on the vision catalog
+        // v1.4.6 item 69: array-content rejection gets ONE retry with a
+        // string-only history here too (the 5xx fallback path hits it).
+        var stringified = false
+        while (true) {
+        try {
         val body = JSONObject()
             .put("model", model)
-            .put("messages", historyJson(system, history, tail, vision, allowPages, p.agentMode, model))
+            .put("messages", historyJson(system, history, tail, vision, allowPages, p.agentMode, model, stringified))
             .put("stream", false)
         if (tools != null) { body.put("tools", tools); body.put("tool_choice", "auto") }
         // DeepThink: the non-streaming fallback asks for reasoning too.
@@ -718,6 +804,17 @@ object ChatClient {
                 return NSResult(content, null, tokensOf(j), think)
             }
             throw HttpErr(code, providerMsg(bodyText(resp, MAX_BODY)).ifEmpty { "HTTP " + code })
+        }
+        } catch (he: HttpErr) {
+            if (he.status == 400 && !stringified &&
+                (he.message ?: "").contains("content must be a string", ignoreCase = true)) {
+                stringified = true
+                Store.log("chat 400 (non-streaming) " + shapeHint(he.message ?: "") +
+                    " — retrying once with string-only content (images dropped)")
+                continue
+            }
+            throw he
+        }
         }
     }
 
@@ -828,6 +925,8 @@ object ChatClient {
                             outcome = "next"
                         } else {
                             errPair = msg to partial
+                            // v1.4.6 item 73: the trace names who finally failed.
+                            TraceLog.log("net", "chat final error on " + candId + ": " + msg)
                             outcome = "fail"
                         }
                     })
