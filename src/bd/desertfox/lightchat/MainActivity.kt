@@ -171,13 +171,14 @@ internal var pendingFolderId = ""
             renderChat()
             refreshSidebar()
             TraceLog.log("app", "first render done chats=" + Store.chats.size)
-            onFirstReady(savedInstanceState)
     } catch (e: Exception) {
             TraceLog.log("app", "first render FAILED: " + e.javaClass.simpleName +
                 ": " + (e.message ?: ""))
             throw e
-            onFirstReady(savedInstanceState)
     }
+        // P0-7: exactly ONE onFirstReady on success — the in-try call above
+        // ran it a second time (new_folder stacked two dialogs; the Models
+        // handoff ran twice and quadruplicated a chat).
         onFirstReady(savedInstanceState)
     }
 
@@ -217,7 +218,8 @@ internal var pendingFolderId = ""
             val c = Store.newConversation("")
             c.providerId = pi
             c.modelId = mi
-            Store.chats.add(0, c)
+            // P0-7: newConversation() already inserts at position 0 and saves;
+            // the extra add duplicated the sidebar row for one chat object.
             Store.save()
             conv = c
             renderChat()
@@ -1663,9 +1665,12 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
     }
 
     private fun doneStream(full: String, tokens: Int, placeholder: Msg) {
-        val c = conv ?: return
+        // P0-6: clear the streaming state BEFORE the conv guard — deleting the
+        // streaming chat sets conv = null, and the old order left flag set
+        // forever (send, new chat and other chats blocked until restart).
         flag = null
         setStreamingUI(false)
+        val c = conv ?: return
         val served = ChatClient.lastServed
         if (served != null) c.lastServedModel = served
         Store.log("chat ok — " + (if (tokens > 0) tokens.toString() + " tokens" else "no token count") +
@@ -1717,9 +1722,10 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
         // onResume can retry ONCE when they come back.
         if (paused) autoRetryPending = true
         val shown = friendlyChatError(msg)
-        val c = conv ?: return
+        // P0-6: clear the streaming state BEFORE the conv guard (see doneStream).
         flag = null
         setStreamingUI(false)
+        val c = conv ?: return
         // P1-5: keep any partial reply text instead of discarding it. The
         // placeholder holds the streamed text already (P0-1 appends deltas);
         // if the error carried partial text, use that. Only a blank

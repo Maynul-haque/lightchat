@@ -71,6 +71,10 @@ internal fun MainActivity.chatMenu(c: Conversation) {
             }
             3 -> exportMenu(c)
             else -> Dialogs.confirm(this, "Delete chat", "Delete \"" + c.title.ifBlank { "(untitled)" } + "\"?", "Delete") {
+                // P0-6: deleting the chat that is streaming stops the stream
+                // first — a stream writing into a deleted conversation left
+                // the single-stream guard stuck (see doneStream/failStream).
+                if (conv === c && isStreaming()) stopStream()
                 for (mm in c.messages) Attachments.deleteAtts(mm.atts)
                 Store.chats.remove(c)
                 if (conv === c) conv = null
