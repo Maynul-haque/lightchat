@@ -125,7 +125,7 @@ jobs:
           export JDK17="$JAVA_HOME"
           export ANDROID_SDK="$HOME/android-sdk"
           export API=35
-          export KOTLINC_HOME=/tmp/kotlinc
+          export KOTLINC_HOME=/tmp/kotlinc/kotlinc
           export BUILD_TOOLS="$HOME/android-sdk/build-tools/36.0.0"
           export ANDROID_JAR="$HOME/android-sdk/platforms/android-35/android.jar"
           export JSON=/tmp/jars/json-20231013.jar
