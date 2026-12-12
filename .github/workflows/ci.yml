@@ -67,7 +67,7 @@ jobs:
             -cp "$ANDROID_JAR:$(ls /tmp/jars/*.jar | tr '\n' ':')" \
             -d /tmp/out \
             src/bd/desertfox/lightchat/*.kt \
-            build/gen/R.java \
+            $(find build/gen -name 'R.java') \
             $(ls test/jvm/*.kt | grep -v Stubs.kt)
 
       - name: Run JVM tests
