@@ -51,8 +51,15 @@ jobs:
           unzip -q /tmp/cmdtools.zip -d /tmp/cmdtools
           mv /tmp/cmdtools/cmdline-tools/* "$HOME/android-sdk/cmdline-tools/latest/"
           yes | "$HOME/android-sdk/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
-          "$HOME/android-sdk/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" > /dev/null
+          "$HOME/android-sdk/cmdline-tools/latest/bin/sdkmanager" "platforms;android-34" "build-tools;34.0.0" > /dev/null
           echo "ANDROID_JAR=$HOME/android-sdk/platforms/android-34/android.jar" >> "$GITHUB_ENV"
+
+      - name: Generate R.java
+        run: |
+          mkdir -p build/gen
+          BT=$HOME/android-sdk/build-tools/34.0.0
+          $BT/aapt2 compile --dir res -o /tmp/res.zip
+          $BT/aapt2 link -o /tmp/base.apk -I "$ANDROID_JAR" --manifest AndroidManifest.xml /tmp/res.zip --java build/gen
 
       - name: Compile
         run: |
@@ -60,6 +67,7 @@ jobs:
             -cp "$ANDROID_JAR:$(ls /tmp/jars/*.jar | tr '\n' ':')" \
             -d /tmp/out \
             src/bd/desertfox/lightchat/*.kt \
+            build/gen/R.java \
             $(ls test/jvm/*.kt | grep -v Stubs.kt)
 
       - name: Run JVM tests
