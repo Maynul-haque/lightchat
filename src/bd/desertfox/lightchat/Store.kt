@@ -311,6 +311,35 @@ object Store {
     }
 
     /** Internal: writes only the files whose P2-1 dirty flag is set. */
+    /** P0-2: the save snapshot must mirror EVERY field Msg/Conversation
+     *  persist through toJson()/from(): role, content, ts, tokens, srcs, atts,
+     *  queued, partial, thinking; id, title, providerId, modelId, createdAt,
+     *  updatedAt, folderId, pinned, compSummary, compThrough, compRetryAt,
+     *  lastServedModel, messages. The v1.4.6 hand-copy dropped thinking,
+     *  partial, compRetryAt and lastServedModel — every save wiped Show-
+     *  Thinking text, the duplicate-reply guard, compaction backoff and the
+     *  last-reply picker marker until some later save. Memory-only fields
+     *  (thinkOpen, thinkSecs) stay out. Extracted so the JVM suite can
+     *  round-trip snapshot -> toJson -> from and pin the mirror. */
+    internal fun snapshotConversation(c: Conversation): Conversation {
+        val cc = Conversation(c.id, c.title, c.providerId, c.modelId,
+            c.createdAt, c.updatedAt,
+            c.messages.map { m ->
+                val mm = Msg(m.role, m.content, m.ts, m.tokens, ArrayList(m.atts))
+                mm.srcs.addAll(m.srcs)
+                mm.queued = m.queued
+                mm.partial = m.partial
+                mm.thinking = m.thinking
+                mm
+            }.toMutableList(),
+            c.folderId, c.pinned)
+        cc.compSummary = c.compSummary
+        cc.compThrough = c.compThrough
+        cc.compRetryAt = c.compRetryAt
+        cc.lastServedModel = c.lastServedModel
+        return cc
+    }
+
     private fun flushNow() {
         val ctx: Context
         var cfgText: String? = null
@@ -339,23 +368,10 @@ object Store {
                 for (snapTry in 0 until 3) {
                     try {
                         chatSnap = chats.map { c ->
-                            // v1.3.2: the snapshot must carry EVERY persisted
-                            // field. The v1.3.1 snapshot dropped srcs (web-search
-                            // citations), queued (offline outbox) and pinned, so
-                            // any save while those were set wiped them after a
-                            // restart. Wishlist item 34 adds the comp fields.
-                            val cc = Conversation(c.id, c.title, c.providerId, c.modelId,
-                                c.createdAt, c.updatedAt,
-                                c.messages.map { m ->
-                                    val mm = Msg(m.role, m.content, m.ts, m.tokens, ArrayList(m.atts))
-                                    mm.srcs.addAll(m.srcs)
-                                    mm.queued = m.queued
-                                    mm
-                                }.toMutableList(),
-                                c.folderId, c.pinned)
-                            cc.compSummary = c.compSummary
-                            cc.compThrough = c.compThrough
-                            cc
+                            // P0-2: the snapshot must carry EVERY persisted
+                            // field — snapshotConversation() holds the mirror
+                            // list and the JVM suite round-trips it.
+                            snapshotConversation(c)
                         }
                         break
                     } catch (e: ConcurrentModificationException) {
