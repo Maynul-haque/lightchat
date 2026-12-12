@@ -344,7 +344,7 @@ object ChatClient {
         var held: StringBuilder? = if (promptMode2) StringBuilder() else null
         fun flushHeld() {
             val h = held
-            if (h != null && h.isNotEmpty()) { held = null; sb.append(h); onDelta(h.toString()) }
+            if (h != null && h.isNotEmpty()) { held = null; sb.append(h); onDelta2(h.toString()) }
             else if (h != null) held = null
         }
         try {
@@ -385,17 +385,9 @@ object ChatClient {
             // response within the budget cancels THIS candidate's call only
             // (never flag.stop, which would abort the whole message), so the
             // combo chain can move to its next entry.
-            if (watchdogMs > 0L) {
-                watchdog = Thread {
-                    try { Thread.sleep(watchdogMs) } catch (e: InterruptedException) { return@Thread }
-                    if (!firstResp.get() && !flag.stop.get()) {
-                        timedOutFlag?.set(true)
-                        try { flag.call?.cancel() } catch (e: Exception) {}
-                    }
-                }
-                watchdog?.isDaemon = true
-                watchdog?.start()
-            }
+            // P0-1: the arm/decide logic moved into armWatchdog() so the JVM
+            // suite can pin "a first response disarms the watchdog".
+            if (watchdogMs > 0L) watchdog = armWatchdog(watchdogMs, firstResp, flag, timedOutFlag)
             while (true) {
                 val body = reqBody(dropped, stringified)
                 firstMs = STREAM_DEADLINE_MS
@@ -453,14 +445,14 @@ object ChatClient {
                         if (responses) {
                             if (deepThink) {
                                 val sp = ResponsesApi.summaryText(j)
-                                if (sp.isNotEmpty()) onThinking(sp)
+                                if (sp.isNotEmpty()) onThinking2(sp)
                             }
                             val piece = ResponsesApi.completedText(j)
                             if (promptMode2 && piece.isNotEmpty()) {
                                 val pc = ToolKit.parseCall(piece)
                                 if (pc != null && onToolCalls != null) { onToolCalls(syntheticCalls(pc.first, pc.second)); return }
                             }
-                            if (piece.isNotEmpty()) { sb.append(piece); onDelta(piece) }
+                            if (piece.isNotEmpty()) { sb.append(piece); onDelta2(piece) }
                             val us2 = j.optJSONObject("usage")
                             if (us2 != null) { val t = us2.optInt("total_tokens", -1); if (t > 0) tokens = t }
                         } else {
@@ -468,7 +460,7 @@ object ChatClient {
                         val msg0 = ch?.optJSONObject(0)?.optJSONObject("message")
                         if (deepThink) {
                             val tp = Thinking.fromMessage(msg0)
-                            if (tp.isNotEmpty()) onThinking(tp)
+                            if (tp.isNotEmpty()) onThinking2(tp)
                         }
                         val tcs = msg0?.optJSONArray("tool_calls")
                         if (tcs != null && tcs.length() > 0 && onToolCalls != null) { onToolCalls(tcs); return }
@@ -478,7 +470,7 @@ object ChatClient {
                             val call = ToolKit.parseCall(piece)
                             if (call != null && onToolCalls != null) { onToolCalls(syntheticCalls(call.first, call.second)); return }
                         }
-                        if (piece.isNotEmpty()) { sb.append(piece); onDelta(piece) }
+                        if (piece.isNotEmpty()) { sb.append(piece); onDelta2(piece) }
                         val us = j.optJSONObject("usage")
                         if (us != null) { val t = us.optInt("total_tokens", -1); if (t > 0) tokens = t }
                         }
@@ -556,7 +548,7 @@ object ChatClient {
                         // events carry the thinking — never into sb.
                         if (deepThink) {
                             val rp = ResponsesApi.reasoningDeltaOf(j)
-                            if (rp.isNotEmpty()) onThinking(rp)
+                            if (rp.isNotEmpty()) onThinking2(rp)
                         }
                         val piece = ResponsesApi.deltaOf(j)
                         if (piece.isNotEmpty()) {
@@ -570,10 +562,10 @@ object ChatClient {
                                 if (lead.isNotEmpty() && !lead.startsWith("{")) {
                                     held = null
                                     sb.append(h)
-                                    onDelta(h.toString())
+                                    onDelta2(h.toString())
                                 }
                                 // else: still possibly a JSON tool call — keep holding
-                            } else { sb.append(piece); onDelta(piece) }
+                            } else { sb.append(piece); onDelta2(piece) }
                         }
                         val fail = ResponsesApi.failMsg(j)
                         if (fail != null) {
@@ -587,7 +579,7 @@ object ChatClient {
                             if (us != null) { val t = us.optInt("total_tokens", -1); if (t > 0) tokens = t }
                             if (sb.isBlank()) {
                                 val full = ResponsesApi.completedText(j)
-                                if (full.isNotEmpty()) { sb.append(full); onDelta(full) }
+                                if (full.isNotEmpty()) { sb.append(full); onDelta2(full) }
                             }
                             break@loop
                         }
@@ -620,7 +612,7 @@ object ChatClient {
                         // into onThinking only, NEVER into the answer buffer.
                         if (deepThink) {
                             val rp = Thinking.pieceFromDelta(delta)
-                            if (rp.isNotEmpty()) onThinking(rp)
+                            if (rp.isNotEmpty()) onThinking2(rp)
                         }
                         val piece = delta?.optString("content") ?: ""
                         if (piece.isNotEmpty()) {
@@ -634,10 +626,10 @@ object ChatClient {
                                 if (lead.isNotEmpty() && !lead.startsWith("{")) {
                                     held = null
                                     sb.append(h)
-                                    onDelta(h.toString())
+                                    onDelta2(h.toString())
                                 }
                                 // else: still possibly a JSON tool call — keep holding
-                            } else { sb.append(piece); onDelta(piece) }
+                            } else { sb.append(piece); onDelta2(piece) }
                         }
                     }
                     val usage = j.optJSONObject("usage")
@@ -675,7 +667,7 @@ object ChatClient {
                     }
                     held = null
                     sb.append(hEnd)
-                    onDelta(hEnd.toString())
+                    onDelta2(hEnd.toString())
                 }
                 if (sb.isBlank()) {
                     TraceLog.log("net", "stream empty — last event: " + lastEvent.take(200))
@@ -709,7 +701,7 @@ object ChatClient {
                             allowPages, deepThink = deepThink, onThinking = onThinking)
                         if (r2.calls != null && onToolCalls != null) onToolCalls(r2.calls)
                         else {
-                            if (r2.thinking.isNotEmpty()) onThinking(r2.thinking)
+                            if (r2.thinking.isNotEmpty()) onThinking2(r2.thinking)
                             onDone(r2.content, r2.tokens)
                         }
                     } catch (he: HttpErr) {
@@ -737,6 +729,26 @@ object ChatClient {
      *  retryable provider error moves on too; anything else is a hard fail
      *  for the whole message. A user stop keeps today's path — the callers
      *  discard it. Pure, so the JVM tests pin the classification. */
+    /** P0-1 seam: the combo first-response watchdog, extracted so the JVM
+     *  suite can pin its behaviour. Sleeps watchdogMs; if by then no first
+     *  response (a delta, a thinking piece, or a tool call) arrived and the
+     *  whole message was not stopped, it marks THIS attempt timed out and
+     *  cancels only this candidate's call (never flag.stop). An interrupt —
+     *  what onDelta2/onThinking2 fire on the first response — disarms it. */
+    internal fun armWatchdog(watchdogMs: Long, firstResp: java.util.concurrent.atomic.AtomicBoolean,
+                             flag: StopFlag, timedOutFlag: java.util.concurrent.atomic.AtomicBoolean?): Thread {
+        val t = Thread {
+            try { Thread.sleep(watchdogMs) } catch (e: InterruptedException) { return@Thread }
+            if (!firstResp.get() && !flag.stop.get()) {
+                timedOutFlag?.set(true)
+                try { flag.call?.cancel() } catch (e: Exception) {}
+            }
+        }
+        t.isDaemon = true
+        t.start()
+        return t
+    }
+
     internal fun comboOutcome(msg: String, timedOut: Boolean, stopped: Boolean): String = when {
         stopped -> "fail"
         timedOut -> "next"
@@ -902,7 +914,14 @@ object ChatClient {
                     },
                     onError = { msg, partial ->
                         val oc = if (combo) comboOutcome(msg, timedOut.get(), flag.stop.get()) else ""
-                        if (combo && oc == "next") {
+                        if (combo && oc == "next" && partial.isNotBlank()) {
+                            // P0-1: text already streamed into the bubble — the
+                            // chain must NOT append a second reply under it. Keep
+                            // the partial as the reply, error row below it.
+                            errPair = msg to partial
+                            TraceLog.log("net", "chat final error on " + candId + ": " + msg)
+                            outcome = "fail"
+                        } else if (combo && oc == "next") {
                             // v1.4.2: the 10 s first-response timeout counts as
                             // ONE failure outcome — the chain moves on with a
                             // short park (the model was slow, not broken), never
