@@ -13,6 +13,10 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 
+/** P0-9: one global guard shared by the combo editor and the model selector —
+ *  two Test-all runs must never overlap and overwrite each other's results. */
+@Volatile internal var comboTestAllRunning = false
+
 /** v1.0.0: the Routing screen, full FreeLLMAPI clone: six ordering strategies
  *  (priority chain, Thompson sampling, and the four score blends — balanced,
  *  fastest, reliable, smartest), the auto-failover switch, the per-provider
@@ -210,6 +214,7 @@ class RoutingActivity : Activity() {
         var stopReq = false
         fun start() {
             running = true; stopReq = false
+            comboTestAllRunning = true
             btn.text = "Stop"
             Thread {
                 var done = 0; var ready = 0; var failed = 0
@@ -219,12 +224,20 @@ class RoutingActivity : Activity() {
                     val t0 = System.currentTimeMillis()
                     val r = ChatClient.testProvider(pr, m)
                     val ms = System.currentTimeMillis() - t0
-                    Store.settings.comboResults[k] =
-                        Router.ComboResult(r.ok, r.ok && r.detail.contains("rate limited"), ms)
-                    if (!r.ok) Store.settings.comboResultDetails[k] = r.detail.take(300)
-                    else Store.settings.comboResultDetails.remove(k)
+                    val res = Router.ComboResult(r.ok, r.ok && r.detail.contains("rate limited"), ms)
+                    val det: String? = if (!r.ok) r.detail.take(300) else null
                     done++; if (r.ok) ready++ else failed++
                     runOnUiThread {
+                        // P0-9: the shared result maps are written only on the
+                        // UI thread, under the same lock the flush thread
+                        // serialises them with. The old code mutated them from
+                        // this worker while getView/reRank and the save thread
+                        // read them (ConcurrentModificationException risk).
+                        synchronized(Store.settings.comboLock) {
+                            Store.settings.comboResults[k] = res
+                            if (det != null) Store.settings.comboResultDetails[k] = det
+                            else Store.settings.comboResultDetails.remove(k)
+                        }
                         prog.text = done.toString() + "/" + queue.size + " — " + ready + " ready" +
                             (if (failed > 0) ", " + failed + " failed" else "")
                         onTick()
@@ -235,10 +248,13 @@ class RoutingActivity : Activity() {
                     Store.settings.comboTestAt = System.currentTimeMillis()
                     val live = Router.comboLiveKeys(Store.providers.filter { it.enabled }
                         .map { Triple(it.id, it.models, it.allowed) })
-                    Store.settings.comboResults.keys.retainAll(live)
-                    Store.settings.comboResultDetails.keys.retainAll(live)
+                    synchronized(Store.settings.comboLock) {
+                        Store.settings.comboResults.keys.retainAll(live)
+                        Store.settings.comboResultDetails.keys.retainAll(live)
+                    }
                     Store.save()
                     running = false; stopReq = false
+                    comboTestAllRunning = false
                     btn.text = "Test all"
                     prog.text = "Test done: " + ready + " ready, " + failed + " failed"
                     onDone()
@@ -464,6 +480,9 @@ class RoutingActivity : Activity() {
         testBtn.setOnClickListener {
             val r = run
             if (r != null && r.running) { r.stopReq = true; return@setOnClickListener }
+            // P0-9: the editor and the selector share one run guard — the old
+            // separate guards let two runs overwrite each other's prune/summary.
+            if (comboTestAllRunning) { Ui.toast(this, "A Test all is already running"); return@setOnClickListener }
             val queue = c.entries.mapNotNull { e ->
                 Store.providers.firstOrNull { it.id == e.p }?.let { it to e.m }
             }
@@ -634,6 +653,8 @@ class RoutingActivity : Activity() {
         testAllBtn.setOnClickListener {
             val r = run
             if (r != null && r.running) { r.stopReq = true; return@setOnClickListener }
+            // P0-9: shared global guard (see the editor site).
+            if (comboTestAllRunning) { Ui.toast(this, "A Test all is already running"); return@setOnClickListener }
             val queue = ArrayList(shown.map { it.p to it.m })
             if (queue.isEmpty()) { prog.text = "Nothing shown to test"; return@setOnClickListener }
             fun go() {

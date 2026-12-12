@@ -542,6 +542,10 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
      *  model is never retested per combo. Old configs load empty. */
     var comboResults: LinkedHashMap<String, Router.ComboResult> = LinkedHashMap()
     var comboResultDetails: MutableMap<String, String> = HashMap()
+    /** P0-9: one lock for the shared Test-all result maps — the UI thread
+     *  writes them (worker results posted), the flush thread serialises them
+     *  from copies. */
+    val comboLock = Any()
     /** v1.4.3: the last Test-all summary line and when it ran. */
     var comboTestSummary: String = ""
     var comboTestAt: Long = 0
@@ -589,11 +593,19 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
         .put("activeComboId", activeComboId)
         .put("combos", JSONArray().apply { for (c in combos) put(c.toJson()) })
         .put("comboResults", JSONObject().apply {
-            for ((k, r) in comboResults)
+            // P0-9: serialise copies under comboLock — the flush thread must
+            // never walk the live maps while the UI thread mutates them.
+            val resCopy: Map<String, Router.ComboResult> =
+                synchronized(comboLock) { LinkedHashMap(comboResults) }
+            val detCopy: Map<String, String> =
+                synchronized(comboLock) { HashMap(comboResultDetails) }
+            for ((k, r) in resCopy)
                 put(k, JSONObject().put("ok", r.ok).put("rl", r.rateLimited).put("ms", r.ms))
         })
         .put("comboResultDetails", JSONObject().apply {
-            for ((k, v) in comboResultDetails) put(k, v)
+            val detCopy: Map<String, String> =
+                synchronized(comboLock) { HashMap(comboResultDetails) }
+            for ((k, v) in detCopy) put(k, v)
         })
         .put("comboTestSummary", comboTestSummary)
         .put("comboTestAt", comboTestAt)
