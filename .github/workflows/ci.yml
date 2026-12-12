@@ -70,6 +70,12 @@ jobs:
             $(find build/gen -name 'R.java') \
             $(ls test/jvm/*.kt | grep -v Stubs.kt)
 
+      - name: Start mock provider server
+        run: |
+          rm -f /tmp/mockcount
+          nohup python3 test/jvm/mock.py > /tmp/mock.log 2>&1 &
+          sleep 2
+
       - name: Run JVM tests
         run: |
           CP="/tmp/out:$(ls /tmp/jars/*.jar | tr '\n' ':')/tmp/kotlinc/kotlinc/lib/kotlin-stdlib.jar:$ANDROID_JAR"
