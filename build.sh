@@ -89,7 +89,7 @@ for spec in "recyclerview:1.2.1" "core:1.3.1" "customview:1.0.0"; do
   n="${spec%%:*}"; v="${spec##*:}"
   if [ ! -e "$AX_DIR/$n.jar" ]; then
     echo "== fetch androidx $n $v =="
-    curl -fsSL -o "$AX_DIR/$n.aar" "$GM/androidx/$n/$v/$n-$v.aar" \
+    curl -fsSL -o "$AX_DIR/$n.aar" "$GM/androidx/$n/$n/$v/$n-$v.aar" \
       || { echo "MISSING TOOL: androidx $n-$v AAR (download failed; set AX_MAVEN to a reachable mirror)"; exit 1; }
     python3 - "$AX_DIR" "$n" <<'PYAX'
 import zipfile, os, sys
@@ -109,7 +109,7 @@ done
 for spec in "collection:1.0.0" "annotation:1.1.0"; do
   n="${spec%%:*}"; v="${spec##*:}"
   if [ ! -e "$AX_DIR/$n.jar" ]; then
-    curl -fsSL -o "$AX_DIR/$n.jar" "$GM/androidx/$n/$v/$n-$v.jar" \
+    curl -fsSL -o "$AX_DIR/$n.jar" "$GM/androidx/$n/$n/$v/$n-$v.jar" \
       || { echo "MISSING TOOL: androidx $n-$v jar (download failed)"; exit 1; }
   fi
 done
