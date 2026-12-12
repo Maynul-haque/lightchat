@@ -266,6 +266,21 @@ object ToolKit {
     object Calc {
         fun eval(src: String): String? {
             val s = src.replace("_", "").replace(",", "").filterNot { it.isWhitespace() }
+            // P0-5: model-controlled input — a prompt injection emitting
+            // thousands of "(" or unary signs drove the recursive parser to
+            // StackOverflowError (an Error, not caught by the tool guard).
+            // Cap the input and the nesting it can drive; the caller turns
+            // null into a tool error string.
+            if (s.length > 500) return null
+            var depth = 0; var maxDepth = 0
+            var run = 0; var maxRun = 0
+            for (ch in s) when {
+                ch == '(' -> { depth++; if (depth > maxDepth) maxDepth = depth }
+                ch == ')' -> if (depth > 0) depth--
+                ch == '-' || ch == '+' -> { run++; if (run > maxRun) maxRun = run }
+                else -> run = 0
+            }
+            if (maxDepth > 64 || maxRun > 64) return null
             val p = Parser(s)
             val v = p.parse() ?: return null
             if (!p.atEnd()) return null

@@ -37,8 +37,13 @@ object DocxWriter {
      *  so a bold phrase holding a link keeps both styles. Private: tests
      *  exercise it through build(), which is the contract that matters. */
     private fun inline(s: String, bold: Boolean, italic: Boolean,
-               out: MutableList<Seg>) {
+               out: MutableList<Seg>, depth: Int = 0) {
         if (s.isEmpty()) return
+        // P0-5: pathological input (one line with thousands of **a** segments)
+        // drove this recursion to StackOverflowError. Past the cap the rest
+        // exports as plain text — no crash, and normal documents never get
+        // anywhere near 24 levels of nesting.
+        if (depth > 24) { out.add(Seg(s, bold, italic, false)); return }
         var best: Int = -1
         var kind = 0
         val lm = LINK.matcher(s)
@@ -56,18 +61,18 @@ object DocxWriter {
         val m = when (kind) {
             1 -> lm; 2 -> cm; 3 -> bm; else -> im
         }
-        if (m.start() > 0) inline(s.substring(0, m.start()), bold, italic, out)
+        if (m.start() > 0) inline(s.substring(0, m.start()), bold, italic, out, depth + 1)
         when (kind) {
             1 -> {
                 // Link: keep the label and show the URL after it, so a .docx
                 // stays copy-paste honest without the rels/hyperlink plumbing.
-                inline(m.group(1) + " (" + m.group(2) + ")", bold, italic, out)
+                inline(m.group(1) + " (" + m.group(2) + ")", bold, italic, out, depth + 1)
             }
             2 -> out.add(Seg(m.group(1), bold, italic, true))
-            3 -> inline(m.group(1), true, italic, out)
-            else -> inline(m.group(1), bold, true, out)
+            3 -> inline(m.group(1), true, italic, out, depth + 1)
+            else -> inline(m.group(1), bold, true, out, depth + 1)
         }
-        if (m.end() < s.length) inline(s.substring(m.end()), bold, italic, out)
+        if (m.end() < s.length) inline(s.substring(m.end()), bold, italic, out, depth + 1)
     }
 
     /** A full paragraph builder: runs + optional direct formatting. */
