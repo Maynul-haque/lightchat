@@ -32,6 +32,26 @@ object OutputKit {
     // P1-36: download size cap.
     private const val DOWNLOAD_CAP = 256L * 1024 * 1024
 
+    // P2-32: disk-cache byte budget — imgcache files beyond the budget are
+    // deleted oldest-first (the cache used to grow without bound).
+    private const val IMG_CACHE_BYTES = 64L * 1024 * 1024
+
+    /** Prunes imgcache to the byte budget, oldest files first. */
+    fun pruneCache(ctx: Context) {
+        try {
+            val files = cacheDir(ctx).listFiles() ?: return
+            var total = 0L
+            for (f in files) total += f.length()
+            if (total <= IMG_CACHE_BYTES) return
+            for (f in files.sortedBy { it.lastModified() }) {
+                if (total <= IMG_CACHE_BYTES) break
+                total -= f.length()
+                f.delete()
+            }
+        } catch (e: Exception) {
+        }
+    }
+
     // ---- images ----
 
     fun cacheDir(ctx: Context): File {
@@ -68,6 +88,9 @@ object OutputKit {
             if (comma < 0) return null
             val meta = u.substring(5, comma)
             val data = u.substring(comma + 1)
+            // P2-32: the Base64 decode is capped — a multi-megabyte data:
+            // URL used to decode unbounded.
+            if (data.length > 20_000_000) return null
             val bytes = if (meta.contains("base64")) Base64.decode(data, Base64.DEFAULT)
             else data.toByteArray(Charsets.UTF_8)
             decodeSampled(bytes, maxPx)
@@ -91,15 +114,20 @@ object OutputKit {
 
     // P0-6: in-memory cache for decoded data: URLs, so a model image is
     // decoded once per session instead of on every repaint.
-    private val dataUrlCache = android.util.LruCache<String, Bitmap>(8)
+    // P2-32: byte-budgeted and keyed by URL hash — the old cache kept the
+    // megabyte-sized data: URL strings themselves as keys and evicted by
+    // count only.
+    private val dataUrlCache = object : android.util.LruCache<String, Bitmap>(48 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = Math.max(1, value.byteCount)
+    }
 
     /** Async sampled decode of a data: URL, cached per URL; cb on the UI thread. */
     fun loadDataUrl(ctx: Context, url: String, maxPx: Int, cb: (Bitmap?) -> Unit) {
-        val cached = try { dataUrlCache.get(url) } catch (e: Exception) { null }
+        val cached = try { dataUrlCache.get(md5(url)) } catch (e: Exception) { null }
         if (cached != null) { cb(cached); return }
         Thread {
             val b = fromDataUrl(url, maxPx)
-            if (b != null) try { dataUrlCache.put(url, b) } catch (e: Exception) {}
+            if (b != null) try { dataUrlCache.put(md5(url), b) } catch (e: Exception) {}
             android.os.Handler(ctx.mainLooper).post { cb(b) }
         }.start()
     }
@@ -108,6 +136,7 @@ object OutputKit {
 
     /** Load a remote image through the disk cache, decoded to about maxPx. */
     fun load(ctx: Context, url: String, maxPx: Int, cb: (Bitmap?) -> Unit) {
+        pruneCache(ctx)
         val f = cacheFile(ctx, url)
         fun deliver(b: Bitmap?) { cb(b) }
         if (f.exists() && f.length() > 0) {

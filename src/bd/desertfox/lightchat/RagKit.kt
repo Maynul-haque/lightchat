@@ -50,7 +50,9 @@ object RagKit {
 
     /** Question terms: lowercase, letters/digits only, length >= 3, no stopwords. */
     fun terms(q: String): List<String> =
-        q.lowercase().replace(Regex("[^\\p{L}\\p{Nd}]+"), " ").split(' ')
+        // P2-27: Bengali combining marks (Mn/Mc) and ZWJ/ZWNJ stay inside a
+        // word — the old strip broke every Bengali word into fragments.
+        q.lowercase().replace(Regex("[^\\p{L}\\p{Nd}\\p{Mn}\\p{Mc}\u200C\u200D]+"), " ").split(' ')
             .filter { it.length >= 3 && it !in STOP }
 
     /** Score every chunk by word overlap with [question]; return the top
@@ -64,13 +66,28 @@ object RagKit {
         for ((i, c) in lower.withIndex()) {
             var s = 0
             for (t in terms) {
+                // P2-27: word-boundary aware — "art" no longer matches
+                // inside "part". A term hit counts when neither neighbour
+                // is a word character (letter, digit, mark, ZWJ/ZWNJ).
                 var n = 0; var at = c.indexOf(t)
-                while (at >= 0) { n++; at = c.indexOf(t, at + t.length) }
+                while (at >= 0) {
+                    val before = if (at == 0) ' ' else c[at - 1]
+                    val after = if (at + t.length >= c.length) ' ' else c[at + t.length]
+                    fun w(ch: Char): Boolean = ch.isLetterOrDigit() || ch == '\u200C' || ch == '\u200D' ||
+                        Character.getType(ch).toByte() == java.lang.Character.NON_SPACING_MARK ||
+                        Character.getType(ch).toByte() == java.lang.Character.COMBINING_SPACING_MARK
+                    if (!w(before) && !w(after)) n++
+                    at = c.indexOf(t, at + t.length)
+                }
                 if (n > 0) s += n
             }
             if (s > 0) scores[i] = s
         }
-        val top = scores.entries.sortedByDescending { it.value }.take(max).map { it.key }.sorted()
+        // P2-27: deterministic tie-break — equal scores go by chunk index,
+        // not HashMap order.
+        val top = scores.entries
+            .sortedWith(compareByDescending<Map.Entry<Int, Int>> { it.value }.thenBy { it.key })
+            .take(max).map { it.key }.sorted()
         return top.map { chunks[it] }
     }
 

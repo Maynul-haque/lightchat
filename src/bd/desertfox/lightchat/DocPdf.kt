@@ -33,6 +33,9 @@ object DocPdf {
     // P1-33: page-tree node budget (a malformed tree cannot walk forever).
     private const val MAX_TREE_NODES = 20_000
     private const val MAX_CMAP_RANGE = 65536
+    // P2-25: the decoded CMap is bounded — a crafted map used to balloon
+    // the HashMap without limit.
+    private const val MAX_CMAP_ENTRIES = 100_000
 
     // ---- public entry ----
 
@@ -40,12 +43,16 @@ object DocPdf {
      *  encrypted, has no catalog/page tree, or yields no text at all. */
     fun pages(bytes: ByteArray, cap: Int): List<String>? {
         return try {
-            if (indexOf(bytes, ENCRYPT_KW, 0) >= 0) return null
             val tScan = System.currentTimeMillis()
             val objs = scanObjects(bytes)
             if (objs.isEmpty()) return null
             TraceLog.log("pdf", "scan " + objs.size + " objects in " + (System.currentTimeMillis() - tScan) + " ms")
             expandObjStm(objs, bytes)
+            // P2-25: /Encrypt only counts where the spec puts it — the
+            // trailer dict, or the catalog when the file has no trailer
+            // (xref streams). The old whole-file scan refused an unencrypted
+            // PDF whose content merely contained the word.
+            if (isEncrypted(objs, bytes)) return null
             var catNum = -1
             for ((num, o) in objs) if (RE_CAT.containsMatchIn(o.dict)) { catNum = num; break }
             if (catNum < 0) return null
@@ -73,7 +80,8 @@ object DocPdf {
      *  loaded on demand. v1.3.9 kept every object's raw stream (plus a
      *  whole-file String) alive for the whole parse, which is what blew the
      *  phone's heap on big PDFs (item 47). sOff < 0 = no stream. */
-    private class PObj(val num: Int, val dict: String, val sOff: Int, val sLen: Int)
+    private class PObj(val num: Int, val dict: String, val sOff: Int, val sLen: Int,
+                       val bodyStart: Int = -1, val dictLen: Int = 0)
 
     /** Digits [from, to) of [b] as an Int; 0 when empty or over 9 digits
      *  (same result as the old toIntOrNull() ?: 0). */
@@ -93,6 +101,8 @@ object DocPdf {
     }
 
     private val ENCRYPT_KW = "/Encrypt".toByteArray(Charsets.US_ASCII)
+    private val TRAILER_KW = "trailer".toByteArray(Charsets.US_ASCII)
+    private val STARTXREF_KW = "startxref".toByteArray(Charsets.US_ASCII)
     private val RE_CAT = Regex("/Type\\s*/Catalog([^a-zA-Z]|$)")
     private val RE_PAGE = Regex("/Type\\s*/Page([^a-zA-Z]|$)")
     private val RE_PAGES = Regex("/Type\\s*/Pages([^a-zA-Z]|$)")
@@ -187,15 +197,58 @@ object DocPdf {
                 if (dataEnd < 0) dataEnd = endObj
                 val dictLen = kw - bodyStart
                 val dict = if (dictLen > 0) String(b, bodyStart, Math.min(dictLen, MAX_DICT), Charsets.ISO_8859_1) else ""
-                if (dataEnd > dataStart) objs[h.num] = PObj(h.num, dict, dataStart, dataEnd - dataStart)
-                else objs[h.num] = PObj(h.num, dict, -1, 0)
+                if (dataEnd > dataStart) objs[h.num] = PObj(h.num, dict, dataStart, dataEnd - dataStart, bodyStart, dictLen)
+                else objs[h.num] = PObj(h.num, dict, -1, 0, bodyStart, dictLen)
             } else {
                 val dictLen = endObj - bodyStart
                 val dict = if (dictLen > 0) String(b, bodyStart, Math.min(dictLen, MAX_DICT), Charsets.ISO_8859_1) else ""
-                objs[h.num] = PObj(h.num, dict, -1, 0)
+                objs[h.num] = PObj(h.num, dict, -1, 0, bodyStart, dictLen)
             }
         }
         return objs
+    }
+
+    /** P2-25: encryption is read from the trailer dict (or the catalog
+     *  when the file has no trailer dict), never from any occurrence of
+     *  the word in the file. */
+    private fun isEncrypted(objs: HashMap<Int, PObj>, bytes: ByteArray): Boolean {
+        val tail = Math.max(0, bytes.size - 4096)
+        var i = bytes.size - STARTXREF_KW.size
+        while (i >= tail) {
+            if (matches(bytes, i, STARTXREF_KW)) {
+                // A trailer dict, when present, sits just before startxref.
+                var j = i
+                val floor = Math.max(tail, i - 2048)
+                while (j >= floor) {
+                    if (matches(bytes, j, TRAILER_KW)) {
+                        return findAscii(bytes, ENCRYPT_KW, j,
+                            Math.min(bytes.size, j + 2048)) >= 0
+                    }
+                    j--
+                }
+                break // xref-stream file: no trailer dict
+            }
+            i--
+        }
+        for (o in objs.values) if (RE_CAT.containsMatchIn(o.dict))
+            return o.dict.contains("/Encrypt")
+        return false
+    }
+
+    private fun matches(b: ByteArray, at: Int, kw: ByteArray): Boolean {
+        if (at < 0 || at + kw.size > b.size) return false
+        for (k in kw.indices) if (b[at + k] != kw[k]) return false
+        return true
+    }
+
+    /** P2-25: the uncapped dict text of an object whose stored dict hit the
+     *  64 KB scan cap — a huge /Kids array used to be silently cut off
+     *  (capped at 1 MB here, far beyond any real Kids array). */
+    private fun fullDict(bytes: ByteArray, o: PObj): String {
+        if (o.bodyStart < 0 || o.dictLen <= 0) return o.dict
+        val len = Math.min(o.dictLen, 1 shl 20)
+        if (o.bodyStart + len > bytes.size) return o.dict
+        return String(bytes, o.bodyStart, len, Charsets.ISO_8859_1)
     }
 
     /** Objects can live compressed inside an /ObjStm; the header gives
@@ -246,12 +299,21 @@ object DocPdf {
         if (visited.size > MAX_TREE_NODES) return
         val o = objs[num] ?: return
         val d = o.dict
+        // P2-25: /Type is optional in the page tree — a node carrying
+        // /Kids+/Count is a Pages node even without it, one carrying
+        // /Contents is a Page. The structural fallback only fires when the
+        // /Type match does not, so well-formed PDFs are untouched.
+        val typedPages = RE_PAGES.containsMatchIn(d)
+        val typedPage = !typedPages && RE_PAGE.containsMatchIn(d)
+        val untypedPages = !typedPages && !typedPage && d.contains("/Kids") && d.contains("/Count")
+        val untypedPage = !typedPages && !typedPage && !untypedPages && d.contains("/Contents")
         when {
-            RE_PAGES.containsMatchIn(d) -> {
-                val res = resText(objs, d, inheritedRes)
-                for (k in refList(d, "Kids")) walk(objs, bytes, k, res, out, depth + 1, budget, fontCache, visited)
+            typedPages || untypedPages -> {
+                val dFull = if (o.dictLen > MAX_DICT) fullDict(bytes, o) else d
+                val res = resText(objs, dFull, inheritedRes)
+                for (k in refList(dFull, "Kids")) walk(objs, bytes, k, res, out, depth + 1, budget, fontCache, visited)
             }
-            RE_PAGE.containsMatchIn(d) -> {
+            typedPage || untypedPage -> {
                 val res = resText(objs, d, inheritedRes)
                 out.add(pageText(objs, bytes, d, res, budget, fontCache))
                 if (out.size % 128 == 0) TraceLog.log("pdf", "page " + out.size)
@@ -285,9 +347,15 @@ object DocPdf {
             if (budget[0] <= 0) break
             val c = objs[ref] ?: continue
             val raw = slice(bytes, c) ?: continue
-            val content: ByteArray? = if (c.dict.contains("/FlateDecode")) inflate(raw)
-            else if (raw.size >= 2 && raw[0] == 'B'.code.toByte() && raw[1] == 'T'.code.toByte()) raw
-            else null
+            // P2-25: an uncompressed content stream is content whether or
+            // not it opens with BT — the old check dropped valid streams.
+            // Real image filters still stay out (they are not text).
+            val content: ByteArray? = when {
+                c.dict.contains("/FlateDecode") -> inflate(raw)
+                c.dict.contains("/DCTDecode") || c.dict.contains("/JPXDecode") ||
+                    c.dict.contains("/JBIG2Decode") || c.dict.contains("/CCITTFaxDecode") -> null
+                else -> raw
+            }
             if (content != null) {
                 val before = sb.length
                 sb.append(interpret(String(content, Charsets.ISO_8859_1), fonts, budget))
@@ -444,6 +512,7 @@ object DocPdf {
             val end = text.indexOf("endbfchar", i)
             val seg = text.substring(i, if (end < 0) text.length else end)
             for (m in Regex("<([0-9A-Fa-f]+)>\\s*<([0-9A-Fa-f]+)>").findAll(seg)) {
+                if (map.size >= MAX_CMAP_ENTRIES) return map
                 val src = hexInt(m.groupValues[1])
                 val dst = utf16be(m.groupValues[2])
                 if (src != null && dst.isNotEmpty()) map[src] = dst
@@ -456,6 +525,7 @@ object DocPdf {
             val seg = text.substring(i, if (end < 0) text.length else end)
             // <lo> <hi> <dstStart>
             for (m in Regex("<([0-9A-Fa-f]+)>\\s*<([0-9A-Fa-f]+)>\\s*<([0-9A-Fa-f]+)>").findAll(seg)) {
+                if (map.size >= MAX_CMAP_ENTRIES) return map
                 val lo = hexInt(m.groupValues[1]) ?: continue
                 val hi = hexInt(m.groupValues[2]) ?: continue
                 val dstHex = m.groupValues[3]
@@ -467,6 +537,7 @@ object DocPdf {
             }
             // <lo> <hi> [<d1> <d2> ...]
             for (m in Regex("<([0-9A-Fa-f]+)>\\s*<([0-9A-Fa-f]+)>\\s*\\[([^\\]]*)\\]").findAll(seg)) {
+                if (map.size >= MAX_CMAP_ENTRIES) return map
                 val lo = hexInt(m.groupValues[1]) ?: continue
                 val hi = hexInt(m.groupValues[2]) ?: continue
                 if (hi - lo >= MAX_CMAP_RANGE) continue
@@ -575,6 +646,18 @@ object DocPdf {
                     s.substring(i, j).toFloatOrNull()?.let { ops.add(it) }
                     i = j
                 }
+                c == '\'' || c == '"' -> {
+                    // P2-25: ' and " are real text operators — the lexer used
+                    // to drop the character entirely, so the string after it
+                    // was never shown. Both show their top operand and move
+                    // to the next line (" also carries spacing operands).
+                    i++
+                    val b2 = strAt(ops, 0)
+                    tm[5] -= tl
+                    newline()
+                    show(b2)
+                    ops.clear()
+                }
                 c.isLetter() -> {
                     var j = i
                     while (j < n && !isDelim(s[j])) j++
@@ -613,8 +696,6 @@ object DocPdf {
                         }
                         "TL" -> { numAt(ops, 0)?.let { tl = it } }
                         "T*" -> { tm[5] -= tl; newline() }
-                        "'" -> { val b = strAt(ops, 0); tm[5] -= tl; newline(); show(b) }
-                        "\"" -> { val b = strAt(ops, 0); tm[5] -= tl; newline(); show(b) }
                         "Tj" -> show(strAt(ops, 0))
                         "TJ" -> {
                             val arr = arrAt(ops, 0)

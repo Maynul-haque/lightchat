@@ -21,7 +21,16 @@ object EdgeToEdge {
             if (v.paddingTop != top || v.paddingBottom != bottom) {
                 v.setPadding(v.paddingLeft, top, v.paddingRight, bottom)
             }
-            insets
+            // P2-36: the applied insets are CONSUMED before they are
+            // returned — on some OEM builds every view in the chain receives
+            // the listener, and an unconsumed inset let a nested fit() pad a
+            // second time.
+            val out = WindowInsets.Builder(insets)
+            out.setInsets(WindowInsets.Type.systemBars(),
+                android.graphics.Insets.of(0, 0, 0, 0))
+            out.setInsets(WindowInsets.Type.ime(),
+                android.graphics.Insets.of(0, 0, 0, 0))
+            out.build()
         }
         root.requestApplyInsets()
     }

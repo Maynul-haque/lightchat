@@ -25,6 +25,9 @@ object TraceLog {
     private const val FILE = "debug.log"
     private const val CRASH_FILE = "crash.log"
     private const val MAX_BYTES = 200L * 1024
+    // P2-31: crash.log is capped like debug.log — it used to grow without
+    // bound.
+    private const val CRASH_MAX = 100L * 1024
     private const val READ_CAP = 12000
     private var appCtx: Context? = null
     private val lock = Any()
@@ -60,8 +63,26 @@ object TraceLog {
             val ctx = appCtx ?: return ""
             val f = File(ctx.filesDir, FILE)
             if (!f.exists()) return ""
-            val t = f.readText()
-            if (t.length > READ_CAP) t.substring(t.length - READ_CAP) else t
+            // P2-31: read from EOF backwards instead of loading the whole
+            // file into RAM.
+            val len = f.length()
+            if (len <= READ_CAP) return f.readText()
+            val start = (len - READ_CAP).toInt()
+            java.io.RandomAccessFile(f, "r").use { raf ->
+                raf.seek(start.toLong())
+                val bytes = ByteArray(READ_CAP)
+                var off = 0
+                while (off < READ_CAP) {
+                    val n = raf.read(bytes, off, READ_CAP - off)
+                    if (n < 0) break
+                    off += n
+                }
+                var s = String(bytes, 0, off, Charsets.UTF_8)
+                // drop the partial first line
+                val nl = s.indexOf('\n')
+                if (nl >= 0) s = s.substring(nl + 1)
+                s
+            }
         } catch (e: Exception) {
             ""
         }
@@ -80,12 +101,26 @@ object TraceLog {
     private const val ERR_MAX = 20
     private val errLock = Any()
 
+    /** P2-31: anything that looks like a credential is masked before an
+     *  error body reaches errors.log — sk- style keys, Bearer tokens, and
+     *  any configured key substring. Status/provider/model stay for debug. */
+    internal fun redact(s: String): String {
+        var r = s.replace(Regex("sk-[A-Za-z0-9_\\-]{8,}"), "sk-[redacted]")
+        r = r.replace(Regex("Bearer\\s+[A-Za-z0-9._\\-]{8,}"), "Bearer [redacted]")
+        try {
+            for (p in Store.providers) for (k in p.validKeys())
+                if (k.length >= 8) r = r.replace(k, "[redacted]")
+        } catch (e: Exception) {
+        }
+        return r
+    }
+
     /** Record a provider error body (first ~500 chars, whitespace flattened).
      *  Provider error text only — never API keys or message content. */
     fun errorBody(code: Int, provider: String, model: String, body: String) {
         if (body.isBlank()) return
         val line = ts() + " | HTTP " + code + " | " + provider + " / " + model + " | " +
-            body.replace(Regex("\\s+"), " ").trim().take(500)
+            redact(body.replace(Regex("\\s+"), " ").trim()).take(500)
         synchronized(errLock) {
             try {
                 val ctx = appCtx ?: return
@@ -136,8 +171,12 @@ object TraceLog {
                         val ctx = appCtx
                         if (ctx != null) {
                             File(ctx.filesDir, FILE).appendText(trace + "\n")
-                            File(ctx.filesDir, CRASH_FILE)
-                                .appendText("\n==== " + ts() + " ====\n" + trace)
+                            val cf = File(ctx.filesDir, CRASH_FILE)
+                            if (cf.exists() && cf.length() > CRASH_MAX) {
+                                val t = cf.readText()
+                                cf.writeText(t.substring(t.length / 2))
+                            }
+                            cf.appendText("\n==== " + ts() + " ====\n" + trace)
                         }
                     } catch (ignored: Exception) {
                     }

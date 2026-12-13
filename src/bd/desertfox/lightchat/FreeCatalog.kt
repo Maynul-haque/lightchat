@@ -13,7 +13,10 @@ object FreeCatalog {
         Entry("Cerebras", "https://api.cerebras.ai/v1", "cloud.cerebras.ai", "very fast free tier, no card"),
         Entry("Mistral", "https://api.mistral.ai/v1", "console.mistral.ai/api-keys", "free experiment tier"),
         Entry("Cohere", "https://api.cohere.ai/compatibility/v1", "dashboard.cohere.com/api-keys", "trial key, no card"),
-        Entry("Google Gemini", "https://generativelanguage.googleapis.com/v1beta", "aistudio.google.com/apikey", "free tier with daily limits"),
+        // P2-35: the OpenAI-compatible surface is /v1beta/openai — the old
+        // /v1beta base hit the native REST API, so OpenAI-format calls
+        // (models, chat/completions) missed. Verified live Dec 2026.
+        Entry("Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", "aistudio.google.com/apikey", "free tier with daily limits"),
         Entry("SiliconFlow", "https://api.siliconflow.com/v1", "cloud.siliconflow.com", "free Qwen/DeepSeek models"),
         Entry("ModelScope", "https://api-inference.modelscope.cn/v1", "modelscope.cn", "2,000 free calls/day"),
         Entry("LLM7", "https://api.llm7.io/v1", "llm7.io", "free community endpoint - no key needed"),

@@ -30,9 +30,13 @@ object CatalogCore {
             val m = ma.optJSONObject(i) ?: continue
             if (!m.optBoolean("enabled", true)) continue
             val mod = m.optString("modality", "text")
-            if (mod.isNotBlank() && mod != "text") continue
+            // P2-37: the modality match is case-insensitive — "TEXT" used to
+            // drop the row.
+            if (mod.isNotBlank() && !mod.equals("text", ignoreCase = true)) continue
             val pid = m.optString("platform")
             if (pid.isBlank()) continue
+            // P2-37: blank-modelId rows are dropped at parse.
+            if (m.optString("modelId").isBlank()) continue
             out.add(Entry(pid, names[pid] ?: pid, m.optString("modelId"),
                 if (m.isNull("contextWindow")) 0L else m.optLong("contextWindow"),
                 m.optBoolean("supportsVision", false), m.optBoolean("supportsTools", false)))

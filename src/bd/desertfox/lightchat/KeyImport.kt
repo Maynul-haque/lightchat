@@ -55,7 +55,10 @@ object KeyImport {
         if (root != null) root.optJSONArray("models")?.let { rosterFrom(it) }
         for (i in 0 until arr.length()) {
             val r = arr.optJSONObject(i) ?: continue
-            val key = r.optString("apiKey", r.optString("key", r.optString("token", "")))
+            // P2-28: optString's fallback is ignored when the field is
+            // present-but-empty — the first NON-BLANK of the three names wins.
+            val key = sequenceOf(r.optString("apiKey", ""), r.optString("key", ""),
+                r.optString("token", "")).firstOrNull { it.isNotBlank() } ?: ""
             if (key.isBlank()) continue
             val plat = r.optString("platform", r.optString("name", r.optString("label", "")))
             var baseUrl = r.optString("baseUrl", r.optString("endpoint", r.optString("base", "")))

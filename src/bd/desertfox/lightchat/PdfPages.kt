@@ -33,6 +33,8 @@ object PdfPages {
     fun render(pdfFile: File, attId: String, outDir: File,
                pages: List<Int>? = null): Pair<Int, List<String>> {
         val out = ArrayList<String>()
+        // P2-33: pages that failed to render are reported, not hidden.
+        val failed = ArrayList<Int>()
         var total = 0
         try {
             ParcelFileDescriptor.open(pdfFile, ParcelFileDescriptor.MODE_READ_ONLY).use { pfd ->
@@ -45,26 +47,35 @@ object PdfPages {
                     // multi-page payload inside normal request limits.
                     val dim = if (list.size > 8) 1216f else MAX_DIM.toFloat()
                     for (p in list) {
-                        r.openPage(p - 1).use { pg ->
-                            val w = pg.width
-                            val h = pg.height
-                            val m = Math.max(w, h)
-                            val scale = if (m <= dim / 2) 2f else dim / m
-                            val bw = Math.max(1, (w * scale).toInt())
-                            val bh = Math.max(1, (h * scale).toInt())
-                            // P2-6: the bitmap is recycled in a finally so a
-                            // render/compress failure mid-list cannot leak one
-                            // ARGB_8888 page per failed attempt.
-                            val bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
-                            try {
-                                Canvas(bmp).drawColor(Color.WHITE)
-                                pg.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                        // P2-33: one failed page no longer deletes the pages
+                        // that rendered fine — it is skipped and reported,
+                        // and a compress failure counts as a page failure.
+                        try {
+                            r.openPage(p - 1).use { pg ->
+                                val w = pg.width
+                                val h = pg.height
+                                val m = Math.max(w, h)
+                                val scale = if (m <= dim / 2) 2f else dim / m
+                                val bw = Math.max(1, (w * scale).toInt())
+                                val bh = Math.max(1, (h * scale).toInt())
+                                // P2-6: the bitmap is recycled in a finally so a
+                                // render/compress failure mid-list cannot leak one
+                                // ARGB_8888 page per failed attempt.
+                                val bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
                                 val f = File(outDir, attId + "_p" + p + ".jpg")
-                                FileOutputStream(f).use { bmp.compress(Bitmap.CompressFormat.JPEG, 80, it) }
-                                out.add(f.name)
-                            } finally {
-                                bmp.recycle()
+                                var ok = false
+                                try {
+                                    Canvas(bmp).drawColor(Color.WHITE)
+                                    pg.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                                    FileOutputStream(f).use { ok = bmp.compress(Bitmap.CompressFormat.JPEG, 80, it) }
+                                } finally {
+                                    bmp.recycle()
+                                }
+                                if (ok) out.add(f.name) else failed.add(p)
                             }
+                        } catch (pe: Exception) {
+                            failed.add(p)
+                            Store.log("pdf page " + p + " failed: " + (pe.message ?: pe.javaClass.simpleName))
                         }
                     }
                 }
@@ -77,7 +88,8 @@ object PdfPages {
         // v1.2.6 item 20: the log now shows whether page images were made —
         // "attach extract failed" alone said nothing about the page fallback.
         Store.log("pdf pages: rendered " + out.size + "/" + total + " pages for " + pdfFile.name +
-            (if (pages != null) " (question-selected)" else ""))
+            (if (pages != null) " (question-selected)" else "") +
+            (if (failed.isNotEmpty()) " - failed pages: " + failed else ""))
         return Pair(total, out)
     }
 }

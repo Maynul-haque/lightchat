@@ -215,7 +215,20 @@ object Attachments {
             val q = Settings.imageQualityParams(Store.settings.imageQuality)
             if (q != null) {
                 val bytes = f.readBytes()
-                downscaleBytesToJpeg(bytes, f, q.first, q.second)
+                // P2-26: downscale to a temp file and replace the original
+                // only on verified success — a failed or partial write used
+                // to destroy the camera photo in place.
+                val tmp = File(dir(ctx), id + ".jpg.tmp")
+                try {
+                    if (downscaleBytesToJpeg(bytes, tmp, q.first, q.second)) {
+                        if (!tmp.renameTo(f)) {
+                            f.writeBytes(tmp.readBytes())
+                            tmp.delete()
+                        }
+                    }
+                } finally {
+                    tmp.delete()
+                }
             }
         } catch (e: Exception) {
             Store.log("camera normalize failed: " + e.message)
@@ -548,6 +561,12 @@ object Attachments {
         // the old code let them sit for the whole process lifetime.
         segCache.remove(a.id)
         try { File(homeDir(), a.path).delete() } catch (e: Exception) {}
+        // P2-26: a PDF attachment's rendered page images and the base64
+        // cache entries keyed on them used to stay behind forever.
+        for (pg in a.pagePaths) {
+            b64Cache.remove(pg)
+            try { (if (File(pg).isAbsolute) File(pg) else File(homeDir(), pg)).delete() } catch (e: Exception) {}
+        }
     }
 
     fun deleteAtts(list: List<Att>) {

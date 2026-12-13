@@ -23,7 +23,9 @@ class GlobeIcon(context: Context) : View(context) {
         val r = minOf(w, h) * 0.28f
         p.style = Paint.Style.STROKE
         p.strokeWidth = r * 0.16f
-        p.color = if (on) 0xFF212121.toInt() else Ui.DIM
+        // P2-36: the "on" colour was hardcoded near-black — invisible on
+        // the dark theme. Theme text colour now.
+        p.color = if (on) Ui.TEXT else Ui.DIM
         canvas.drawCircle(cx, cy, r, p)
         canvas.save()
         canvas.scale(0.45f, 1f, cx, cy)

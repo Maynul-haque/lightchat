@@ -57,7 +57,11 @@ object MemKit {
                 val idx = out.indexOf(OPEN_FULL)
                 if (idx < 0) break
                 val end = out.indexOf("]]", idx)
-                if (end < 0) { out = out.substring(0, idx); break }
+                // P2-29: an unterminated marker stays literal text — the
+                // old code cut the rest of the line. A marker spanning two
+                // lines is likewise left alone (both halves stay literal),
+                // nothing is lost.
+                if (end < 0) break
                 val mem = out.substring(idx + OPEN_FULL.length, end).trim()
                 out = out.substring(0, idx) + out.substring(end + 2)
                 if (mem.isNotEmpty() && seen.size < MAX_PER_REPLY && seen.add(mem)) fresh.add(mem)

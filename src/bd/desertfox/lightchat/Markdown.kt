@@ -37,12 +37,19 @@ object Markdown {
         return t.startsWith("|") && t.contains("-") && TABLE_SEP.matches(t)
     }
 
+    /** P2-34: the separator row with or without a leading pipe. */
+    private fun isTableSepLoose(l: String): Boolean {
+        val t = l.trim()
+        if (!t.contains('-')) return false
+        return TABLE_SEP.matches(if (t.startsWith("|")) t else "|$t")
+    }
+
     private fun parseTable(lines: List<String>): List<List<String>>? {
-        val sepIdx = lines.indexOfFirst { isTableSep(it) }
+        val sepIdx = lines.indexOfFirst { isTableSep(it) || isTableSepLoose(it) }
         if (sepIdx != 0 && sepIdx != 1) return null
         val rows = ArrayList<List<String>>()
         for (l in lines) {
-            if (isTableSep(l)) continue
+            if (isTableSep(l) || isTableSepLoose(l)) continue
             val cells = l.trim().trimEnd('|').removePrefix("|").split("|").map { it.trim() }
             if (cells.isNotEmpty()) rows.add(cells)
         }
@@ -78,9 +85,14 @@ object Markdown {
                 out.add(Block(null, Code(lang, code.toString().trimEnd('\n'))))
                 continue
             }
-            if (t.startsWith("|")) {
+            // P2-34: the first row may omit the leading pipe — the
+            // separator row below it still identifies the table.
+            val unPiped = !t.startsWith("|") && t.contains('|') &&
+                i + 1 < lines.size && isTableSepLoose(lines[i + 1])
+            if (t.startsWith("|") || unPiped) {
                 var j = i
-                while (j < lines.size && lines[j].trim().startsWith("|")) j++
+                if (unPiped) while (j < lines.size && lines[j].trim().contains("|")) j++
+                else while (j < lines.size && lines[j].trim().startsWith("|")) j++
                 val tbl = parseTable(lines.subList(i, j))
                 if (tbl != null) {
                     flush()
@@ -110,7 +122,12 @@ object Markdown {
         return out
     }
 
-    private val INLINE = Regex("(\\*\\*(.+?)\\*\\*)|(\\*([^*]+)\\*)|(`([^`]+)`)|(https?://[^\\s)\\]>]+)")
+    // P2-34: internal so the JVM tests can pin it; groups 7/8/9 are the
+    // [text](url) link form, group 10 the bare URL.
+    internal val INLINE = Regex("(\\*\\*(.+?)\\*\\*)|(\\*([^*]+)\\*)|(`([^`]+)`)|(\\[([^\\]\\n]*)\\]\\(([^)\\s]+)\\))|(https?://[^\\s)\\]>]+)")
+    // P2-34: inline parsing is bounded per line — a megabyte single line
+    // used to run the regex over the whole line on every streaming repaint.
+    private const val INLINE_MAX = 50_000
 
     fun render(src: String, ctx: Context, accent: Int, codeBg: Int): CharSequence {
         val b = SpannableStringBuilder()
@@ -140,14 +157,20 @@ object Markdown {
             }
             val start = b.length
             var idx = 0
-            for (m in INLINE.findAll(line)) {
+            // P2-34: only the first INLINE_MAX chars are inline-scanned; the
+            // rest of the line renders as plain text (the tail append below
+            // covers it).
+            val scan = if (line.length > INLINE_MAX) line.substring(0, INLINE_MAX) else line
+            for (m in INLINE.findAll(scan)) {
                 val r = m.range
                 if (r.first > idx) b.append(line.substring(idx, r.first))
                 val s = b.length
                 val inner = m.groups[2]?.value
                 val ital = m.groups[4]?.value
                 val code = m.groups[6]?.value
-                val url = m.groups[7]?.value
+                val linkTxt = m.groups[8]?.value
+                val linkUrl = m.groups[9]?.value
+                val url = m.groups[10]?.value
                 when {
                     inner != null -> { b.append(inner); b.setSpan(StyleSpan(Typeface.BOLD), s, b.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
                     ital != null -> { b.append(ital); b.setSpan(StyleSpan(Typeface.ITALIC), s, b.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE) }
@@ -155,6 +178,11 @@ object Markdown {
                         b.append(code)
                         b.setSpan(TypefaceSpan("monospace"), s, b.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                         b.setSpan(BackgroundColorSpan(codeBg), s, b.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    }
+                    linkUrl != null -> {
+                        // P2-34: [text](url) renders as a tappable link.
+                        b.append(linkTxt ?: "")
+                        b.setSpan(URLSpan(linkUrl), s, b.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                     }
                     url != null -> {
                         b.append(url)
