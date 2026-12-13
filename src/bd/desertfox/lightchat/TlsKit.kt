@@ -88,28 +88,68 @@ object TlsKit {
     }
 
     /** SHA-256 of the cert's DER encoding — shown on the Server screen so a
-     *  client can pin it without pulling the PEM off the phone. */
-    fun fingerprint(): String = cache?.fingerprint ?: ensure()?.fingerprint ?: ""
+     *  client can pin it without pulling the PEM off the phone.
+     *  P1-6: cache-only — this must never kick the seconds-long RSA keygen
+     *  on the calling (UI) thread; callers use warmAsync() to generate. */
+    fun fingerprint(): String = cache?.fingerprint ?: ""
 
-    private fun selfSign(kp: KeyPair): X509Certificate {
+    @Volatile private var warming = false
+
+    /** P1-6: generate/warm the cert material OFF the caller's thread and run
+     *  onReady afterwards (already-cached material calls it immediately).
+     *  A refresh() that finds no cached fingerprint kicks one of these and
+     *  shows "generating" until it lands. */
+    fun warmAsync(onReady: (() -> Unit)? = null) {
+        if (cache != null) { onReady?.invoke(); return }
+        synchronized(this) { if (warming) return; warming = true }
+        Thread {
+            try { ensure() } finally {
+                warming = false
+                onReady?.invoke()
+            }
+        }.apply { isDaemon = true; name = "tls-warm" }.start()
+    }
+
+    /** P1-6: internal so the JVM suite can parse the REAL output of this
+     *  function with the JDK's X.509 parser. */
+    internal fun selfSign(kp: KeyPair): X509Certificate {
         val pub = kp.public as java.security.interfaces.RSAPublicKey
         val now = Calendar.getInstance()
         val then = (now.clone() as Calendar).apply { add(Calendar.YEAR, 10) }
         val serial = BigInteger(63, SecureRandom())
+        // P1-6 root cause: an AlgorithmIdentifier is a SEQUENCE of an OID
+        // (as a full TLV, tag 0x06) and NULL. The old code put the raw OID
+        // VALUE bytes where a TLV belongs, so every generated cert failed to
+        // parse and LAN TLS never started (fail-closed, feature simply dead).
+        val algId = { d: String -> seq(tlv(0x06, oid(d)), NULLS) }
         val spki = seq(
-            seq(oid("1.2.840.113549.1.1.1"), NULLS),
+            algId("1.2.840.113549.1.1.1"),
             bitstring(seq(intOf(pub.modulus), intOf(pub.publicExponent))))
+        // P1-6: modern clients also want a SAN and a serverAuth EKU on a
+        // server cert — add both (SAN: localhost + the current LAN IP; EKU:
+        // id-kp-serverAuth). Extensions ride in [3] EXPLICIT after SPKI.
+        val names = ArrayList<ByteArray>()
+        names.add(tlv(0x82, "localhost".toByteArray(Charsets.US_ASCII)))
+        try {
+            val ip = LanServer.lanIp().split(".")
+            if (ip.size == 4 && ip.all { (it.toIntOrNull() ?: -1) in 0..255 })
+                names.add(tlv(0x87, ip.map { it.toInt().toByte() }.toByteArray()))
+        } catch (e: Exception) {}
+        val exts = seq(
+            ext("2.5.29.17", seq(*names.toTypedArray())),
+            ext("2.5.29.37", seq(tlv(0x06, oid("1.3.6.1.5.5.7.3.1")))))
         val tbs = seq(
             tlv(0xA0, intOf(BigInteger.valueOf(2))),      // [0] EXPLICIT version v3
             intOf(serial),
-            seq(oid("1.2.840.113549.1.1.11"), NULLS),     // sha256WithRSAEncryption
+            algId("1.2.840.113549.1.1.11"),               // sha256WithRSAEncryption
             name(),
             seq(utc(now), utc(then)),
             name(),
-            spki)
+            spki,
+            tlv(0xA3, exts))
         val sig = Signature.getInstance("SHA256withRSA")
             .apply { initSign(kp.private); update(tbs) }.sign()
-        val der = seq(tbs, seq(oid("1.2.840.113549.1.1.11"), NULLS), bitstring(sig))
+        val der = seq(tbs, algId("1.2.840.113549.1.1.11"), bitstring(sig))
         return CertificateFactory.getInstance("X.509")
             .generateCertificate(der.inputStream()) as X509Certificate
     }
@@ -127,6 +167,10 @@ object TlsKit {
         tlv(0x30, parts.reduce { a, b -> a + b })
     private fun intOf(v: BigInteger): ByteArray = tlv(0x02, v.toByteArray())
     private fun bitstring(b: ByteArray): ByteArray = tlv(0x03, byteArrayOf(0) + b)
+    /** P1-6: one X.509 Extension — OID TLV + OCTET STRING wrapping the value. */
+    private fun ext(oidDotted: String, value: ByteArray): ByteArray =
+        seq(tlv(0x06, oid(oidDotted)), tlv(0x04, value))
+
     private fun oid(dotted: String): ByteArray {
         val parts = dotted.split(".").map { it.toInt() }
         val out = ArrayList<Byte>()
@@ -148,7 +192,8 @@ object TlsKit {
     private fun utc(c: Calendar): ByteArray {
         val f = java.text.SimpleDateFormat("yyMMddHHmmss", java.util.Locale.US)
         f.timeZone = java.util.TimeZone.getTimeZone("GMT")
-        return tlv(0x17, f.format(c.time).toByteArray(Charsets.US_ASCII))
+        // P1-6: UTCTime needs the mandatory trailing Z (GMT is already set).
+        return tlv(0x17, (f.format(c.time) + "Z").toByteArray(Charsets.US_ASCII))
     }
 
     private fun pem(label: String, der: ByteArray): String {

@@ -55,14 +55,21 @@ fun main() {
     KeyVault.forceImpl(fake)
 
     // P0-3: TLS failure leaves the server stopped, error visible on the screen.
+    // P1-6: TLS bring-up is now OFF the caller's thread (the RSA keygen must
+    // never run on the UI thread), so these asserts wait — bounded — for the
+    // async outcome instead of racing it.
     LanServer.port = 39413
     Store.settings.unifiedKey = "lc-test-key-for-start"
     Store.settings.serverTls = true
     LanServer.start()
+    var waited = 0
+    while (LanServer.tlsStarting && waited < 5000) { Thread.sleep(50); waited += 50 }
     check("p0-3a tls failure -> server NOT running", !LanServer.isRunning())
     check("p0-3b tls failure -> visible error", LanServer.lastError?.contains("TLS") == true)
     Store.settings.serverTls = false
     LanServer.start()
+    waited = 0
+    while (!LanServer.isRunning() && waited < 5000) { Thread.sleep(50); waited += 50 }
     check("p0-3c plain HTTP still starts when TLS off", LanServer.isRunning())
     check("p0-3d success clears the error", LanServer.lastError == null)
     LanServer.stop()

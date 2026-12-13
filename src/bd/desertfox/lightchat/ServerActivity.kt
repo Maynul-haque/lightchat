@@ -38,6 +38,17 @@ class ServerActivity : Activity() {
     private val handler = Handler(Looper.getMainLooper())
     private val tick = object : Runnable {
         override fun run() {
+            // P1-28: the battery guard also STOPS a running server at the
+            // threshold — the old guard only blocked starting one, while the
+            // label promised a stop.
+            if (LanServer.isRunning() && Store.settings.serverBatteryGuard) {
+                val b = battery()
+                if (b.level <= 10 && !b.charging) {
+                    LanServer.stop()
+                    Ui.toast(this@ServerActivity,
+                        "Battery " + b.level + "% and not charging — server stopped")
+                }
+            }
             refresh()
             handler.postDelayed(this, 1000)
         }
@@ -125,7 +136,9 @@ class ServerActivity : Activity() {
         st.addView(fpLine)
         st.addView(pill("Copy cert fingerprint") {
             val f = TlsKit.fingerprint()
-            if (f.isEmpty()) Ui.toast(this, "TLS is off \u2014 no cert yet")
+            if (f.isEmpty()) Ui.toast(this, if (Store.settings.serverTls)
+                "Cert still generating — try again in a moment"
+                else "TLS is off \u2014 no cert yet")
             else Ui.copy(this, f)
         })
         host.addView(st)
@@ -252,6 +265,13 @@ class ServerActivity : Activity() {
         portVal = Ui.tv(this, "", 14f, Ui.DIM)
         row.addView(portVal)
         row.setOnClickListener {
+            // P1-28: the port only applies on the next start — editing it
+            // while the server runs would make the display lie about what is
+            // listening. Stop first.
+            if (LanServer.isRunning()) {
+                Ui.toast(this, "Stop the server to change the port")
+                return@setOnClickListener
+            }
             val input = EditText(this)
             input.setText(Store.settings.serverPort.toString())
             input.inputType = android.text.InputType.TYPE_CLASS_NUMBER
@@ -357,22 +377,36 @@ class ServerActivity : Activity() {
         val srvErr = LanServer.lastError
         statusText.text = when {
             running -> "Serving on your Wi-Fi"
+            LanServer.tlsStarting -> "Starting HTTPS — generating cert…"
             srvErr != null -> srvErr
             else -> "Stopped"
         }
         statusText.setTextColor(if (running) Ui.TEXT else if (srvErr != null) 0xFFF87171.toInt() else Ui.DIM)
         val tls = if (running) LanServer.activeTls() else Store.settings.serverTls
-        val url = (if (tls) "https" else "http") + "://" + ip + ":" + Store.settings.serverPort + "/v1"
+        // P1-28: while the server runs, show/copy the ACTIVE port — the
+        // setting may already have been edited for the next start.
+        val portShown = if (running) LanServer.port else Store.settings.serverPort
+        val url = (if (tls) "https" else "http") + "://" + ip + ":" + portShown + "/v1"
         urlLine.text = url
         if (::httpsVal.isInitialized) {
             httpsVal.text = if (Store.settings.serverTls) "On" else "Off"
             val fp = if (Store.settings.serverTls) TlsKit.fingerprint() else ""
-            fpLine.text = if (fp.isEmpty()) "TLS off \u2014 plain HTTP on your Wi-Fi"
-            else "Cert SHA-256: " + fp.take(35) + "…"
+            fpLine.text = when {
+                !Store.settings.serverTls -> "TLS off \u2014 plain HTTP on your Wi-Fi"
+                fp.isNotEmpty() -> "Cert SHA-256: " + fp.take(35) + "…"
+                else -> {
+                    // P1-6: the RSA keygen never runs on the UI thread — warm
+                    // in the background and refresh when the cert lands.
+                    TlsKit.warmAsync {
+                        runOnUiThread { if (!(isFinishing || isDestroyed)) refresh() }
+                    }
+                    "Generating cert…"
+                }
+            }
         }
         val k = Store.settings.unifiedKey
         keyLine.text = if (k.length > 10) k.substring(0, 10) + "…" else k
-        portVal.text = Store.settings.serverPort.toString()
+        portVal.text = portShown.toString()
         if (::autoVal.isInitialized) {
             autoVal.text = if (Store.settings.serverAutoStart) "On" else "Off"
             guardVal.text = if (Store.settings.serverBatteryGuard) "On" else "Off"

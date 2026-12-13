@@ -43,66 +43,122 @@ object LanServer {
 
     fun isRunning(): Boolean = running.get()
 
+    private val startLock = Any()
+    private var startGen = 0
+    /** P1-6: true while the TLS listener is being brought up off-thread
+     *  (the RSA-2048 keygen takes seconds) — the Server screen shows it. */
+    @Volatile var tlsStarting = false
+        private set
+
     fun start() {
-        if (running.get()) return
-        // P0-4: the server must never run without an access key. Generate a
-        // random one on first enable (never logged); the Server screen shows it.
-        if (Store.settings.unifiedKey.isBlank()) {
-            Store.settings.unifiedKey =
-                "lc-" + UUID.randomUUID().toString().replace("-", "").substring(0, 24)
-            Store.save()
-            Store.log("lan server access key generated")
-        }
-        try {
-            val addr = InetAddress.getByName("0.0.0.0")
-            // Wishlist item 8: HTTPS (self-signed) when enabled.
-            // P0-3: a failed TLS socket must NOT silently become a plain HTTP
-            // listener — the server stays stopped and the Server screen shows
-            // the error. Any future fallback needs an explicit user choice.
-            if (Store.settings.serverTls) {
-                val tlsSock = try {
-                    TlsKit.sslContext()?.serverSocketFactory
-                        ?.createServerSocket(port, 32, addr)?.also { activeTls = true }
-                } catch (e: Exception) {
-                    Store.log("tls socket failed: " + (e.message ?: e.javaClass.simpleName))
-                    null
-                }
-                if (tlsSock == null) {
-                    lastError = "TLS failed \u2014 server stopped (HTTPS is on)"
-                    Store.log("lan server NOT started: TLS failed, no plain-HTTP fallback (P0-3)")
-                    return
-                }
-                server = tlsSock
-            } else {
-                activeTls = false
-                server = ServerSocket(port, 32, addr)
+        synchronized(startLock) {
+            if (running.get() || tlsStarting) return
+            // P0-4: the server must never run without an access key. Generate a
+            // random one on first enable (never logged); the Server screen shows it.
+            if (Store.settings.unifiedKey.isBlank()) {
+                Store.settings.unifiedKey =
+                    "lc-" + UUID.randomUUID().toString().replace("-", "").substring(0, 24)
+                Store.save()
+                Store.log("lan server access key generated")
             }
-            val ss = server ?: return
-            lastError = null
-            running.set(true)
-            Thread {
-                while (running.get()) {
-                    val s = try { ss.accept() } catch (e: Exception) { null } ?: continue
-                    try { pool.execute { handle(s) } }
-                    catch (e: RejectedExecutionException) {
-                        note(s.inetAddress?.hostAddress ?: "?", "busy — connection dropped")
-                        try { s.close() } catch (e2: Exception) {}
-                    }
+            try {
+                val addr = InetAddress.getByName("0.0.0.0")
+                // Wishlist item 8: HTTPS (self-signed) when enabled.
+                // P0-3: a failed TLS socket must NOT silently become a plain HTTP
+                // listener — the server stays stopped and the Server screen shows
+                // the error. Any future fallback needs an explicit user choice.
+                // P1-6: cert generation is a seconds-long RSA keygen — bring the
+                // TLS listener up on a background thread, never on the caller
+                // (UI) thread. A stop() while warming up aborts the bring-up
+                // (generation counter) instead of going live afterwards.
+                if (Store.settings.serverTls) {
+                    startGen += 1
+                    val myGen = startGen
+                    tlsStarting = true
+                    Thread {
+                        var wentLive = false
+                        try {
+                            val tlsSock = try {
+                                TlsKit.sslContext()?.serverSocketFactory
+                                    ?.createServerSocket(port, 32, addr)?.also { activeTls = true }
+                            } catch (e: Exception) {
+                                Store.log("tls socket failed: " + (e.message ?: e.javaClass.simpleName))
+                                null
+                            }
+                            synchronized(startLock) {
+                                if (tlsSock == null) {
+                                    lastError = "TLS failed \u2014 server stopped (HTTPS is on)"
+                                    Store.log("lan server NOT started: TLS failed, no plain-HTTP fallback (P0-3)")
+                                    return@synchronized
+                                }
+                                if (startGen != myGen) {  // stop() ran while warming up
+                                    try { tlsSock.close() } catch (e: Exception) {}
+                                    return@synchronized
+                                }
+                                server = tlsSock
+                                lastError = null
+                                running.set(true)
+                                wentLive = true
+                            }
+                            if (wentLive) {
+                                Store.log("lan server started on port " + port + " (https)")
+                                acceptLoop(tlsSock!!)  // wentLive implies non-null
+                            }
+                        } finally {
+                            synchronized(startLock) { if (startGen == myGen) tlsStarting = false }
+                        }
+                    }.apply { isDaemon = true; name = "lan-tls-start" }.start()
+                } else {
+                    activeTls = false
+                    val ss = ServerSocket(port, 32, addr)
+                    server = ss
+                    lastError = null
+                    running.set(true)
+                    Thread { acceptLoop(ss) }.apply { isDaemon = true; name = "lan-server" }.start()
+                    Store.log("lan server started on port " + port + " (http)")
                 }
-            }.apply { isDaemon = true; name = "lan-server" }.start()
-            Store.log("lan server started on port " + port + if (activeTls) " (https)" else " (http)")
-        } catch (e: Exception) {
-            running.set(false)
-            Store.log("lan server start failed: " + (e.message ?: e.javaClass.simpleName))
+            } catch (e: Exception) {
+                tlsStarting = false
+                running.set(false)
+                Store.log("lan server start failed: " + (e.message ?: e.javaClass.simpleName))
+            }
         }
     }
 
     fun stop() {
+        synchronized(startLock) {
+            startGen += 1
+            tlsStarting = false
+        }
         running.set(false)
         activeTls = false
         try { server?.close() } catch (e: Exception) {}
         server = null
         Store.log("lan server stopped")
+    }
+
+    /** P1-8: the accept loop is bound to ONE socket instance and exits the
+     *  moment that socket closes — the old loop keyed on the `running` flag
+     *  alone, so after a stop→start the superseded thread spun on a closed
+     *  socket (accept() throwing instantly, `continue` forever). Transient
+     *  accept errors (EMFILE etc.) back off with a growing sleep instead of
+     *  hot-spinning a core. */
+    internal fun acceptLoop(ss: ServerSocket) {
+        var backoff = 100L
+        while (!ss.isClosed) {
+            val s = try { ss.accept() } catch (e: Exception) {
+                if (ss.isClosed) break
+                try { Thread.sleep(backoff) } catch (ie: Exception) {}
+                backoff = (backoff * 2).coerceAtMost(500L)
+                continue
+            }
+            backoff = 100L
+            try { pool.execute { handle(s) } }
+            catch (e: RejectedExecutionException) {
+                note(s.inetAddress?.hostAddress ?: "?", "busy — connection dropped")
+                try { s.close() } catch (e2: Exception) {}
+            }
+        }
     }
 
     /** First non-loopback IPv4 address, for the Settings display line. */
@@ -141,11 +197,24 @@ object LanServer {
         }
     }
 
+    /** P1-9: request caps. A trickling client (slowloris) can no longer sit
+     *  on a worker thread forever: 100 header lines, 32 KB of header block
+     *  and a 60 s total request deadline (headers + body). 60 s comfortably
+     *  covers the 1 MB body cap on LAN Wi-Fi; exceeding any cap throws
+     *  IllegalStateException, which the caller turns into 431 / 408. */
+    private const val MAX_HEADERS = 100
+    private const val MAX_HEADER_BYTES = 32_768
+    private const val REQUEST_DEADLINE_MS = 60_000L
+
     /** Reads one CRLF/LF line straight off the raw stream — no BufferedReader,
-     *  so nothing past the header block is ever consumed. */
-    private fun readLineRaw(inp: InputStream): String? {
+     *  so nothing past the header block is ever consumed. P1-9: bounded by
+     *  the request deadline (checked per byte — a half-line trickler is
+     *  caught too, not just a stalled read). */
+    private fun readLineRaw(inp: InputStream, deadline: Long = 0L): String? {
         val out = java.io.ByteArrayOutputStream()
         while (true) {
+            if (deadline > 0L && System.currentTimeMillis() > deadline)
+                throw IllegalStateException("request deadline exceeded")
             val b = inp.read()
             if (b < 0) return if (out.size() == 0) null else out.toString("UTF-8")
             if (b == 10) break
@@ -158,15 +227,52 @@ object LanServer {
     /** P0-4: the body is bytes on the wire — read exactly Content-Length bytes
      *  and decode UTF-8 once. The old CharArray read truncated Bengali and any
      *  multi-byte text. */
-    private fun readBody(inp: InputStream, len: Int): String {
+    private fun readBody(inp: InputStream, len: Int, deadline: Long): String {
         val raw = ByteArray(len)
         var read = 0
         while (read < len) {
+            if (System.currentTimeMillis() > deadline)
+                throw IllegalStateException("request deadline exceeded")
             val r = inp.read(raw, read, len - read)
             if (r < 0) break
             read += r
         }
         return String(raw, 0, read, Charsets.UTF_8)
+    }
+
+    /** P1-7/P1-9: parsed request headers. `auth` carries Authorization
+     *  ("Bearer <key>" or the bare key) or, when that header is absent,
+     *  x-api-key — Anthropic-shaped clients send x-api-key and every one of
+     *  them was 401'd before P1-7. */
+    internal class Hdrs(val contentLength: Int, val auth: String, val expectContinue: Boolean)
+
+    internal fun readHeaders(inp: InputStream, deadline: Long): Hdrs {
+        var contentLength = -1
+        var auth = ""
+        var xApiKey = ""
+        var expectContinue = false
+        var count = 0
+        var bytes = 0
+        while (true) {
+            if (System.currentTimeMillis() > deadline)
+                throw IllegalStateException("request deadline exceeded")
+            val h = readLineRaw(inp, deadline) ?: break
+            if (h.isEmpty()) break
+            count++
+            bytes += h.length + 2
+            if (count > MAX_HEADERS || bytes > MAX_HEADER_BYTES)
+                throw IllegalStateException("headers too large")
+            if (h.startsWith("Content-Length:", true))
+                contentLength = h.substringAfter(":").trim().toIntOrNull() ?: -1
+            if (h.startsWith("Authorization:", true))
+                auth = h.substringAfter(":").trim()
+            if (h.startsWith("x-api-key:", true) && auth.isBlank())
+                xApiKey = h.substringAfter(":").trim()
+            if (h.startsWith("Expect:", true) && h.contains("100-continue", true))
+                expectContinue = true
+        }
+        if (auth.isBlank()) auth = xApiKey
+        return Hdrs(contentLength, auth, expectContinue)
     }
 
     /** Wishlist item 8: the auth check. Accepts the unified key or any
@@ -201,23 +307,20 @@ object LanServer {
                 return
             }
             val inp = s.getInputStream()
-            val first = readLineRaw(inp) ?: return
+            val deadline = System.currentTimeMillis() + REQUEST_DEADLINE_MS
+            val first = try { readLineRaw(inp, deadline) } catch (e: IllegalStateException) {
+                Store.log("lan handle: " + (e.message ?: "deadline"))
+                return
+            } ?: return
             val parts = first.split(" ")
             if (parts.size < 2) return
             val method = parts[0]
-            var path = parts[1].substringBefore("?")
-            var contentLength = -1
-            var auth = ""
-            var expectContinue = false
-            while (true) {
-                val h = readLineRaw(inp) ?: break
-                if (h.isEmpty()) break
-                if (h.startsWith("Content-Length:", true))
-                    contentLength = h.substringAfter(":").trim().toIntOrNull() ?: -1
-                if (h.startsWith("Authorization:", true))
-                    auth = h.substringAfter(":").trim()
-                if (h.startsWith("Expect:", true) && h.contains("100-continue", true))
-                    expectContinue = true
+            val path = parts[1].substringBefore("?")
+            // P1-9: headers capped (count + total bytes) and deadline-bounded.
+            val hd = try { readHeaders(inp, deadline) } catch (e: IllegalStateException) {
+                note(path, "bad headers: " + (e.message ?: ""))
+                reply(s, 431, "{\"error\":{\"message\":\"headers too large\"}}")
+                return
             }
             // P0-4: body caps — 1 MB for chat completions, 256 KB for Anthropic.
             val maxBody = when {
@@ -225,42 +328,53 @@ object LanServer {
                 path.startsWith("/v1/messages") -> 262_144
                 else -> 65_536
             }
-            if (contentLength > maxBody) {
+            if (hd.contentLength > maxBody) {
                 note(path, "body too large")
                 reply(s, 413, "{\"error\":{\"message\":\"request body too large\"}}")
                 return
             }
-            if (contentLength <= 0 && method == "POST") {
+            if (hd.contentLength <= 0 && method == "POST") {
                 note(path, "no content length")
                 reply(s, 411, "{\"error\":{\"message\":\"Content-Length required\"}}")
                 return
             }
-            if (expectContinue && contentLength in 1..maxBody) {
-                s.getOutputStream().write("HTTP/1.1 100 Continue\r\n\r\n".toByteArray())
-                s.getOutputStream().flush()
-            }
-            val body = if (contentLength > 0) readBody(inp, contentLength) else ""
-            // P0-4: /v1 is auth-required, always. A blank key is never a free pass.
+            // P1-9: auth is checked as soon as the headers are parsed, BEFORE
+            // the body is read — an unauthenticated request can no longer
+            // trickle its body to hold a worker thread. P0-4: /v1 is
+            // auth-required, always; a blank key is never a free pass.
             // Wishlist item 8: the unified key or any enabled per-client key
             // works; the request log shows which key served the call.
-            val uk = Store.settings.unifiedKey
-            if (path.startsWith("/v1")) {
+            val who: String = if (path.startsWith("/v1")) {
+                val uk = Store.settings.unifiedKey
                 if (uk.isBlank() && Store.settings.clientKeys.isEmpty()) {
                     note(path, "no access key")
                     reply(s, 503, "{\"error\":{\"message\":\"server access key not set\"}}")
                     return
                 }
+                matchKey(hd.auth)
+                    ?: run {
+                        note(path, "unauthorized")
+                        reply(s, 401, "{\"error\":{\"message\":\"invalid api key\"}}")
+                        return
+                    }
+            } else matchKey(hd.auth) ?: ""
+            if (hd.expectContinue && hd.contentLength in 1..maxBody) {
+                s.getOutputStream().write("HTTP/1.1 100 Continue\r\n\r\n".toByteArray())
+                s.getOutputStream().flush()
             }
-            val who = matchKey(auth)
-            if (path.startsWith("/v1") && who == null) {
-                note(path, "unauthorized")
-                reply(s, 401, "{\"error\":{\"message\":\"invalid api key\"}}")
+            // P1-9: the body read is bounded by the total request deadline,
+            // not just the per-read socket timeout.
+            val body = if (hd.contentLength > 0) try {
+                readBody(inp, hd.contentLength, deadline)
+            } catch (e: IllegalStateException) {
+                note(path, "request deadline exceeded")
+                reply(s, 408, "{\"error\":{\"message\":\"request deadline exceeded\"}}")
                 return
-            }
+            } else ""
             when {
                 method == "GET" && path == "/v1/models" -> { note(path, "ok"); reply(s, 200, modelsJson()) }
-                method == "POST" && path == "/v1/chat/completions" -> chat(s, body, who ?: "")
-                method == "POST" && path == "/v1/messages" -> anthropic(s, body, who ?: "")
+                method == "POST" && path == "/v1/chat/completions" -> chat(s, body, who)
+                method == "POST" && path == "/v1/messages" -> anthropic(s, body, who)
                 method == "GET" && path == "/" ->
                     reply(s, 200, "{\"service\":\"LightChat LAN server\",\"endpoints\":[\"/v1/models\",\"/v1/chat/completions\",\"/v1/messages\"]}")
                 else -> reply(s, 404, "{\"error\":{\"message\":\"not found\"}}")
