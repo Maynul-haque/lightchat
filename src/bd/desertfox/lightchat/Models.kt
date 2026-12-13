@@ -507,7 +507,8 @@ class Settings(var systemPrompt: String, var defaultProviderId: String, var defa
     var dynamicColor: Boolean = false
     /** v1.3.7 item 39: models a provider permanently refused (404 "does not
      *  exist" / "answers only ..."). The router skips them until the user
-     *  refreshes that provider's model list. Keyed by provider NAME. */
+     *  refreshes that provider's model list. P1-4: keyed by provider ID
+     *  (the legacy name keying migrates onto ids at load). */
     var deadModels: LinkedHashMap<String, MutableSet<String>> = LinkedHashMap()
     /** Item 13: deep research — explicit opt-in; runs every enabled provider
      *  and asks the model to cite its sources. Uses more quota per search. */

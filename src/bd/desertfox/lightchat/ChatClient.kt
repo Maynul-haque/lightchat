@@ -895,12 +895,13 @@ object ChatClient {
             // v1.2.0: rotate through this provider's keys before the candidate
             // is given up — one exhausted key must not skip a provider that
             // still has quota on its other keys.
-            // v1.4.0 routing (finding: attempts counted per key): one logical
-            // attempt per candidate. The old code counted an attempt per KEY,
-            // so a provider that rotated through three bad keys scored three
-            // failures against a single request.
-            Store.stat(cand.p.id).let { it.attempts++; it.touch() }
+            // P1-5: the attempt is recorded once per candidate AFTER the key
+            // loop, only when a key attempt actually ran and the user did not
+            // stop — the old code counted it up-front, so a user-stopped
+            // stream scored a success (stop fires onDone) and an untried
+            // candidate scored a failure.
             val triedKeys = HashSet<Int>()
+            var attempted = false
             var outcome = ""
             var donePair: Pair<String, Int>? = null
             var errPair: Pair<String, String>? = null
@@ -915,6 +916,7 @@ object ChatClient {
                 usedKeyIdx = kIdx
                 val keyStr = cand.p.keys.getOrNull(kIdx)?.takeIf { it.isNotBlank() } ?: "x"
                 evtTs = System.currentTimeMillis(); evtModel = cand.model; evtPid = cand.p.id
+                attempted = true
                 val t0 = System.currentTimeMillis()
                 outcome = ""
                 donePair = null
@@ -977,6 +979,12 @@ object ChatClient {
                 if (!Router.keyAvailable(cand.p) || cand.p.keys.size <= 1) break
                 onSwitch(cand.p.name + ": key exhausted — trying its next key")
             }
+            // P1-5: stats record only real outcomes — one attempt per
+            // candidate, only when a key attempt actually ran; a user stop
+            // records neither success nor failure; an untried candidate
+            // records nothing.
+            val stoppedNow = flag.stop.get()
+            if (attempted && !stoppedNow) Store.stat(cand.p.id).let { it.attempts++; it.touch() }
             when (outcome) {
                 "done" -> {
                     // Which model actually answered, and whether anything was
@@ -986,8 +994,8 @@ object ChatClient {
                     lastSwitched = firstTried != candId
                     val d = donePair!!
                     val st = Store.stat(cand.p.id)
-                    st.successes++
-                    st.touch()
+                    // P1-5: a user-stopped stream is not a success.
+                    if (!stoppedNow) { st.successes++; st.touch() }
                     // providers that omit usage in the stream: estimate from the text
                     st.tokens += if (d.second > 0) d.second else d.first.length / 4
                     st.latMs = if (st.latMs == 0L) doneLat else (st.latMs + doneLat) / 2
@@ -1000,7 +1008,8 @@ object ChatClient {
                 }
                 "fail" -> {
                     val e = errPair!!
-                    Store.logUsage(evtTs, evtPid, evtModel, false, 0, 0, e.first)
+                    // P1-5: a user stop is not a failure either.
+                    if (!stoppedNow) Store.logUsage(evtTs, evtPid, evtModel, false, 0, 0, e.first)
                     onError(e.first, e.second); return
                 }
                 else -> {
@@ -1033,23 +1042,35 @@ object ChatClient {
 
     /** v0.9.0: blocking full-reply call for the LAN server. Routes through the
      *  same auto chain as the chat UI and returns (text, error); text is empty
-     *  when every candidate failed. Call from a worker thread. */
+     *  when every candidate failed. Call from a worker thread. P1-2: the
+     *  stream runs on its own thread so the 150 s latch is real — the LAN
+     *  worker returns at the timeout instead of being held for the stream's
+     *  600 s deadline — and on a timeout the flag stops (and cancels the
+     *  call) BEFORE the snapshot below is taken. The returned text is that
+     *  snapshot, so a late delta can never mutate what the caller sees.
+     *  latchTimeoutMs defaults to the production 150 s; the JVM suite
+     *  injects a short value to drive the timeout path. */
     fun complete(primary: Provider, model: String, system: String,
-                 history: List<Msg>): Pair<String, String> {
+                 history: List<Msg>, latchTimeoutMs: Long = 150_000L): Pair<String, String> {
         val flag = StopFlag()
         val sb = StringBuilder()
         var err = ""
         val latch = java.util.concurrent.CountDownLatch(1)
-        streamAuto(primary, model, Store.settings.autoFailover, system, history, flag,
-            onDelta = { sb.append(it) },
-            onSwitch = {},
-            onDone = { full, _ -> if (sb.isEmpty()) sb.append(full); latch.countDown() },
-            onError = { m, partial ->
-                err = m
-                if (partial.isNotEmpty() && sb.isEmpty()) sb.append(partial)
-                latch.countDown()
-            })
-        if (!latch.await(150, java.util.concurrent.TimeUnit.SECONDS)) err = "no response in 150s"
+        Thread {
+            streamAuto(primary, model, Store.settings.autoFailover, system, history, flag,
+                onDelta = { sb.append(it) },
+                onSwitch = {},
+                onDone = { full, _ -> if (sb.isEmpty()) sb.append(full); latch.countDown() },
+                onError = { m, partial ->
+                    err = m
+                    if (partial.isNotEmpty() && sb.isEmpty()) sb.append(partial)
+                    latch.countDown()
+                })
+        }.apply { isDaemon = true; name = "lan-complete"; start() }
+        if (!latch.await(latchTimeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+            flag.stop()
+            err = "no response in 150s"
+        }
         return Pair(sb.toString(), err)
     }
 

@@ -189,13 +189,22 @@ object Store {
                     it.baseUrl == "http://127.0.0.1:8790/v1"
             }
         }
+        // P1-4: migrate the legacy name-keyed dead-model registry onto
+        // provider ids now that providers and settings are both loaded.
+        Router.migrateDeadModels()
         TraceLog.log("store", "load done providers=" + providers.size + " chats=" + chats.size)
         save()
     }
 
     fun save() {
-        configDirty = true
-        chatsDirty = true
+        // P1-3: the dirty flags are set UNDER the store lock. flushNow
+        // snapshots and consumes the flags inside one lock hold, so a save
+        // whose mutation landed after the snapshot can only set the flag
+        // after the consuming clear — it then schedules its own flush and
+        // the change reaches disk. Unlocked, a save landing between the
+        // snapshot and the clear was clobbered and lost until some later
+        // save.
+        synchronized(lock) { configDirty = true; chatsDirty = true }
         scheduleSave()
     }
 
@@ -204,14 +213,14 @@ object Store {
      *  so only chats.json gets rewritten. Both files still go out on the next
      *  plain save(), and the tmp-file + rename atomicity is unchanged. */
     fun saveChats() {
-        chatsDirty = true
+        synchronized(lock) { chatsDirty = true }   // P1-3: same lock rule as save()
         scheduleSave()
     }
 
     /** Wishlist item 10: memory-only save. Memory writes are rare (a few per
      *  reply at most), so marking config.json dirty and debouncing is enough. */
     fun saveMemory() {
-        configDirty = true
+        synchronized(lock) { configDirty = true }   // P1-3: same lock rule as save()
         scheduleSave()
     }
 
@@ -472,7 +481,11 @@ object Store {
             // happen inside one lock hold, and a restore can't swap the files
             // underneath a flush that already snapped. P2-1: consumption
             // stays after a successful snapshot, so a failed serialise still
-            // schedules a full rewrite next time.
+            // schedules a full rewrite next time. P1-3: save()/saveChats()/
+            // saveMemory() set these same flags under this lock, so a save
+            // that lands after this snapshot can only set its flag after the
+            // consuming clear below — it schedules its own flush and nothing
+            // is lost.
             val writeConfig = cfgText != null && configDirty
             val writeChats = chatsText != null && chatsDirty
             configDirty = false

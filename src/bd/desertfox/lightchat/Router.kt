@@ -96,13 +96,20 @@ object Router {
             }
         }
         // v1.4.3: the single strategy — Test-all results decide the order.
+        // P1-1: cooled entries rank last — healthy candidates get the chain
+        // slots first; a cooled entry stays available as last resort,
+        // matching the walk that already skips cooled candidates first.
         val res = Store.settings.comboResults
-        val triples = rest.mapIndexed { i, c ->
-            val k = c.p.id + "|" + c.model
-            Triple(k, res[k], i)
+        fun ranked(list: List<Candidate>): List<Candidate> {
+            val triples = list.mapIndexed { i, c ->
+                val k = c.p.id + "|" + c.model
+                Triple(k, res[k], i)
+            }
+            return comboRank(triples).mapNotNull { k ->
+                list.firstOrNull { it.p.id + "|" + it.model == k }
+            }
         }
-        for (k in comboRank(triples)) {
-            val c = rest.firstOrNull { it.p.id + "|" + it.model == k } ?: continue
+        for (c in ranked(rest.filter { !isCool(it) }) + ranked(rest.filter { isCool(it) })) {
             if (out.size >= 12) break
             out.add(c)
         }
@@ -227,11 +234,16 @@ object Router {
     fun pickAuto(primary: Provider): Pair<Provider, String>? {
         sweep()
         resetDay()
+        // P1-1: the primary is eligible on the same terms as every other
+        // provider — a disabled, keyless or quota-exhausted primary can no
+        // longer open an Auto chat while other providers stay filtered.
+        val primaryOk = primary.enabled && primary.validKeys().isNotEmpty() &&
+            primary.models.isNotEmpty() && anyQuota(primary)
         val others = Store.providers.filter {
             it.enabled && it.id != primary.id && it.validKeys().isNotEmpty() &&
                 it.models.isNotEmpty() && anyQuota(it)
         }
-        val pool = listOf(primary) + others
+        val pool = if (primaryOk) listOf(primary) + others else others
         val pairs = ArrayList<Pair<Provider, String>>()
         for (p in pool) {
             for (m in p.models) {
@@ -242,12 +254,19 @@ object Router {
             }
         }
         val res = Store.settings.comboResults
-        val triples = pairs.mapIndexed { i, pm ->
-            val k = pm.first.id + "|" + pm.second
-            Triple(k, res[k], i)
-        }
-        val best = comboRank(triples).firstOrNull() ?: return null
-        return pairs.firstOrNull { it.first.id + "|" + it.second == best }
+        fun rank(list: List<Pair<Provider, String>>): String? =
+            comboRank(list.mapIndexed { i, pm ->
+                val k = pm.first.id + "|" + pm.second
+                Triple(k, res[k], i)
+            }).firstOrNull()
+        // P1-1: cooled entries rank last — a cooled model no longer burns a
+        // chain slot ahead of a healthy one. They stay as last resort (the
+        // walk already skips cooled candidates first), which is the current
+        // intended behaviour; they are not excluded.
+        val healthy = pairs.filter { !isCool(Candidate(it.first, it.second)) }
+        val cooled = pairs.filter { isCool(Candidate(it.first, it.second)) }
+        val best = rank(healthy) ?: rank(cooled) ?: return null
+        return (healthy + cooled).firstOrNull { it.first.id + "|" + it.second == best }
     }
 
     /** P2-6: a single shared Random instead of Math.random(), so a draw is
@@ -316,17 +335,18 @@ object Router {
         return (modelCool[c.p.id + "|" + c.model] ?: 0L) > now
     }
 
-    /** v1.3.7 item 39: permanent dead-model registry, keyed by provider NAME
-     *  (the name the user sees and edits). A model the provider answers
-     *  "does not exist" for is not busy — a cooldown would just re-try it
-     *  every 90 s and burn ~13 s per message walking the dead chain. Dead
-     *  models are skipped by the router until the user refreshes that
-     *  provider's model list in the Providers screen. */
+    /** v1.3.7 item 39: permanent dead-model registry. P1-4: keyed by provider
+     *  ID — the old provider-NAME keying orphaned the list on a rename and
+     *  made two same-named providers share one list. A model the provider
+     *  answers "does not exist" for is not busy — a cooldown would just
+     *  re-try it every 90 s and burn ~13 s per message walking the dead
+     *  chain. Dead models are skipped by the router until the user
+     *  refreshes that provider's model list in the Providers screen. */
     fun isDead(c: Candidate): Boolean =
-        Store.settings.deadModels[c.p.name]?.contains(c.model) == true
+        Store.settings.deadModels[c.p.id]?.contains(c.model) == true
 
     fun markDead(c: Candidate) {
-        val set = Store.settings.deadModels.getOrPut(c.p.name) { LinkedHashSet() }
+        val set = Store.settings.deadModels.getOrPut(c.p.id) { LinkedHashSet() }
         if (set.add(c.model)) {
             Store.log("failover: disabled " + c.p.name + " / " + c.model +
                 " (the provider says this model does not exist — removed until the model list is refreshed)")
@@ -335,8 +355,38 @@ object Router {
     }
 
     /** A successful model-list fetch wipes the dead list for that provider. */
-    fun clearDead(providerName: String) {
-        if (Store.settings.deadModels.remove(providerName) != null) Store.save()
+    fun clearDead(providerId: String) {
+        if (Store.settings.deadModels.remove(providerId) != null) Store.save()
+    }
+
+    /** P1-4: one-time migration of the old name-keyed registry onto provider
+     *  ids, run from Store.load. A key that is not a provider id moves to
+     *  the FIRST provider carrying that name; a name no provider carries is
+     *  dropped with a log line. Idempotent — id keys pass through
+     *  untouched — and persisted in the new keying only. */
+    fun migrateDeadModels() {
+        val dm = Store.settings.deadModels
+        var changed = false
+        val moves = ArrayList<Pair<Provider, MutableSet<String>>>()
+        val iter = dm.entries.iterator()
+        while (iter.hasNext()) {
+            val e = iter.next()
+            if (Store.providers.any { it.id == e.key }) continue
+            val p = Store.providers.firstOrNull { it.name == e.key }
+            if (p == null) {
+                Store.log("dead models: dropped '" + e.key +
+                    "' — no provider carries that name any more")
+            } else {
+                moves.add(p to e.value)
+            }
+            iter.remove()
+            changed = true
+        }
+        for ((p, set) in moves) {
+            dm.getOrPut(p.id) { LinkedHashSet() }.addAll(set)
+            Store.log("dead models: migrated " + p.name + " entries to the provider id")
+        }
+        if (changed) Store.save()
     }
 
     /** Read the failure text and park the failed candidate for a while.

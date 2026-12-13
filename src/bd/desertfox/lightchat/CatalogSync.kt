@@ -20,11 +20,33 @@ object CatalogSync {
 
     fun parse(text: String) = CatalogCore.parse(text)
 
+    /** P1-10: the parsed catalog lives here — sync() stores what it parsed
+     *  and every lookup lazy-loads the synced file on first use, so the
+     *  per-model context window is no longer dead code. Test seam: the JVM
+     *  suite installs a fixture catalog directly. */
+    internal fun acceptCatalog(c: CatalogCore.Catalog?) { catCache = c }
+
+    /** The catalog to read: the cached one, else a one-time lazy load of the
+     *  synced file (null when nothing was synced yet or no context). */
+    private fun catalog(): CatalogCore.Catalog? {
+        var c = catCache
+        if (c == null) {
+            val ctx = bootCtx ?: return null
+            c = try { load(ctx) } catch (e: Exception) { null }
+            catCache = c
+        }
+        return c
+    }
+
     /** P2-2: the synced catalog's context window for a model id, 0 when the
-     *  model is not in the catalog (history then falls back to the 32k cap). */
+     *  model is not in the catalog (history then falls back to the 32k cap).
+     *  P1-10: lazy-loads the synced catalog and matches ids the way isVision
+     *  does (prefix before ':', case-insensitive) so a listed model is
+     *  actually found. */
     fun contextWindowOf(modelId: String): Long {
-        val c = catCache ?: return 0L
-        val e = c.entries.firstOrNull { it.modelId == modelId } ?: return 0L
+        val c = catalog() ?: return 0L
+        val id = modelId.substringBefore(':').lowercase()
+        val e = c.entries.firstOrNull { it.modelId.lowercase() == id } ?: return 0L
         return e.contextWindow
     }
 
@@ -58,7 +80,7 @@ object CatalogSync {
                 val body = resp.body?.string() ?: return "Sync failed: empty response"
                 val c = CatalogCore.parse(body) ?: return "Sync failed: unreadable catalog"
                 saveRaw(ctx, body)
-                catCache = null   // P1-6: the vision lookup must not read the stale catalog
+                catCache = c      // P1-10: the parsed catalog IS the cache now
                 "Synced v" + c.version + " — " + c.modelCount + " models, " +
                     c.platformCount + " providers"
             }
@@ -87,18 +109,9 @@ object CatalogSync {
      *  flag when the model is listed there, else a name heuristic. Drives the
      *  scanned-PDF page-image path (item 17). */
     fun isVision(modelId: String): Boolean {
-        val c = bootCtx
-        if (c != null) {
-            var cat = catCache
-            if (cat == null) {
-                cat = try { load(c) } catch (e: Exception) { null }
-                catCache = cat
-            }
-            if (cat != null) {
-                val id = modelId.substringBefore(':').lowercase()
-                for (e in cat.entries) if (e.modelId.lowercase() == id) return e.vision
-            }
-        }
+        val cat = catalog() ?: return heuristic(modelId)
+        val id = modelId.substringBefore(':').lowercase()
+        for (e in cat.entries) if (e.modelId.lowercase() == id) return e.vision
         return heuristic(modelId)
     }
 

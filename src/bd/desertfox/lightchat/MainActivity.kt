@@ -68,7 +68,10 @@ internal lateinit var input: EditText
     private var searchEnabled = false
     /** v1.2.1: web results for the message being streamed, kept so the
      *  finished reply can carry a numbered, tappable Sources footer. */
-    private var pendingSources: List<WebResult> = emptyList()
+    // P1-20: no shared pendingSources field — a send's search citations are
+    // bound to that send's reply (the worker thread captures them and hands
+    // them to doneStream), so a failed, blank or stopped searched reply can
+    // never leak its citations into the next plain reply.
     private lateinit var modelBtn: TextView
     /** Shown in the model selector after a reply served by a switched-away
      *  model, until the user picks again or the next reply needs no switch. */
@@ -926,6 +929,10 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
         renderChat()
         chatList.post { scrollPos((chatAdapter?.count ?: 1) - 1) }
         hideKeyboard()
+        // P1-19: a chat with queued messages flushes the moment it is opened
+        // (flushOutbox no-ops unless this chat holds the queue and the net
+        // is up).
+        if (netUp()) flushOutbox()
     }
 
     fun newChat() {
@@ -1234,13 +1241,21 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
     private fun flushOutbox() {
         if (isStreaming()) return
         val c = Store.chats.firstOrNull { ch -> ch.messages.any { it.role == "user" && it.queued } } ?: return
+        // P1-19: the flush no longer hijacks the currently open chat. The
+        // streaming machinery is bound to the open conversation, so a queued
+        // chat that is NOT the open one is announced instead of switched to;
+        // it flushes the moment the user opens it (openConversation) or on
+        // the next net-up flip while it is open. Choice per the brief:
+        // notify, not background-send.
         if (conv !== c) {
-            openConversation(c)
-            if (conv !== c) return   // openConversation refused (streaming race)
+            Ui.toast(this, "Back online \u2014 " + c.title +
+                " has queued messages; open it to send")
+            return
         }
-        for (m in c.messages) if (m.role == "user") m.queued = false
-        Store.save()
-        renderChat()
+        // P1-19: queued flags are NOT cleared before the send — doneStream
+        // clears them after the reply succeeds, so a failed flush (no
+        // provider/key/model, stream error) keeps the messages queued for
+        // the next net-up flip or reopen instead of losing them.
         Ui.toast(this, "Back online \u2014 sending queued messages")
         startStream()
         TraceLog.log("queue", "flushed chat " + c.id)
@@ -1363,6 +1378,9 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
             // Wishlist item 10: saved memories ride into every chat's prompt.
             val memBlock = MemKit.memoryBlock(Store.memories)
             if (memBlock.isNotEmpty()) system += memBlock
+            // P1-20: this send's search citations live here, not in a
+            // shared field — they belong to THIS reply only.
+            var replySrcs: List<WebResult> = emptyList()
             if (search && searchQuery.isNotBlank()) {
                 // P1-1: the failure reason reaches the user — bot-blocked,
                 // no network and genuinely-no-results are different problems.
@@ -1381,7 +1399,7 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
                     // sources inline by number.
                     if (Store.settings.searchDeep)
                         system += "\nCite the sources above inline as [1], [2] matching their numbers, and name the source when you rely on it."
-                    pendingSources = out.results
+                    replySrcs = out.results
                     if (note != null) uiHandler.post {
                         note.content = "🔍 Searched the web — " + out.results.size + " results"
                         // v1.3.12 perf §7.6: one row, not the whole list.
@@ -1621,7 +1639,7 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
                         // still be ≤150 ms behind — the final text wins.
                         val tf = thinkFinal
                         if (tf != null && placeholder.thinking != tf) placeholder.thinking = tf
-                        doneStream(ex.first, d.second, placeholder)
+                        doneStream(ex.first, d.second, placeholder, replySrcs)
                     }
                     break
                 } else if (cc != null && cc.length() > 0 && rounds <= ToolKit.MAX_ROUNDS) {
@@ -1694,7 +1712,8 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
         chatAdapter?.notifyDataSetChanged()
     }
 
-    private fun doneStream(full: String, tokens: Int, placeholder: Msg) {
+    private fun doneStream(full: String, tokens: Int, placeholder: Msg,
+                           srcs: List<WebResult> = emptyList()) {
         // P0-6: clear the streaming state BEFORE the conv guard — deleting the
         // streaming chat sets conv = null, and the old order left flag set
         // forever (send, new chat and other chats blocked until restart).
@@ -1718,8 +1737,8 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
             // v1.2.2: the inline [n] citations in the answer resolve to the
             // tappable sources on the message — no separate Sources footer.
             var text = full
-            val srcs = pendingSources
-            pendingSources = emptyList()
+            // P1-20: the citations arrive bound to THIS reply (the send's
+            // own search results); nothing is read from a shared field.
             if (srcs.isNotEmpty()) {
                 placeholder.srcs.clear()
                 for (r in srcs) placeholder.srcs.add(r.title + "\u0001" + r.url)
@@ -1737,6 +1756,11 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
                     c.messages.removeAt(pi - 1)
             }
         }
+        // P1-19: the reply succeeded, so every queued (offline) user message
+        // of this chat went out with it — their queued flags clear here,
+        // after success, never before the send.
+        var hadQueued = false
+        for (m in c.messages) if (m.role == "user" && m.queued) { m.queued = false; hadQueued = true }
         Store.touch(c)
         Store.save()
         chatAdapter?.notifyDataSetChanged()

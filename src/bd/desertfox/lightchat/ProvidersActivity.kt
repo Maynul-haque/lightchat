@@ -543,7 +543,7 @@ class ProvidersActivity : Activity() {
                         lastTestFailed = false
                         // v1.3.7 item 39: a fresh model list re-enables every
                         // model this provider had marked "does not exist".
-                        Router.clearDead(probe.name)
+                        Router.clearDead(probe.id)
                         Store.log("fetch models ok: " + models.size + " (" + probe.name + ")")
                         status.text = models.size.toString() + " models found"
                         status.setTextColor(0xFF7ED4A6.toInt())

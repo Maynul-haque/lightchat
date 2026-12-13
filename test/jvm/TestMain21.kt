@@ -30,6 +30,7 @@ fun main() {
     val c2 = Router.Candidate(p, "google/gemini-2.5-flash-lite")
     ck("r1 not dead by default", !Router.isDead(c1))
     Store.settings = s2
+    s2.deadModels.getOrPut("tp") { LinkedHashSet() }.add("respan/span-01-lite")
     ck("r2 dead when registered", Router.isDead(c1))
     ck("r3 live model not dead", !Router.isDead(c2))
     // A permanent "does not exist" answer marks the model dead and sets NO
@@ -48,11 +49,11 @@ fun main() {
     ck("r7 429 cools only", Router.isCool(c2) && !Router.isDead(c2))
     Router.reset()
     // clearDead on a fresh model-list fetch re-enables the model.
-    Router.clearDead("anyapi")
-    ck("r8 clearDead wipes the provider", !Router.isDead(c1) && s2.deadModels.isEmpty())
+    Router.clearDead("tp")
+    ck("r8 clearDead wipes the provider", !Router.isDead(c1) && s2.deadModels["tp"] == null)
 
     // candidates() skips dead models in the auto chain.
-    s2.deadModels.getOrPut("anyapi") { LinkedHashSet() }.add("respan/span-01-lite")
+    s2.deadModels.getOrPut("tp") { LinkedHashSet() }.add("respan/span-01-lite")
     p.models.clear()
     p.models.addAll(listOf("respan/span-01-lite", "google/gemini-2.5-flash-lite", "other"))
     val cands = Router.candidates(p, "google/gemini-2.5-flash-lite", true)

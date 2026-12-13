@@ -48,10 +48,10 @@ fun main() {
         "pr=$pr")
 
     // priority walks to the next non-dead, allowed model
-    Store.settings.deadModels.getOrPut("Alpha") { LinkedHashSet() }.add("ma")
+    Store.settings.deadModels.getOrPut("a") { LinkedHashSet() }.add("ma")
     val pr2 = Router.pickAuto(a)
     check28("B: priority skips a dead model", pr2 != null && pr2.second == "ma2", "pr=$pr2")
-    Router.clearDead("Alpha")
+    Router.clearDead("a")
 
     // the ONE strategy: a fast Ready result floats that provider as the opener
     Store.settings.comboResults["b|mb"] = Router.ComboResult(true, false, 800)

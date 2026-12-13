@@ -85,7 +85,7 @@ fun main() {
     val c6 = Provider("c6", "C6", "http://127.0.0.1:8931/good/v1", "k", mutableListOf("m6"))
     Store.providers.addAll(listOf(c1, c2, c3, c5, c6))
     c1.allowed.add("other")                       // Allowed must NOT gate the combo
-    Store.settings.deadModels.getOrPut("C3") { LinkedHashSet() }.add("m3")
+    Store.settings.deadModels.getOrPut("c3") { LinkedHashSet() }.add("m3")
     combo29(listOf(
         ComboEntry("c1", "m1"), ComboEntry("c2", "m2"), ComboEntry("c3", "m3"),
         ComboEntry("gone", "m4"), ComboEntry("c5", "m5"), ComboEntry("c6", "m6")))
