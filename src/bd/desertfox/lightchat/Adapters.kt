@@ -63,7 +63,11 @@ object Ui {
      *  was BUILT with, tracked per instance. The old single global flag broke:
      *  Settings applying the new palette updated the global for every screen,
      *  so screens still open saw "no change" and stayed on the old palette. */
-    private val builtWith = java.util.IdentityHashMap<Activity, String>()
+    // P1-30: a WeakHashMap — the old IdentityHashMap retained every Activity
+    // instance forever (one leak per recreation); entries now die with the
+    // Activity they describe. Identity-equals semantics are kept: Activity
+    // does not override equals/hashCode.
+    private val builtWith = java.util.WeakHashMap<Activity, String>()
 
     /** Call at the end of onCreate, after the palette was applied. */
     fun markBuilt(a: Activity) { builtWith[a] = Store.settings.theme }
@@ -436,13 +440,21 @@ class ChatAdapter(private val act: MainActivity, private val conv: Conversation)
     }
 
     private fun noteView(m: Msg, convertView: View?): View {
-        val root = convertView as? FrameLayout ?: FrameLayout(act).also {
+        // P1-17: the ViewHolder root is ALWAYS a LinearLayout, so the old
+        // FrameLayout cast silently failed, built a detached view the caller
+        // threw away, and note rows stayed blank while a recycled error row
+        // kept its stale error + Retry. Notes now draw into the same
+        // LinearLayout root the other row types use (viewTypeOf maps note and
+        // error to the same type, so the removeAllViews reset protects both
+        // directions of recycling).
+        val root = convertView as? LinearLayout ?: LinearLayout(act).also {
+            it.orientation = LinearLayout.VERTICAL
             it.setPadding(0, Ui.dp(act, 2), 0, Ui.dp(act, 2))
         }
         root.removeAllViews()
         val tv = Ui.tv(act, m.content, 12f, Ui.DIM)
         tv.gravity = Gravity.CENTER
-        root.addView(tv, FrameLayout.LayoutParams(
+        root.addView(tv, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
         return root
     }

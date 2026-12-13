@@ -161,6 +161,13 @@ internal var pendingFolderId = ""
             TraceLog.log("app", "Store.load FAILED: " + e.javaClass.simpleName +
                 ": " + (e.message ?: ""))
         }
+        // P1-18: onboarding launches from onCreate's first-run path now. The
+        // camera-attach callback was its ONLY launch site, so a fresh install
+        // never saw onboarding and every camera attach while onboarded was
+        // still false re-showed it. OnboardingActivity sets onboarded on
+        // completion, so this fires once per run until the walk-through ends.
+        if (!Store.settings.onboarded) startActivity(
+            android.content.Intent(this@MainActivity, OnboardingActivity::class.java))
         // Wishlist item 6: watch connectivity so an offline-send auto-flushes
         // the moment the network returns (the app only holds one callback
         // while it is open, no polling, no battery cost).
@@ -898,6 +905,11 @@ internal var pendingFolderId = ""
     }
 
     val pendingAtts = ArrayList<Att>()
+    // P1-25: attachments imported while a DIFFERENT chat was open are parked
+    // per conversation id here; opening that chat restores them into
+    // pendingAtts (key PENDING_NEW_KEY holds imports captured before any
+    // chat was open).
+    internal val pendingAttsByConv = HashMap<String, ArrayList<Att>>()
 internal var camFile: java.io.File? = null
 internal var camId: String? = null
 internal val REQ_IMAGES = 101
@@ -921,6 +933,8 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
     fun openConversation(c: Conversation) {
         if (isStreaming()) { Ui.toast(this, "Stop the current reply first"); return }
         pendingAtts.clear()
+        // P1-25: restore attachments a background import parked for this chat.
+        pendingAttsByConv.remove(c.id)?.let { pendingAtts.addAll(it) }
         pendingFolderId = ""
         refreshChips()
         conv = c
@@ -943,6 +957,8 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
     fun newChatInFolder(folderId: String) {
         if (isStreaming()) { Ui.toast(this, "Stop the current reply first"); return }
         pendingAtts.clear()
+        // P1-25: restore attachments parked for a not-yet-opened new chat.
+        pendingAttsByConv.remove(PENDING_NEW_KEY)?.let { pendingAtts.addAll(it) }
         pendingFolderId = folderId
         refreshChips()
         conv = null
@@ -1043,8 +1059,6 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
                         val a = Attachments.registerCamera(this, attId, f)
                         runOnUiThread {
                             if (isFinishing || isDestroyed) return@runOnUiThread
-            // v0.9.0: first run walks through key setup once.
-            if (!Store.settings.onboarded) startActivity(android.content.Intent(this@MainActivity, OnboardingActivity::class.java))
                             pendingAtts.add(a)
                             refreshChips()
                             TraceLog.log("attach", "camera attached size=" + f.length())

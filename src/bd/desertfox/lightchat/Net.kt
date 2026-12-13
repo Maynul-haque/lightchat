@@ -33,4 +33,32 @@ object Net {
         }
         return buf.toString("UTF-8")
     }
+
+    /** P1-24: the same capped read for an already-open InputStream (an intent
+     *  file import), so a selected file cannot OOM the reader; null over cap. */
+    fun cappedStream(input: java.io.InputStream, capBytes: Int,
+                     truncateToEnd: Boolean = false): String? =
+        cappedBytes(input, capBytes, truncateToEnd)?.toString(Charsets.UTF_8)
+
+    /** P1-29: capped streaming read for binary bodies — reads in 16 KB
+     *  chunks, aborts past the cap without materialising the whole body,
+     *  and returns null over cap unless truncation is asked for. */
+    fun cappedBytes(input: java.io.InputStream, capBytes: Int,
+                    truncateToEnd: Boolean = false): ByteArray? {
+        val out = java.io.ByteArrayOutputStream(8192)
+        val buf = ByteArray(16 * 1024)
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            if (out.size() + n > capBytes) {
+                if (!truncateToEnd) { input.close(); return null }
+                out.write(buf, 0, capBytes - out.size())
+                // drain silently to the end so the caller can close cleanly
+                while (true) { if (input.read(buf) < 0) break }
+                return out.toByteArray()
+            }
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
 }

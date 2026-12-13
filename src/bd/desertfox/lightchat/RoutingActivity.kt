@@ -668,7 +668,12 @@ class RoutingActivity : Activity() {
             if (queue.isEmpty()) { prog.text = "Nothing shown to test"; return@setOnClickListener }
             fun go() {
                 run = TestAllRun(queue, prog, testAllBtn,
-                    onTick = { reRank(); refilter() },
+                    // P1-22: the ranking is applied ONCE at run end — reRank()
+                    // on every tick made the rows move under the finger while
+                    // a test was landing. On tick only the list is re-filtered
+                    // (order preserved), so the live Ready/Failed chips still
+                    // repaint in place without reordering.
+                    onTick = { refilter() },
                     onDone = { reRank(); refilter(); testAllBtn.text = "Test all (" + shown.size + ")" })
                 run!!.start()
             }

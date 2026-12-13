@@ -38,16 +38,49 @@ internal fun MainActivity.urisFrom(data: android.content.Intent?): List<android.
     return out
 }
 
+/** P1-25: the parking key for imports captured before any chat was open. */
+internal const val PENDING_NEW_KEY = "__new__"
+
+/** P1-26: the next free target for stem.ext — a save never overwrites an
+ *  existing file; duplicates get -2, -3, … Pure, so the JVM tests pin it. */
+internal fun uniquifySaveTarget(dir: java.io.File, stem: String, ext: String): java.io.File {
+    var f = java.io.File(dir, stem + "." + ext)
+    if (!f.exists()) return f
+    var n = 2
+    while (java.io.File(dir, stem + "-" + n + "." + ext).exists()) n++
+    return java.io.File(dir, stem + "-" + n + "." + ext)
+}
+
 internal fun MainActivity.importMany(uris: List<android.net.Uri>) {
     if (uris.isEmpty()) return
+    // P1-25: the target conversation is captured NOW — an import that
+    // finishes after the user switched chats must land in the chat it was
+    // started from, not in whatever chat is open when it finishes.
+    val target = conv
+    val targetKey = target?.id ?: PENDING_NEW_KEY
     Thread {
         val got = ArrayList<Att>()
-        for (u in uris) Attachments.importUri(this, u)?.let { got.add(it) }
+        var failed = 0
+        for (u in uris) {
+            val a = Attachments.importUri(this, u)
+            if (a != null) got.add(a) else failed++
+        }
         runOnUiThread {
             if (isFinishing || isDestroyed) return@runOnUiThread  // P0-10
             Store.log("attach imported: " + got.size + " file(s)")
-            pendingAtts.addAll(got)
-            refreshChips()
+            if (failed > 0)
+                Ui.toast(this, failed.toString() + " of " + uris.size +
+                    " file(s) could not be imported")
+            if (conv === target) {
+                pendingAtts.addAll(got)
+                refreshChips()
+            } else {
+                // A different chat is open now: park the attachments against
+                // the captured conversation so opening it restores them.
+                pendingAttsByConv.getOrPut(targetKey) { ArrayList() }.addAll(got)
+                Store.log("attach parked for " + (target?.title ?: "new chat") +
+                    ": " + got.size)
+            }
         }
     }.start()
 }
@@ -167,20 +200,41 @@ internal fun MainActivity.viewOutputImage(alt: String, url: String) {
 
 internal fun MainActivity.saveImageFileToGallery(name: String, absPath: String) {
     if (android.os.Build.VERSION.SDK_INT < 29) { Ui.toast(this, "Needs Android 10+"); return }
-    try {
-        val values = android.content.ContentValues()
-        values.put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, name)
-        values.put(android.provider.MediaStore.Images.Media.MIME_TYPE,
-            Attachments.mimeFromName(name).ifEmpty { "image/png" })
-        values.put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/LightChat")
-        val u = contentResolver.insert(
-            android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
-        if (u == null) { Ui.toast(this, "Save failed"); return }
-        contentResolver.openOutputStream(u)?.use { os ->
-            java.io.FileInputStream(absPath).use { it.copyTo(os) }
+    // P1-27: the copy runs on a background thread now; "Saved" is toasted
+    // only after the copy provably wrote bytes, and a failed copy deletes
+    // the MediaStore entry instead of leaving an empty gallery image.
+    Thread {
+        var uri: android.net.Uri? = null
+        var ok = false
+        var err = ""
+        try {
+            val values = android.content.ContentValues()
+            values.put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, name)
+            values.put(android.provider.MediaStore.Images.Media.MIME_TYPE,
+                Attachments.mimeFromName(name).ifEmpty { "image/png" })
+            values.put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/LightChat")
+            uri = contentResolver.insert(
+                android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            if (uri == null) {
+                err = "gallery entry could not be created"
+            } else {
+                var copied = 0L
+                contentResolver.openOutputStream(uri)!!.use { os ->
+                    java.io.FileInputStream(absPath).use { copied = it.copyTo(os) }
+                }
+                if (copied > 0L) ok = true else err = "nothing was copied"
+            }
+        } catch (e: Exception) { err = e.message ?: "save failed" }
+        if (!ok && uri != null) {
+            try { contentResolver.delete(uri, null, null) } catch (e: Exception) {}
         }
-        Ui.toast(this, "Saved to Pictures/LightChat")
-    } catch (e: Exception) { Ui.toast(this, "Save failed: " + e.message) }
+        val done = ok
+        runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread  // P0-10
+            if (done) Ui.toast(this, "Saved to Pictures/LightChat")
+            else Ui.toast(this, "Save failed: " + err)
+        }
+    }.start()
 }
 
 internal fun MainActivity.saveImageToGallery(a: Att) {
@@ -232,8 +286,9 @@ internal fun MainActivity.saveReplyFile(m: Msg, format: String) {
     try {
         val first = m.content.split('\n').firstOrNull { it.isNotBlank() } ?: "reply"
         val stem = ChatExport.slug(first.trim().take(40)).ifEmpty { "reply" }
-        val name = stem + "." + format
-        val f = java.io.File(OutputKit.downloadsDir(this), name)
+        // P1-26: two replies with the same first line must not silently
+        // overwrite each other — the second save gets -2, -3, …
+        val f = uniquifySaveTarget(OutputKit.downloadsDir(this), stem, format)
         if (format == "docx") f.writeBytes(DocxWriter.build(m.content))
         else f.writeText(m.content)
         Ui.toast(this, "Saved " + f.name)

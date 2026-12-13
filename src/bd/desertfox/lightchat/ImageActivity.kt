@@ -170,8 +170,10 @@ class ImageActivity : Activity() {
         if (!busy.compareAndSet(false, true)) return
         status.text = "Generating ${width}x$height, seed $seed…"
         saveBtn.isEnabled = false
+        // P1-29: the prompt goes into a PATH segment, so form encoding's
+        // "+" is wrong — spaces must stay %20.
         val url = "https://image.pollinations.ai/prompt/" +
-            URLEncoder.encode(p, "UTF-8") +
+            URLEncoder.encode(p, "UTF-8").replace("+", "%20") +
             "?width=$width&height=$height&nologo=true&seed=$seed"
         Thread {
             var ok = false
@@ -180,20 +182,30 @@ class ImageActivity : Activity() {
                 val resp = http.newCall(Request.Builder().url(url).build()).execute()
                 resp.use { r ->
                     if (r.isSuccessful) {
-                        val bytes = r.body?.bytes() ?: ByteArray(0)
-                        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-                        if (bmp != null) {
-                            val f = File(cacheDir, "lightchat-image.png")
-                            f.outputStream().use { o -> bmp.compress(Bitmap.CompressFormat.PNG, 100, o) }
-                            lastFile = f
-                            runOnUiThread {
-                                if (isFinishing || isDestroyed) return@runOnUiThread  // P0-10
-                                image.setImageBitmap(bmp)
-                                status.text = "Done — ${bmp.width}x${bmp.height}"
-                                saveBtn.isEnabled = true
-                            }
-                            ok = true
-                        } else err = "Server did not return an image"
+                        // P1-29: the image body is read with the shared
+                        // capped reader — a huge response aborts at the cap
+                        // instead of materialising itself in RAM first.
+                        val bytes = r.body?.byteStream()?.let {
+                            Net.cappedBytes(it, 20 * 1024 * 1024)
+                        }
+                        if (bytes == null) {
+                            err = if (r.body == null) "empty response"
+                                  else "image over the 20 MB cap"
+                        } else {
+                            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                            if (bmp != null) {
+                                val f = File(cacheDir, "lightchat-image.png")
+                                f.outputStream().use { o -> bmp.compress(Bitmap.CompressFormat.PNG, 100, o) }
+                                lastFile = f
+                                runOnUiThread {
+                                    if (isFinishing || isDestroyed) return@runOnUiThread  // P0-10
+                                    image.setImageBitmap(bmp)
+                                    status.text = "Done — ${bmp.width}x${bmp.height}"
+                                    saveBtn.isEnabled = true
+                                }
+                                ok = true
+                            } else err = "Server did not return an image"
+                        }
                     } else err = "HTTP ${r.code}"
                 }
             } catch (e: Exception) { err = e.message ?: "network error" }
@@ -208,13 +220,53 @@ class ImageActivity : Activity() {
 
     private fun save() {
         val f = lastFile ?: return
+        // P1-29: the gallery save uses MediaStore (Pictures/LightChat), so
+        // gallery apps actually see the image — the old app-specific folder
+        // was invisible to them. Same verified pattern as P1-27: the copy
+        // runs on a background thread, "Saved" only after provable bytes,
+        // and a failed copy deletes the entry. Below Android 10 the
+        // app-specific folder remains, now labelled as such.
+        if (android.os.Build.VERSION.SDK_INT < 29) {
+            try {
+                val dir = File(getExternalFilesDir(Environment.DIRECTORY_PICTURES), "LightChat")
+                dir.mkdirs()
+                val out = File(dir, "lightchat-${System.currentTimeMillis()}.png")
+                f.copyTo(out, overwrite = true)
+                Ui.toast(this, "Saved to app folder: ${out.absolutePath}")
+                status.text = "Saved to ${out.absolutePath}"
+            } catch (e: Exception) {
+                Ui.toast(this, "Save failed: ${e.message}")
+            }
+            return
+        }
         try {
-            val dir = File(getExternalFilesDir(Environment.DIRECTORY_PICTURES), "LightChat")
-            dir.mkdirs()
-            val out = File(dir, "lightchat-${System.currentTimeMillis()}.png")
-            f.copyTo(out, overwrite = true)
-            Ui.toast(this, "Saved: ${out.absolutePath}")
-            status.text = "Saved to ${out.absolutePath}"
+            val values = android.content.ContentValues()
+            values.put(android.provider.MediaStore.Images.Media.DISPLAY_NAME,
+                "lightchat-${System.currentTimeMillis()}.png")
+            values.put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/png")
+            values.put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/LightChat")
+            val u = contentResolver.insert(
+                android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            if (u == null) { Ui.toast(this, "Save failed"); return }
+            Thread {
+                var ok = false
+                var err = ""
+                try {
+                    var copied = 0L
+                    contentResolver.openOutputStream(u)!!.use { os ->
+                        f.inputStream().use { copied = it.copyTo(os) }
+                    }
+                    if (copied > 0L) ok = true else err = "nothing was copied"
+                } catch (e: Exception) { err = e.message ?: "save failed" }
+                if (!ok) { try { contentResolver.delete(u, null, null) } catch (e: Exception) {} }
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread  // P0-10
+                    if (ok) {
+                        Ui.toast(this, "Saved to Pictures/LightChat")
+                        status.text = "Saved to Pictures/LightChat"
+                    } else Ui.toast(this, "Save failed: " + err)
+                }
+            }.start()
         } catch (e: Exception) {
             Ui.toast(this, "Save failed: ${e.message}")
         }

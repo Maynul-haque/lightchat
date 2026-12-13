@@ -723,23 +723,36 @@ class SettingsActivity : Activity() {
                 .setNegativeButton("Cancel", null)
                 .show())
         } else if (requestCode == reqImport) {
-            try {
-                val text = contentResolver.openInputStream(uri)!!
-                    .readBytes().toString(Charsets.UTF_8)
-                val msg = Backup.restore(this, text)
-                if (msg == null) Ui.toast(this, "Not a LightChat backup file")
-                else {
-                    Ui.toast(this, msg)
-                    // P1-16: a structural refusal restored nothing — the
-                    // post-restore refresh must not run for it.
-                    if (msg.startsWith("Invalid backup")) return
-                    sysEt.setText(Store.settings.systemPrompt)
-                    refreshDefault()
-                    refreshCatalog()
+            // P1-24: the backup file is read on a background thread with the
+            // cap enforced DURING the read (the P1-13 shared reader), and the
+            // restore runs there too — every UI step lands back on the main
+            // thread with the P0-10 finish guard.
+            Thread {
+                try {
+                    val text = contentResolver.openInputStream(uri)!!.use {
+                        Net.cappedStream(it, 20 * 1024 * 1024)
+                    } ?: throw RuntimeException("file over the 20 MB cap")
+                    val msg = Backup.restore(this, text)
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread  // P0-10
+                        if (msg == null) Ui.toast(this, "Not a LightChat backup file")
+                        else {
+                            Ui.toast(this, msg)
+                            // P1-16: a structural refusal restored nothing — the
+                            // post-restore refresh must not run for it.
+                            if (msg.startsWith("Invalid backup")) return@runOnUiThread
+                            sysEt.setText(Store.settings.systemPrompt)
+                            refreshDefault()
+                            refreshCatalog()
+                        }
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        Ui.toast(this, "Import failed: " + (e.message ?: e.javaClass.simpleName))
+                    }
                 }
-            } catch (e: Exception) {
-                Ui.toast(this, "Import failed: " + (e.message ?: e.javaClass.simpleName))
-            }
+            }.start()
         }
     }
 

@@ -519,10 +519,19 @@ class ProvidersActivity : Activity() {
 
         fun tempProvider(): Provider = Provider(
             existing?.id ?: "tmp", nameEt.text.toString().trim(),
-            urlEt.text.toString().trim(), keyEt.text.toString(), ArrayList(localModels),
+            urlEt.text.toString().trim(), keyEt.text.toString().trim(), ArrayList(localModels),
             enabledCb.isChecked,
             customHeaders = parseHeaders(headersEt.text.toString()),
-            agentMode = agentSel)
+            agentMode = agentSel).also { tp ->
+                // P1-23: the probe carries the EXTRA keys too — Fetch/Test now
+                // work when the primary key is dead but an extra key works,
+                // exactly like real sends.
+                for (line in extraEt.text.toString().split("\n")) {
+                    val (k, _) = parseKeyLine(line)
+                    if (k.isNotEmpty() && !tp.keys.contains(k)) tp.keys.add(k)
+                }
+                tp.syncKeyUsage()
+            }
 
         fetchBtn.setOnClickListener {
             val url = urlEt.text.toString().trim()
@@ -572,12 +581,19 @@ class ProvidersActivity : Activity() {
             }
             val sel = HashSet(allowedSel)
             val shown = ArrayList<String>()
+            // P1-22: resort applies the search query too — during a Test all
+            // run it can no longer pop the full list back over a filtered
+            // view (rows moved under the finger). queryText is updated by the
+            // search box below; at popup open it is empty.
+            var queryText = ""
             fun resort() {
                 // Ready models float to the top after a test run; the rest
                 // keep their listed order.
+                val t = queryText.trim().lowercase()
                 val ready = ArrayList<String>()
                 val rest = ArrayList<String>()
                 for (m in localModels) {
+                    if (t.isNotEmpty() && !m.lowercase().contains(t)) continue
                     if (modelStatus[m] == "ready") ready.add(m) else rest.add(m)
                 }
                 shown.clear()
@@ -642,18 +658,11 @@ class ProvidersActivity : Activity() {
             search.addTextChangedListener(object : android.text.TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
                 override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {
-                    // Filtering keeps the Ready-first order: walk localModels
-                    // and bucket matches the same way resort() does.
-                    val ready = ArrayList<String>()
-                    val rest = ArrayList<String>()
-                    val t = (s?.toString() ?: "").trim().lowercase()
-                    for (m in localModels) {
-                        if (t.isNotEmpty() && !m.lowercase().contains(t)) continue
-                        if (modelStatus[m] == "ready") ready.add(m) else rest.add(m)
-                    }
-                    shown.clear()
-                    shown.addAll(ready)
-                    shown.addAll(rest)
+                    // P1-22: the watcher only updates the query and calls
+                    // resort() — the filter lives in ONE place, so a Test all
+                    // run keeps the filtered view.
+                    queryText = s?.toString() ?: ""
+                    resort()
                     (lv.adapter as android.widget.BaseAdapter).notifyDataSetChanged()
                     if (shown.isNotEmpty()) lv.setSelection(0)
                 }
@@ -746,10 +755,17 @@ class ProvidersActivity : Activity() {
             // Tapping "Allow all ready" must keep the popup open so the user
             // sees every Ready row check itself.
             ad.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
-                sel.clear()
-                for (m in localModels) if (modelStatus[m] == "ready") sel.add(m)
+                // P1-21: the Ready set is collected FIRST — a hand-picked
+                // selection survives a tap with no Ready models yet, instead
+                // of being cleared before the check and lost.
+                val ready = ArrayList<String>()
+                for (m in localModels) if (modelStatus[m] == "ready") ready.add(m)
+                if (ready.isEmpty()) {
+                    prog.text = "No Ready models yet - run Test all first"
+                    return@setOnClickListener
+                }
+                sel.clear(); sel.addAll(ready)
                 (lv.adapter as android.widget.BaseAdapter).notifyDataSetChanged()
-                if (sel.isEmpty()) prog.text = "No Ready models yet - run Test all first"
             }
             Dialogs.beautify(ad)
             // v1.3.20 item 59: near-full-height popup — more rows fit, the
@@ -794,7 +810,7 @@ class ProvidersActivity : Activity() {
                 val headers = parseHeaders(headersEt.text.toString())
                 if (existing == null) {
                     val np = Provider(UUID.randomUUID().toString(), name, url,
-                        keyEt.text.toString(), ArrayList(localModels), enabledCb.isChecked, HashSet(allowedSel),
+                        keyEt.text.toString().trim(), ArrayList(localModels), enabledCb.isChecked, HashSet(allowedSel),
                         LinkedHashMap(headers), agentSel)
                     val labels = HashMap<String, String?>()
                     for (line in extraEt.text.toString().split("\n")) {
@@ -820,7 +836,7 @@ class ProvidersActivity : Activity() {
                     }
                     val newKeys = ArrayList<String>()
                     val newLabels = ArrayList<String?>()
-                    val k1 = keyEt.text.toString()
+                    val k1 = keyEt.text.toString().trim()
                     if (k1.isNotEmpty()) { newKeys.add(k1); newLabels.add(oldLabels[k1]) }
                     for (line in extraEt.text.toString().split("\n")) {
                         val (k, l) = parseKeyLine(line)
@@ -914,13 +930,26 @@ class ProvidersActivity : Activity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (requestCode == 51 && resultCode == RESULT_OK && data?.data != null) {
-            try {
-                val t = contentResolver.openInputStream(data.data!!)!!
-                    .readBytes().toString(Charsets.UTF_8)
-                importKeys(t)
-            } catch (e: Exception) {
-                Ui.toast(this, "Could not read the file: " + (e.message ?: ""))
-            }
+            val uri = data.data!!
+            // P1-24: the import file is read on a background thread with the
+            // 20 MB cap enforced DURING the read (the P1-13 shared reader) —
+            // an oversized selection can no longer freeze the UI or OOM.
+            Thread {
+                try {
+                    val t = contentResolver.openInputStream(uri)!!.use {
+                        Net.cappedStream(it, 20 * 1024 * 1024)
+                    } ?: throw RuntimeException("file over the 20 MB cap")
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread  // P0-10
+                        importKeys(t)
+                    }
+                } catch (e: Exception) {
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        Ui.toast(this, "Could not read the file: " + (e.message ?: ""))
+                    }
+                }
+            }.start()
         }
     }
 
