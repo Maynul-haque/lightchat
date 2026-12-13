@@ -77,8 +77,8 @@ object ChatClient {
     private const val RESP_IDLE_MS = 180000L
     /** Honest UA: a fake Chrome UA on top of OkHttp's TLS stack has the wrong
      *  fingerprint for Chrome, so Cloudflare-fronted gateways flag it as a bot
-     *  (HTTP 403 "Just a moment..."). RikkaHub uses an honest app UA and its
-     *  /models fetch works on the same gateways. */
+     *  (HTTP 403 "Just a moment..."). An honest app UA works on the same
+     *  gateways, and the /models fetch depends on it. */
     private const val USER_AGENT = "LightChat/" + BuildInfo.VERSION_NAME
     private val JSON_TYPE = "application/json; charset=utf-8".toMediaType()
 

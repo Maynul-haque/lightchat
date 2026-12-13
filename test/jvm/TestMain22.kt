@@ -2,7 +2,7 @@ package bd.desertfox.lightchat
 
 import java.util.zip.Deflater
 
-/** v1.3.9 item 44: DocPdf — the RikkaHub-style parser (page tree, font
+/** v1.3.9 item 44: DocPdf — the page-tree parser (font
  *  decoding with ToUnicode/Differences, ObjStm expansion) is the app's ONLY
  *  PDF text path now; the old scan-the-bytes extractor is gone. These tests
  *  build real structured PDFs (catalog, page tree, fonts, ToUnicode CMap)

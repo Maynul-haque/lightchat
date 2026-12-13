@@ -4,10 +4,10 @@ import java.io.ByteArrayOutputStream
 import java.util.zip.Inflater
 
 /**
- * v1.3.9 item 44: RikkaHub-style PDF text parser — the app's only PDF text
- * path now (the old scan-the-bytes extractor was dropped at the user's call).
+ * v1.3.9 item 44: PDF text parser — the app's only PDF text path now (the
+ * old scan-the-bytes extractor was dropped at the user's call).
  *
- * What it does, in RikkaHub's spirit but much smaller:
+ * What it does, modelled on a full reference parser but much smaller:
  *  - Rebuilds the object table by scanning the file for "N 0 obj" bodies
  *    (xref tables and xref streams are never needed), and expands objects
  *    that live inside /ObjStm compressed object streams.
@@ -212,22 +212,19 @@ object DocPdf {
      *  when the file has no trailer dict), never from any occurrence of
      *  the word in the file. */
     private fun isEncrypted(objs: HashMap<Int, PObj>, bytes: ByteArray): Boolean {
+        // The last "trailer" keyword in the file is the real trailer dict
+        // (nothing legal follows it but the xref table, startxref and %%EOF),
+        // so scanning back to it and then to EOF catches both shapes: the
+        // trailer dict before startxref, and a trailer written straight at
+        // EOF with no startxref at all. The catalog fallback covers xref
+        // streams, which have no trailer dict. The old whole-file scan
+        // refused an unencrypted PDF whose content merely contained the
+        // word "/Encrypt"; this never looks before the trailer.
         val tail = Math.max(0, bytes.size - 4096)
-        var i = bytes.size - STARTXREF_KW.size
+        var i = bytes.size - TRAILER_KW.size
         while (i >= tail) {
-            if (matches(bytes, i, STARTXREF_KW)) {
-                // A trailer dict, when present, sits just before startxref.
-                var j = i
-                val floor = Math.max(tail, i - 2048)
-                while (j >= floor) {
-                    if (matches(bytes, j, TRAILER_KW)) {
-                        return findAscii(bytes, ENCRYPT_KW, j,
-                            Math.min(bytes.size, j + 2048)) >= 0
-                    }
-                    j--
-                }
-                break // xref-stream file: no trailer dict
-            }
+            if (matches(bytes, i, TRAILER_KW))
+                return findAscii(bytes, ENCRYPT_KW, i, bytes.size) >= 0
             i--
         }
         for (o in objs.values) if (RE_CAT.containsMatchIn(o.dict))

@@ -245,7 +245,7 @@ object Dialogs {
             override fun afterTextChanged(s: android.text.Editable?) {}
         })
 
-        // provider filter chips, horizontally scrollable (RikkaHub style)
+        // provider filter chips, horizontally scrollable
         val chipRow = LinearLayout(act)
         chipRow.orientation = LinearLayout.HORIZONTAL
         val hscroll = HorizontalScrollView(act)
