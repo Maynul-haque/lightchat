@@ -62,7 +62,14 @@ object CatalogSync {
         try {
             val tmp = File(ctx.filesDir, "catalog.json.tmp")
             tmp.writeText(text)
-            if (!tmp.renameTo(file(ctx))) file(ctx).writeText(text)
+            // P2-11: a failed rename used to fall back to truncating the
+            // live file with writeText — a crash mid-write left a broken or
+            // empty catalog the Models tab then loads. The previous file
+            // stays until a rename actually succeeds.
+            if (!tmp.renameTo(file(ctx))) {
+                Store.log("catalog save: rename failed — previous catalog kept")
+                try { tmp.delete() } catch (e2: Exception) {}
+            }
         } catch (e: Exception) {}
     }
 
@@ -94,17 +101,27 @@ object CatalogSync {
     }
 
     /** Monthly auto-sync: at most once every 30 days, background thread. */
+    /** P2-11: one sync at a time, and a failed cold-start sync backs off
+     *  30 minutes instead of retrying on every cold start. */
+    private val syncing = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile private var lastFailAt = 0L
+    private const val RETRY_AFTER_MS = 30 * 60_000L
+
     fun maybeAuto(ctx: Context) {
         try {
             if (file(ctx).exists() &&
                 System.currentTimeMillis() - Store.settings.catalogSyncedAt < AUTO_EVERY_MS) return
+            if (System.currentTimeMillis() - lastFailAt < RETRY_AFTER_MS) return
+            if (!syncing.compareAndSet(false, true)) return
             Thread {
-                val msg = sync(ctx)
-                if (!msg.startsWith("Sync failed")) {
-                    Store.settings.catalogSyncedAt = System.currentTimeMillis()
-                    Store.save()
-                }
-                Store.log("catalog sync: " + msg)
+                try {
+                    val msg = sync(ctx)
+                    if (!msg.startsWith("Sync failed")) {
+                        Store.settings.catalogSyncedAt = System.currentTimeMillis()
+                        Store.save()
+                    } else lastFailAt = System.currentTimeMillis()
+                    Store.log("catalog sync: " + msg)
+                } finally { syncing.set(false) }
             }.apply { name = "catalog-sync"; isDaemon = true }.start()
         } catch (e: Exception) {}
     }

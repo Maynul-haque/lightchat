@@ -25,9 +25,22 @@ object DocxWriter {
     private val ITAL = Pattern.compile("\\*([^*]+)\\*")
     private val WS = Pattern.compile("\\s+")
 
-    fun esc(s: String): String = s
-        .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-        .replace("\"", "&quot;")
+    fun esc(s0: String): String {
+        // P2-6: XML 1.0 has no numeric escapes for control characters — a
+        // reply carrying \u0001 etc. produced a file Word refuses to open.
+        // The only legal controls are tab, LF and CR; strip everything else
+        // below 0x20 plus the noncharacters FFFE/FFFF.
+        val sb = StringBuilder(s0.length)
+        for (ch in s0) {
+            val c = ch.code
+            if ((c < 0x20 && c != 0x09 && c != 0x0A && c != 0x0D) ||
+                c == 0xFFFE || c == 0xFFFF) continue
+            sb.append(ch)
+        }
+        return sb.toString()
+            .replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+            .replace("\"", "&quot;")
+    }
 
     /** One styled run inside a paragraph. */
     private class Seg(val text: String, val bold: Boolean, val italic: Boolean,

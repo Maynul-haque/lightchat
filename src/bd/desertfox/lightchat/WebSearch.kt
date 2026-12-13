@@ -133,7 +133,11 @@ object WebSearch {
     fun searchOut(query: String, cfg: SearchCfg = SearchCfg()): Outcome {
         val q = normalizeQuery(query)
         if (q.isEmpty()) return Outcome(emptyList(), "none")
-        val cacheKey = cfg.provider + "|" + cfg.dateFilter + "|" + q
+        // P2-10: the resolved provider chain is part of the key — toggling a
+        // provider or changing its key used to serve 10 minutes of the old
+        // chain's cached results.
+        val chain = chainFor(cfg)
+        val cacheKey = chain.joinToString(",") + "|" + cfg.dateFilter + "|" + q
         cacheGet(cacheKey)?.let {
             TraceLog.log("search", "cache hit results=" + it.size)
             return Outcome(it, null)
@@ -146,7 +150,6 @@ object WebSearch {
         // limits spread across them, and (b) run them in PARALLEL and take
         // the first useful answer, so one dead key no longer costs its full
         // 10-second timeout before the next provider even starts.
-        val chain = chainFor(cfg)
         val api = chain.filter { it != "ddg" }
         val rotated = if (cfg.provider == "auto" && api.size > 1) {
             val off = Math.floorMod(rot.getAndIncrement(), api.size)
@@ -223,10 +226,11 @@ object WebSearch {
     fun deepSearch(query: String, cfg: SearchCfg): Outcome {
         val q = normalizeQuery(query)
         if (q.isEmpty()) return Outcome(emptyList(), "none")
-        val cacheKey = "deep|" + cfg.dateFilter + "|" + q
+        // P2-10: chain fingerprint in the deep-search key too.
+        val chain = chainFor(cfg)
+        val cacheKey = chain.joinToString(",") + "|deep|" + cfg.dateFilter + "|" + q
         cacheGet(cacheKey)?.let { return Outcome(it, null) }
         val t0 = System.currentTimeMillis()
-        val chain = chainFor(cfg)
         val merged = ArrayList<WebResult>()
         var kind = "network"
         for (name in chain) {
@@ -649,41 +653,46 @@ object WebSearch {
     fun parse(html: String): List<WebResult> {
         val out = ArrayList<WebResult>()
         var total = 0
-        val links = ArrayList<Pair<String, String>>()
-        var m = A_TAG.matcher(html)
-        while (m.find()) links.add(Pair(cleanUrl(m.group(1)), cleanText(m.group(2))))
-        if (links.isEmpty()) {
-            m = A_TAG_LITE.matcher(html)
-            while (m.find()) links.add(Pair(cleanUrl(m.group(1)), cleanText(m.group(2))))
-        }
-        // Item 6: tolerant fallback — when DuckDuckGo's current classes are
-        // gone or the attribute order changed, accept any plain result-looking
-        // link: an http(s) href pointing outside DuckDuckGo with text.
-        if (links.isEmpty()) {
-            val g = A_GENERIC.matcher(html)
-            while (g.find()) {
-                val u = cleanUrl(g.group(1))
-                val t = cleanText(g.group(2))
-                if (u.isEmpty() || t.isEmpty()) continue
-                val host = u.substringAfter("://").substringBefore('/')
-                if (host.endsWith("duckduckgo.com") || host.endsWith("duck.co")) continue
-                links.add(Pair(u, t))
+        // P2-10: results are (url, title, snippet) triples bound in document
+        // order — the old parallel lists attached snippet i to result i, so
+        // a single result without a snippet shifted every later snippet up
+        // a row onto the wrong result.
+        class Raw(val url: String, val title: String, var snip: String)
+        val raws = ArrayList<Raw>()
+        fun collect(linkPat: java.util.regex.Pattern, snipPat: java.util.regex.Pattern?) {
+            val lm = linkPat.matcher(html)
+            val links = ArrayList<Pair<Int, Pair<String, String>>>()
+            while (lm.find())
+                links.add(Pair(lm.start(), Pair(cleanUrl(lm.group(1)), cleanText(lm.group(2)))))
+            if (links.isEmpty()) return
+            val ss = ArrayList<Pair<Int, String>>()
+            if (snipPat != null) {
+                val sm = snipPat.matcher(html)
+                while (sm.find()) ss.add(Pair(sm.start(), cleanText(sm.group(1))))
+            }
+            for ((idx, l) in links.withIndex()) {
+                val nextLink = if (idx + 1 < links.size) links[idx + 1].first else html.length
+                var snip = ""
+                for ((sStart, sTxt) in ss)
+                    if (sStart > l.first && sStart < nextLink) { snip = sTxt; break }
+                raws.add(Raw(l.second.first, l.second.second, snip))
             }
         }
-        val snippets = ArrayList<String>()
-        var s = SNIP.matcher(html)
-        while (s.find()) snippets.add(cleanText(s.group(1)))
-        if (snippets.isEmpty()) {
-            s = SNIP_LITE.matcher(html)
-            while (s.find()) snippets.add(cleanText(s.group(1)))
+        collect(A_TAG, SNIP)
+        if (raws.isEmpty()) collect(A_TAG_LITE, SNIP_LITE)
+        if (raws.isEmpty()) {
+            collect(A_GENERIC, null)
+            // Item 6's duck-host filter, kept from the old fallback pass.
+            raws.removeAll { val h = it.url.substringAfter("://").substringBefore('/')
+                h.endsWith("duckduckgo.com") || h.endsWith("duck.co") }
         }
         // P1-1: dedup by normalised URL (scheme/host-insensitive, no query),
         // then enforce the context cap on the deduped list.
         val seen = HashSet<String>()
-        for (i in links.indices) {
+        for (r in raws) {
             if (out.size >= MAX_RESULTS) break
-            val title = links[i].second
-            val url = links[i].first
+            val title = r.title
+            val url = r.url
             if (title.isEmpty() || url.isEmpty()) continue
             val norm = url.lowercase()
                 .replaceFirst("^https?://".toRegex(), "")
@@ -691,7 +700,7 @@ object WebSearch {
                 .substringBefore('?')
                 .trimEnd('/')
             if (!seen.add(norm)) continue
-            var snippet = if (i < snippets.size) snippets[i] else ""
+            var snippet = r.snip
             if (snippet.length > 600) snippet = snippet.substring(0, 600)
             val len = title.length + snippet.length + url.length + 8
             if (total + len > MAX_CHARS) break
@@ -711,11 +720,13 @@ object WebSearch {
         if (u.contains("duckduckgo.com/l/") && idx >= 0) {
             val enc = u.substring(idx + marker.length)
             val end = enc.indexOf('&').let { if (it < 0) enc.length else it }
+            // P2-10: hrefs carry HTML-escaped ampersands — unescape so the
+            // cleaned URL matches what the page really links to.
             return try {
-                java.net.URLDecoder.decode(enc.substring(0, end), "UTF-8")
-            } catch (e: Exception) { u }
+                java.net.URLDecoder.decode(enc.substring(0, end), "UTF-8").replace("&amp;", "&")
+            } catch (e: Exception) { u.replace("&amp;", "&") }
         }
-        return u
+        return u.replace("&amp;", "&")
     }
 
     private fun cleanText(raw: String): String {

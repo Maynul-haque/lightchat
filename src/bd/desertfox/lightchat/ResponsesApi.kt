@@ -40,7 +40,11 @@ object ResponsesApi {
                 when (part.optString("type")) {
                     "text" -> {
                         val s = part.optString("text")
-                        if (s.isNotBlank()) out.put(inputText(s))
+                        // P2-9: an assistant message's parts-array text was
+                        // emitted as input_text (latent — no current caller,
+                        // but wrong the day someone sends assistant parts).
+                        if (s.isNotBlank())
+                            out.put(if (assistant) outputText(s) else inputText(s))
                     }
                     "image_url" -> {
                         val url = part.optJSONObject("image_url")?.optString("url")
@@ -126,6 +130,12 @@ object ResponsesApi {
             j.optJSONObject("response")?.optJSONObject("error")?.optString("message")
                 ?.takeIf { it.isNotEmpty() } ?: "model failed"
         "error" -> j.optString("message").takeIf { it.isNotEmpty() } ?: "error"
+        // P2-9: a reply that hit its cap arrives as response.incomplete —
+        // the old code ignored it, so a truncated reply counted as success.
+        "response.incomplete" ->
+            "response incomplete" + (j.optJSONObject("response")
+                ?.optJSONObject("incomplete_details")?.optString("reason")
+                ?.takeIf { it.isNotEmpty() }?.let { ": " + it } ?: "")
         else -> null
     }
 

@@ -244,13 +244,15 @@ object LanServer {
      *  ("Bearer <key>" or the bare key) or, when that header is absent,
      *  x-api-key — Anthropic-shaped clients send x-api-key and every one of
      *  them was 401'd before P1-7. */
-    internal class Hdrs(val contentLength: Int, val auth: String, val expectContinue: Boolean)
+    internal class Hdrs(val contentLength: Int, val auth: String, val expectContinue: Boolean,
+                        val chunked: Boolean)
 
     internal fun readHeaders(inp: InputStream, deadline: Long): Hdrs {
         var contentLength = -1
         var auth = ""
         var xApiKey = ""
         var expectContinue = false
+        var chunked = false
         var count = 0
         var bytes = 0
         while (true) {
@@ -270,9 +272,11 @@ object LanServer {
                 xApiKey = h.substringAfter(":").trim()
             if (h.startsWith("Expect:", true) && h.contains("100-continue", true))
                 expectContinue = true
+            if (h.startsWith("Transfer-Encoding:", true) && h.contains("chunked", true))
+                chunked = true
         }
         if (auth.isBlank()) auth = xApiKey
-        return Hdrs(contentLength, auth, expectContinue)
+        return Hdrs(contentLength, auth, expectContinue, chunked)
     }
 
     /** Wishlist item 8: the auth check. Accepts the unified key or any
@@ -280,7 +284,10 @@ object LanServer {
      *  constant time. Returns the key's display name for the request log, or
      *  null when nothing matches. */
     fun matchKey(auth: String): String? {
-        val raw = auth.removePrefix("Bearer ").trim()
+        // P2-7: the scheme is case-insensitive per RFC 7235 — a lowercase
+        // "bearer" header used to 401.
+        val t = auth.trim()
+        val raw = if (t.startsWith("Bearer ", ignoreCase = true)) t.substring(7).trim() else t
         if (raw.isEmpty()) return null
         val uk = Store.settings.unifiedKey
         if (uk.isNotEmpty() && MessageDigest.isEqual(raw.toByteArray(), uk.toByteArray()))
@@ -295,6 +302,44 @@ object LanServer {
                 return k.name.ifBlank { k.id }
         }
         return null
+    }
+
+    /** P2-7: decode a Transfer-Encoding: chunked request body within
+     *  [maxBody]. Some clients (streaming SDKs, curl) send no Content-Length
+     *  at all — the old path 411'd them. Throws IllegalStateException on
+     *  malformed framing or over-cap bodies so the caller replies 400/413
+     *  instead of hanging or closing silently. */
+    private fun readChunked(inp: InputStream, deadline: Long, maxBody: Int): String {
+        val out = java.io.ByteArrayOutputStream()
+        while (true) {
+            if (System.currentTimeMillis() > deadline)
+                throw IllegalStateException("request deadline exceeded")
+            val line = readLineRaw(inp, deadline)
+                ?: throw IllegalStateException("truncated chunked body")
+            val size = line.substringBefore(';').trim().toIntOrNull(16)
+                ?: throw IllegalStateException("bad chunk size")
+            if (out.size() + size > maxBody)
+                throw IllegalStateException("chunked body too large")
+            if (size == 0) {
+                while (true) { // trailers, if any, until the blank line
+                    val t = readLineRaw(inp, deadline) ?: break
+                    if (t.isEmpty()) break
+                }
+                break
+            }
+            val buf = ByteArray(size)
+            var off = 0
+            while (off < size) {
+                if (System.currentTimeMillis() > deadline)
+                    throw IllegalStateException("request deadline exceeded")
+                val n = inp.read(buf, off, size - off)
+                if (n < 0) throw IllegalStateException("truncated chunked body")
+                off += n
+            }
+            out.write(buf, 0, size)
+            readLineRaw(inp, deadline) // CRLF after each chunk
+        }
+        return String(out.toByteArray(), Charsets.UTF_8)
     }
 
     private fun handle(s: Socket) {
@@ -333,7 +378,10 @@ object LanServer {
                 reply(s, 413, "{\"error\":{\"message\":\"request body too large\"}}")
                 return
             }
-            if (hd.contentLength <= 0 && method == "POST") {
+            // P2-7: chunked bodies carry no Content-Length — accept them
+            // (readChunked) instead of 411; still refuse lengthless
+            // non-chunked POSTs.
+            if (hd.contentLength <= 0 && method == "POST" && !hd.chunked) {
                 note(path, "no content length")
                 reply(s, 411, "{\"error\":{\"message\":\"Content-Length required\"}}")
                 return
@@ -370,6 +418,15 @@ object LanServer {
                 note(path, "request deadline exceeded")
                 reply(s, 408, "{\"error\":{\"message\":\"request deadline exceeded\"}}")
                 return
+            } else if (hd.chunked) try {
+                readChunked(inp, deadline, maxBody)
+            } catch (e: IllegalStateException) {
+                note(path, "bad chunked body: " + (e.message ?: ""))
+                if ((e.message ?: "").contains("too large"))
+                    reply(s, 413, "{\"error\":{\"message\":\"request body too large\"}}")
+                else
+                    reply(s, 400, "{\"error\":{\"message\":\"bad chunked body\"}}")
+                return
             } else ""
             when {
                 method == "GET" && path == "/v1/models" -> { note(path, "ok"); reply(s, 200, modelsJson()) }
@@ -395,7 +452,11 @@ object LanServer {
         val primary = pickPrimary(j.optString("model"))
             ?: run { reply(s, 500, "{\"error\":{\"message\":\"no provider configured\"}}"); return }
         val model = pickModel(j.optString("model"), primary)
-        val msgs = openAiMessages(j)
+        // P2-7: malformed messages array is a 400, not a closed socket.
+        val msgs = openAiMessages(j) ?: run {
+            reply(s, 400, "{\"error\":{\"message\":\"malformed messages array\"}}")
+            return
+        }
         val system = systemOf(j)
         if (j.optBoolean("stream", false)) {
             val out = s.getOutputStream()
@@ -461,7 +522,11 @@ object LanServer {
         val msgs = ArrayList<Msg>()
         val ja = j.optJSONArray("messages") ?: JSONArray()
         for (i in 0 until ja.length()) {
-            val m = ja.getJSONObject(i)
+            // P2-7: malformed element is a 400, not a closed socket.
+            val m = ja.optJSONObject(i) ?: run {
+                reply(s, 400, "{\"type\":\"error\",\"error\":{\"message\":\"malformed messages array\"}}")
+                return
+            }
             msgs.add(Msg(m.optString("role", "user"), textOf(m), 0L))
         }
         val system = j.optString("system", Store.settings.systemPrompt)
@@ -559,11 +624,14 @@ object LanServer {
         return Store.settings.systemPrompt
     }
 
-    private fun openAiMessages(j: JSONObject): List<Msg> {
+    /** null = a non-object element inside "messages" — the caller replies
+     *  400 (P2-7: it used to throw past the handler and close the socket
+     *  with no HTTP response). */
+    private fun openAiMessages(j: JSONObject): List<Msg>? {
         val msgs = ArrayList<Msg>()
         val ja = j.optJSONArray("messages") ?: JSONArray()
         for (i in 0 until ja.length()) {
-            val m = ja.getJSONObject(i)
+            val m = ja.optJSONObject(i) ?: return null
             val role = m.optString("role", "user")
             if (role == "system") continue
             msgs.add(Msg(role, textOf(m), 0L))
@@ -574,6 +642,9 @@ object LanServer {
     /** content is a string or the OpenAI parts array; only text is kept. */
     private fun textOf(m: JSONObject): String {
         val c = m.opt("content") ?: return ""
+        // P2-7: JSON null arrived here as JSONObject.NULL and became the
+        // literal string "null" — OpenAI semantics: null content is empty.
+        if (c === JSONObject.NULL) return ""
         if (c is JSONArray) {
             val sb = StringBuilder()
             for (k in 0 until c.length()) sb.append(c.optJSONObject(k)?.optString("text") ?: "")

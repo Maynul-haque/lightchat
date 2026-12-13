@@ -709,13 +709,20 @@ class SettingsActivity : Activity() {
                     "Anyone who gets the file can use your keys. Export anyway?")
                 .setPositiveButton("Export") { _, _ ->
                     try {
-                        contentResolver.openOutputStream(uri)!!.use {
-                            it.write(Backup.build(this).toByteArray(Charsets.UTF_8))
+                        val data = Backup.build(this)
+                        if (data.isEmpty()) {
+                            // P2-13: corrupt config — the export was refused,
+                            // the warning carries the reason.
+                            Ui.toast(this, Backup.lastExportWarning ?: "Export failed")
+                        } else {
+                            contentResolver.openOutputStream(uri)!!.use {
+                                it.write(data.toByteArray(Charsets.UTF_8))
+                            }
+                            // 6b: an export-side decrypt failure warns instead of
+                            // failing silently (the backup file itself is unchanged).
+                            val warn = Backup.lastExportWarning
+                            Ui.toast(this, if (warn == null) "Backup saved" else "Backup saved — " + warn)
                         }
-                        // 6b: an export-side decrypt failure warns instead of
-                        // failing silently (the backup file itself is unchanged).
-                        val warn = Backup.lastExportWarning
-                        Ui.toast(this, if (warn == null) "Backup saved" else "Backup saved — " + warn)
                     } catch (e: Exception) {
                         Ui.toast(this, "Export failed: " + (e.message ?: e.javaClass.simpleName))
                     }

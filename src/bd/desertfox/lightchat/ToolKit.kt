@@ -209,11 +209,33 @@ object ToolKit {
             if (b[0] == 100.toByte() && (b[1].toInt() and 0xC0) == 64) return true // CGNAT
             if (b[0] == 169.toByte() && b[1] == 254.toByte()) return true
             if (b[0] == 0.toByte()) return true
+            // P2-8: multicast 224-239 and reserved 240-255 are not public
+            // either — SSRF gates must refuse them like the rest.
+            val u0 = b[0].toInt() and 0xFF
+            if (u0 >= 224) return true
             return false
         }
         // IPv6
-        if (b.size == 16 && b[10] == 0xff.toByte() && b[11] == 0xff.toByte())
-            return isPrivateInet(java.net.Inet4Address.getByAddress(b.copyOfRange(12, 16)))
+        if (b.size == 16) {
+            // P2-8: validate the FULL ::ffff:0:0/96 prefix before trusting
+            // the embedded IPv4 — the old check looked only at bytes 10-11,
+            // so e.g. ::fffe:102:304 read as a mapped address.
+            val zero96 = b[0] == 0.toByte() && b[1] == 0.toByte() && b[2] == 0.toByte() &&
+                b[3] == 0.toByte() && b[4] == 0.toByte() && b[5] == 0.toByte() &&
+                b[6] == 0.toByte() && b[7] == 0.toByte() && b[8] == 0.toByte() &&
+                b[9] == 0.toByte()
+            if (zero96 && b[10] == 0xff.toByte() && b[11] == 0xff.toByte())
+                return isPrivateInet(java.net.Inet4Address.getByAddress(b.copyOfRange(12, 16)))
+            // NAT64 64:ff9b::/96 — well-known prefix, embedded IPv4 at the tail.
+            if (b[0] == 0.toByte() && b[1] == 0x64.toByte() && b[2] == 0xff.toByte() &&
+                b[3] == 0x9b.toByte() && b[4] == 0.toByte() && b[5] == 0.toByte() &&
+                b[6] == 0.toByte() && b[7] == 0.toByte() && b[8] == 0.toByte() &&
+                b[9] == 0.toByte() && b[10] == 0.toByte() && b[11] == 0.toByte())
+                return isPrivateInet(java.net.Inet4Address.getByAddress(b.copyOfRange(12, 16)))
+            // 6to4 2002::/16 — the embedded IPv4 sits at bytes 2-5.
+            if (b[0] == 0x20.toByte() && b[1] == 0x02.toByte())
+                return isPrivateInet(java.net.Inet4Address.getByAddress(b.copyOfRange(2, 6)))
+        }
         if (b[0] == 0xfe.toByte() && (b[1].toInt() and 0xC0) == 0x80) return true // fe80::
         if ((b[0].toInt() and 0xFE) == 0xFC) return true // fc00::/7 unique-local
         if (b[0] == 0xff.toByte()) return true // multicast

@@ -26,13 +26,13 @@ import javax.net.ssl.SSLContext
  *  KeyStore verifies the DER on load, so a malformed build fails fast in
  *  ensure() and the server falls back to plain HTTP. */
 object TlsKit {
-    private var cache: Material? = null
+    @Volatile private var cache: Material? = null
 
     class Material(val cert: X509Certificate, val key: java.security.PrivateKey,
                    val fingerprint: String)
 
     /** Loads (or generates) the cert material; null when TLS is unusable. */
-    fun ensure(): Material? {
+    fun ensure(): Material? = synchronized(this) {
         cache?.let { return it }
         return try {
             val ctx = Store.appContext() ?: return null
@@ -43,8 +43,19 @@ object TlsKit {
             val kp: KeyPair
             val cert: X509Certificate
             if (certF.exists() && keyF.exists()) {
-                cert = CertificateFactory.getInstance("X.509").generateCertificate(
-                    pemBody(certF.readText()).inputStream()) as X509Certificate
+                // P2-12: a corrupt or expired cert used to keep TLS broken
+                // until app data was cleared (only a blank key regenerated).
+                // Parse + validate on load; on failure regenerate from scratch.
+                cert = try {
+                    val c = CertificateFactory.getInstance("X.509").generateCertificate(
+                        pemBody(certF.readText()).inputStream()) as X509Certificate
+                    c.checkValidity()
+                    c
+                } catch (e: Exception) {
+                    Store.log("tls cert unreadable or expired — regenerating")
+                    certF.delete(); keyF.delete()
+                    return ensure()
+                }
                 val pkcs8b64 = KeyVault.decrypt(keyF.readText().trim())
                 if (pkcs8b64.isBlank()) { Store.log("tls key unreadable — regenerating"); certF.delete(); keyF.delete(); return ensure() }
                 val kf = KeyFactory.getInstance("RSA")

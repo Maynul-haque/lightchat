@@ -19,7 +19,17 @@ object Backup {
     }
 
     fun build(ctx: Context): String {
-        val cfg = try { JSONObject(read(ctx, "config.json")) } catch (e: Exception) { JSONObject() }
+        // P2-13: a corrupt config used to export silently as {} — a backup
+        // that restores as "no providers". Refuse instead: the caller shows
+        // lastExportWarning and writes nothing.
+        val cfg: JSONObject = try { JSONObject(read(ctx, "config.json")) }
+            catch (e: Exception) {
+                lastExportWarning = "WARNING: config.json is corrupt — the backup was NOT written " +
+                    "(restoring it would have wiped every provider). Fix or restore the config first."
+                Store.log("backup export: " + lastExportWarning)
+                TraceLog.log("backup", lastExportWarning!!)
+                return ""
+            }
         // P0-4: keys live on disk as "enc1:" ciphertext bound to THIS device's
         // keystore. A backup carrying them restores to nothing on another
         // device or after a reinstall — and the next save then persists the
@@ -243,8 +253,11 @@ object Backup {
         try {
             tmp.writeText(text)
             if (!tmp.renameTo(dst)) {
-                dst.delete()
-                if (!tmp.renameTo(dst)) dst.writeText(text)
+                // P2-13: no delete-first — a crash between the delete and
+                // the rename used to leave NO file at all. Copy over the
+                // live file instead (same policy as Store's P2-5 fix).
+                tmp.inputStream().use { ins -> dst.outputStream().use { ins.copyTo(it) } }
+                tmp.delete()
             }
         } catch (e: Exception) {
             try { tmp.delete() } catch (e2: Exception) {}
