@@ -70,4 +70,5 @@ fun main() {
     Store.settings.unifiedKey = ""
 
     println("TestMain18 TOTAL: $ok PASS, ${n - ok} FAIL")
+    if (n - ok > 0) kotlin.system.exitProcess(1)
 }

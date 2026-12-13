@@ -465,24 +465,27 @@ object Store {
                     ": " + (e.message ?: ""))
                 return
             }
-        }
-        // P0-3: the flags are consumed and the files written UNDER the same
-        // lock that the snapshot was taken under (and that restore/wipe
-        // quiesce holds), so a flush can never interleave with a restore or
-        // a wipe. P2-1: consumption stays after a successful snapshot, so a
-        // failed serialise still schedules a full rewrite next time.
-        val writeConfig = cfgText != null && configDirty
-        val writeChats = chatsText != null && chatsDirty
-        configDirty = false
-        chatsDirty = false
-        try {
-            // P0-2: never overwrite a file whose load failed.
-            if (writeConfig) atomicWrite(File(ctx.filesDir, "config.json"), cfgText!!)
-            if (writeChats) atomicWrite(File(ctx.filesDir, "chats.json"), chatsText!!)
-            TraceLog.log("save", "saveNow done cfg=" + writeConfig + " chats=" + writeChats)
-        } catch (e: Exception) {
-            TraceLog.log("save", "saveNow write FAILED: " + e.javaClass.simpleName +
-                ": " + (e.message ?: ""))
+            // P0-3: the flags are consumed and the files written UNDER the
+            // same lock the snapshot was taken under (and that restore/wipe
+            // quiesce holds), so a flush can never interleave with a restore
+            // or a wipe: the quiesced check, the snapshot and the write all
+            // happen inside one lock hold, and a restore can't swap the files
+            // underneath a flush that already snapped. P2-1: consumption
+            // stays after a successful snapshot, so a failed serialise still
+            // schedules a full rewrite next time.
+            val writeConfig = cfgText != null && configDirty
+            val writeChats = chatsText != null && chatsDirty
+            configDirty = false
+            chatsDirty = false
+            try {
+                // P0-2: never overwrite a file whose load failed.
+                if (writeConfig) atomicWrite(File(ctx.filesDir, "config.json"), cfgText!!)
+                if (writeChats) atomicWrite(File(ctx.filesDir, "chats.json"), chatsText!!)
+                TraceLog.log("save", "saveNow done cfg=" + writeConfig + " chats=" + writeChats)
+            } catch (e: Exception) {
+                TraceLog.log("save", "saveNow write FAILED: " + e.javaClass.simpleName +
+                    ": " + (e.message ?: ""))
+            }
         }
     }
 

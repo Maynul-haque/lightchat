@@ -1035,6 +1035,7 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
                         val attId = id ?: f.name.substringBefore('.')
                         val a = Attachments.registerCamera(this, attId, f)
                         runOnUiThread {
+                            if (isFinishing || isDestroyed) return@runOnUiThread
             // v0.9.0: first run walks through key setup once.
             if (!Store.settings.onboarded) startActivity(android.content.Intent(this@MainActivity, OnboardingActivity::class.java))
                             pendingAtts.add(a)
@@ -1220,6 +1221,7 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
 
     private fun postFlush() {
         runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
             netUp = netUp()
             if (netUp) flushOutbox()
         }
