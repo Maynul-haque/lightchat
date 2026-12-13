@@ -35,6 +35,10 @@ object ChatClient {
      *  Read by the chat UI to show the active model in the selector and in
      *  the "chat ok" log line. */
     @Volatile var lastServed: String? = null
+    // P2-16: "providerId|model" of the same answer — the picker's last-reply
+    // marker matches by pair, so two providers sharing a name don't both
+    // get marked.
+    @Volatile var lastServedKey: String? = null
     @Volatile var lastSwitched: Boolean = false
     private const val MAX_BODY = 8 * 1024 * 1024
     private const val MAX_MODELS_BODY = 1024 * 1024
@@ -1015,6 +1019,7 @@ object ChatClient {
                     // switched away from the first attempted one — the chat
                     // UI reads these after the reply lands.
                     lastServed = candId
+                    lastServedKey = cand.p.id + "|" + cand.model
                     lastSwitched = firstTried != candId
                     val d = donePair!!
                     val st = Store.stat(cand.p.id)

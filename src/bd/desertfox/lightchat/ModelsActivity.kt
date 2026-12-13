@@ -154,9 +154,13 @@ class ModelsActivity : Activity() {
     }
 
     private fun namesMatch(a: String, b: String): Boolean {
-        val x = a.trim().lowercase().replace(" ", "")
-        val y = b.trim().lowercase().replace(" ", "")
-        return x.isNotEmpty() && (x == y || x.contains(y) || y.contains(x))
+        // P2-20: same rule as the key-import platform match (P1-37) — exact
+        // equality after case/space/punctuation normalisation. The substring
+        // match pointed "ai" at Airforce and "a" at Cerebras, and could show
+        // a similarly-named provider as live for a catalog row.
+        val x = a.trim().lowercase().filter { it.isLetterOrDigit() }
+        val y = b.trim().lowercase().filter { it.isLetterOrDigit() }
+        return x.isNotEmpty() && x == y
     }
 
     private fun reload() {
@@ -173,7 +177,8 @@ class ModelsActivity : Activity() {
         }
         if (cat != null) {
             for (e in cat.entries) {
-                val match = provs.firstOrNull { namesMatch(it.name, e.platformName) }
+                // P2-20: a disabled provider is not "live" for its catalog row.
+                val match = provs.firstOrNull { namesMatch(it.name, e.platformName) && it.enabled }
                 if (match != null && match.models.isNotEmpty()) continue
                 if (q.isNotEmpty() && !(e.modelId.lowercase().contains(q) ||
                         e.platformName.lowercase().contains(q))) continue
@@ -236,24 +241,36 @@ class ModelsActivity : Activity() {
         val dlg = AlertDialog.Builder(this)
             .setTitle(r.model)
             .setView(box)
-            .setPositiveButton("Save") { _, _ ->
-                val t = tempE.text.toString().trim()
-                val m = tokE.text.toString().trim()
-                if (t.isNotEmpty() && t.toDoubleOrNull() == null) {
-                    Ui.toast(this, "Temperature must be a number like 0.7"); return@setPositiveButton
-                }
-                val tok = m.toIntOrNull()
-                if (m.isNotEmpty() && (tok == null || tok <= 0)) {
-                    Ui.toast(this, "Max tokens must be a positive number"); return@setPositiveButton
-                }
-                Store.setParams(r.providerId, r.model,
-                    if (t.isEmpty()) null else t.toDouble(), tok)
-                Ui.toast(this, if (t.isEmpty() && m.isEmpty()) "Parameters cleared" else "Parameters saved")
-                reload()
-            }
+            .setPositiveButton("Save", null)
             .setNegativeButton("Cancel", null)
             .create()
-        Dialogs.beautify(dlg).show()
+        val shown = Dialogs.beautify(dlg)
+        shown.show()
+        // P2-20: invalid input keeps the dialog open with the error — the
+        // old return@setPositiveButton skipped the save but the dialog still
+        // closed, losing the typed values. Temperature: finite, 0..2.
+        shown.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val t = tempE.text.toString().trim()
+            val m = tokE.text.toString().trim()
+            val td = t.toDoubleOrNull()
+            when {
+                t.isNotEmpty() && td == null -> {
+                    Ui.toast(this, "Temperature must be a number like 0.7"); return@setOnClickListener }
+                t.isNotEmpty() && (td!!.isNaN() || td.isInfinite()) -> {
+                    Ui.toast(this, "Temperature must be a finite number"); return@setOnClickListener }
+                t.isNotEmpty() && (td!! < 0.0 || td > 2.0) -> {
+                    Ui.toast(this, "Temperature must be between 0 and 2"); return@setOnClickListener }
+            }
+            val tok = m.toIntOrNull()
+            if (m.isNotEmpty() && (tok == null || tok <= 0)) {
+                Ui.toast(this, "Max tokens must be a positive number"); return@setOnClickListener
+            }
+            Store.setParams(r.providerId, r.model,
+                if (t.isEmpty()) null else td, tok)
+            Ui.toast(this, if (t.isEmpty() && m.isEmpty()) "Parameters cleared" else "Parameters saved")
+            reload()
+            shown.dismiss()
+        }
     }
 
     private fun open(r: Row) {

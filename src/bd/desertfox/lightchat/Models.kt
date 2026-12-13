@@ -288,7 +288,10 @@ class Conversation(
     var compRetryAt: Long = 0,
     /** v1.4.0: the "provider / model" that last served this chat's reply,
      *  shown as the last-reply subtitle in the model picker. */
-    var lastServedModel: String = ""
+    var lastServedModel: String = "",
+    // P2-16: "providerId|model" of the row that served this chat's last
+    // reply — pair-keyed, unlike the display string above.
+    var lastServedKey: String = ""
 ) {
     fun toJson(): JSONObject {
         val o = JSONObject()
@@ -306,6 +309,7 @@ class Conversation(
         if (compThrough >= 0) o.put("compThrough", compThrough)
         if (compRetryAt > 0) o.put("compRetryAt", compRetryAt)
         if (lastServedModel.isNotEmpty()) o.put("lastServedModel", lastServedModel)
+        if (lastServedKey.isNotEmpty()) o.put("lastServedKey", lastServedKey)
         val a = JSONArray()
         // P1-7: blank assistant placeholders (streaming that never produced
         // text, or a stream interrupted before any text) are never persisted.
@@ -336,6 +340,7 @@ class Conversation(
             c.compThrough = j.optInt("compThrough", -1)
             c.compRetryAt = j.optLong("compRetryAt", 0L)
             c.lastServedModel = j.optString("lastServedModel", "")
+            c.lastServedKey = j.optString("lastServedKey", "")
             return c
         }
     }

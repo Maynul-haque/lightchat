@@ -17,10 +17,10 @@ import android.widget.TextView
  *  two Test-all runs must never overlap and overwrite each other's results. */
 @Volatile internal var comboTestAllRunning = false
 
-/** v1.0.0: the Routing screen, full FreeLLMAPI clone: six ordering strategies
- *  (priority chain, Thompson sampling, and the four score blends — balanced,
- *  fastest, reliable, smartest), the auto-failover switch, the per-provider
- *  daily quota and the drag-free priority chain with reorder arrows. */
+/** v1.0.0: the Routing screen — the auto-failover switch, the per-provider
+ *  daily quota and the priority chain with reorder arrows. Since v1.4.3 the
+ *  model choice is one Auto strategy plus named combos: each combo is an
+ *  ordered chain the picker and fallback walk in order. */
 class RoutingActivity : Activity() {
     private lateinit var listHost: LinearLayout
     // v1.4.3 wishlist 63: Test-all results live in Store.settings now
@@ -361,6 +361,9 @@ class RoutingActivity : Activity() {
             Store.save(); rebuild()
         })
         row.addView(arrowBtn("✎") { renameCombo(c) })
+        // P2-17: combos can be deleted, with confirmation — deleting the
+        // active combo falls back to Auto mode (activeComboId blank).
+        row.addView(arrowBtn("🗑") { deleteCombo(c) })
         val lp = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
         lp.topMargin = Ui.dp(this, 6)
@@ -393,11 +396,26 @@ class RoutingActivity : Activity() {
     }
 
     /** v1.4.3 wishlist 66: every combo renames — the migrated favourite too. */
+    /** P2-17: delete a combo after confirmation. */
+    private fun deleteCombo(c: Combo) {
+        AlertDialog.Builder(this)
+            .setTitle("Delete " + c.name + "?")
+            .setMessage("The combo's ordered chain is removed. Its Test-all results are kept.")
+            .setPositiveButton("Delete") { _, _ ->
+                Store.settings.combos.removeAll { it.id == c.id }
+                if (Store.settings.activeComboId == c.id) Store.settings.activeComboId = ""
+                Store.save()
+                rebuild()
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     private fun renameCombo(c: Combo) {
         val input = EditText(this)
         input.setText(c.name)
         AlertDialog.Builder(this)
-            .setTitle("Rename combo")
+            .setTitle("Rename " + c.name)
             .setView(input)
             .setPositiveButton("Save") { _, _ ->
                 val n = input.text.toString().trim()

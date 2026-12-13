@@ -67,7 +67,14 @@ class LogsActivity : Activity() {
         share.setOnClickListener {
             val i = android.content.Intent(android.content.Intent.ACTION_SEND)
             i.type = "text/plain"
-            i.putExtra(android.content.Intent.EXTRA_TEXT, body.text.toString())
+            // P2-24: a huge log can exceed the Binder transaction limit —
+            // share the TAIL (last 200,000 chars) with a note, instead of
+            // crashing on the transaction.
+            var s = body.text.toString()
+            if (s.length > 200_000)
+                s = "…(last 200,000 of " + s.length + " chars)…\n" +
+                    s.substring(s.length - 200_000)
+            i.putExtra(android.content.Intent.EXTRA_TEXT, s)
             try { startActivity(android.content.Intent.createChooser(i, "Share logs")) }
             catch (e: Exception) { Ui.toast(this, "No app to share with") }
         }
@@ -84,11 +91,19 @@ class LogsActivity : Activity() {
         clp.marginStart = Ui.dp(this, 6)
         clp.marginEnd = Ui.dp(this, 10)
         clear.setOnClickListener {
-            Store.clearCrashLog()
-            TraceLog.clear()
-            synchronized(Store.logLines) { Store.logLines.clear() }
-            Store.save()
-            refresh()
+            // P2-24: clear is destructive — ask first.
+            android.app.AlertDialog.Builder(this)
+                .setTitle("Clear logs?")
+                .setMessage("The app log, debug trace and crash log are erased.")
+                .setPositiveButton("Clear") { _, _ ->
+                    Store.clearCrashLog()
+                    TraceLog.clear()
+                    synchronized(Store.logLines) { Store.logLines.clear() }
+                    Store.save()
+                    refresh()
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
         }
         bar.addView(clear, clp)
         root.addView(bar, LinearLayout.LayoutParams(

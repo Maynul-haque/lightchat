@@ -62,7 +62,8 @@ object Dialogs {
      *  sorted first within its provider's list. */
     fun modelPicker(act: Activity, currentModel: String = "", onPick: (Provider, String) -> Unit,
                     lastServed: String = "", onAuto: (() -> Unit)? = null,
-                    onCombo: (() -> Unit)? = null) {
+                    onCombo: (() -> Unit)? = null,
+                    currentKey: String = "", lastServedKey: String = "") {
         var dlgRef: android.app.Dialog? = null
         // rows: model (1, provider name under it) / fetch-hint (2) / Auto (3) /
         // Favourite combo (4, entry preview under it)
@@ -159,7 +160,14 @@ object Dialogs {
                         dlgRef?.dismiss()
                     }
                 } else {
-                    val isCurrent = (r.type == 1 && r.model != null && r.model == currentModel) ||
+                    // P2-16: pair match when the caller can supply the
+                    // provider; legacy model-only match otherwise (callers
+                    // without provider context, e.g. the default-model picker
+                    // in Settings).
+                    val isCurrent = (r.type == 1 && r.model != null &&
+                        if (currentKey.isNotBlank() && r.provider != null)
+                            currentKey == r.provider.id + "|" + r.model
+                        else r.model == currentModel) ||
                         (r.type == 3 && currentModel == Router.AUTO) ||
                         (r.type == 4 && currentModel == Router.COMBO)
                     val label = if (isCurrent) "✓ " + r.text else r.text
@@ -171,8 +179,13 @@ object Dialogs {
                     if (r.type == 1 && r.provider != null) {
                         // v1.4.0: the row that served the chat's last reply
                         // gets a "last reply" marker on its provider line.
-                        val served = lastServed.isNotBlank() &&
-                            lastServed == r.provider.name + " / " + r.model
+                        // P2-16: (provider, model) pair when the caller
+                        // supplies the key; legacy display-string match else.
+                        val served =
+                            if (lastServedKey.isNotBlank() && r.model != null)
+                                lastServedKey == r.provider.id + "|" + r.model
+                            else lastServed.isNotBlank() &&
+                                lastServed == r.provider.name + " / " + r.model
                         val sub = Ui.tv(act, if (served) r.provider.name + " · last reply"
                             else r.provider.name, 12f, Ui.DIM)
                         box.addView(sub)

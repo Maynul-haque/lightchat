@@ -160,14 +160,16 @@ object Ui {
 
     fun dp(ctx: Context, n: Int): Int = Math.round(n * ctx.resources.displayMetrics.density)
 
-    /** v1.3.12 perf §7.3: drawables are cached by (colour, radius) — a long
-     *  chat list previously created a fresh GradientDrawable per call. Callers
-     *  must not mutate the returned drawable (nothing does). */
+    /** v1.3.12 perf §7.3: the drawable SPEC is cached by (colour, radius) — a
+     *  long chat list no longer constructs a fresh GradientDrawable from
+     *  scratch per call. P2-15: the framework mutates the drawable it is
+     *  given (bounds, attach callback), so each view gets its own mutate()
+     *  copy of the cached spec instead of sharing one instance. */
     private val roundCache = java.util.HashMap<Long, GradientDrawable>()
     fun round(color: Int, radiusDp: Float): GradientDrawable {
         val key = (color.toLong() shl 32) or
             (java.lang.Float.floatToIntBits(radiusDp).toLong() and 0xFFFFFFFFL)
-        roundCache[key]?.let { return it }
+        roundCache[key]?.let { return it.mutate() as GradientDrawable }
         val g = GradientDrawable()
         g.setColor(color)
         g.cornerRadius = radiusDp
@@ -669,7 +671,11 @@ class ChatAdapter(private val act: MainActivity, private val conv: Conversation)
         }
         head.setOnClickListener {
             m.thinkOpen = !(m.thinkOpen ?: auto)
-            notifyItemChanged(position)
+            // P2-15: the captured bind-time position goes stale after an
+            // insert/delete above the row — resolve the row by message
+            // identity at click time.
+            val p = conv.messages.indexOf(m)
+            if (p >= 0) notifyItemChanged(p) else notifyDataSetChanged()
         }
         return card
     }

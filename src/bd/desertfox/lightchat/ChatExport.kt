@@ -14,6 +14,7 @@ object ChatExport {
             .replace(Regex("[^a-z0-9]+"), "-")
             .trim('-')
             .take(30)
+            .trimEnd('-')   // P2-14: truncation can leave a trailing dash
             .ifEmpty { "chat" }
 
     /** The whole chat as a markdown document: title, export stamp, then one
@@ -22,7 +23,9 @@ object ChatExport {
     fun markdown(c: Conversation, now: Date): String {
         val df = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US)
         val sb = StringBuilder()
-        sb.append("# ").append(c.title.ifBlank { "Chat" }).append("\n\n")
+        // P2-14: a title with newlines used to break the markdown heading.
+        val htitle = c.title.ifBlank { "Chat" }.replace(Regex("[\r\n]+"), " ").trim()
+        sb.append("# ").append(htitle).append("\n\n")
         sb.append("_Exported ").append(df.format(now))
         if (c.modelId.isNotBlank()) sb.append(" · model ").append(Router.displayModel(c.modelId))
         sb.append("_\n\n")

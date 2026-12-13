@@ -93,17 +93,27 @@ class AnalyticsActivity : Activity() {
 
     private fun rebuild() {
         listHost.removeAllViews()
-        var attempts = 0
-        var successes = 0
-        var tokens = 0
+        // P2-19: the range chips scope EVERY card — the summary and provider
+        // cards used to stay all-time while only the table moved.
+        val now = System.currentTimeMillis()
+        val dayMs = 24L * 60 * 60 * 1000
+        val cutoff = when (range) {
+            "today" -> { val c = java.util.Calendar.getInstance()
+                c.set(java.util.Calendar.HOUR_OF_DAY, 0); c.set(java.util.Calendar.MINUTE, 0)
+                c.set(java.util.Calendar.SECOND, 0); c.set(java.util.Calendar.MILLISECOND, 0)
+                c.timeInMillis }
+            "7d" -> now - 7 * dayMs
+            else -> 0L
+        }
+        val evs: List<UsageEvent> = synchronized(Store.events) { ArrayList(Store.events) }
+            .filter { it.ts >= cutoff }
+        var attempts = evs.size
+        var successes = evs.count { it.ok }
+        // P2-19: a stopped reply used to contribute its −1 token sentinel.
+        var tokens = evs.sumOf { maxOf(it.tokens, 0) }
         var latSum = 0L
         var latN = 0
-        for ((_, st) in Store.stats) {
-            attempts += st.attempts
-            successes += st.successes
-            tokens += st.tokens
-            if (st.latMs > 0) { latSum += st.latMs; latN++ }
-        }
+        for (e in evs) if (e.ok && e.latMs > 0) { latSum += e.latMs; latN++ }
         val summary = Ui.card(this)
         val st = Ui.tv(this, "All providers", 14f, Ui.TEXT)
         st.typeface = Typeface.DEFAULT_BOLD
@@ -138,19 +148,8 @@ class AnalyticsActivity : Activity() {
         }
         listHost.addView(chips)
 
-        // Per-model table from the event log, in the chosen range.
-        val now = System.currentTimeMillis()
-        val dayMs = 24L * 60 * 60 * 1000
-        val cutoff = when (range) {
-            "today" -> { val c = java.util.Calendar.getInstance()
-                c.set(java.util.Calendar.HOUR_OF_DAY, 0); c.set(java.util.Calendar.MINUTE, 0)
-                c.set(java.util.Calendar.SECOND, 0); c.set(java.util.Calendar.MILLISECOND, 0)
-                c.timeInMillis }
-            "7d" -> now - 7 * dayMs
-            else -> 0L
-        }
-        val evs: List<UsageEvent> = synchronized(Store.events) { ArrayList(Store.events) }
-            .filter { it.ts >= cutoff }
+        // Per-model table from the ranged event log (evs computed once at
+        // the top of rebuild — P2-19).
         val price = Store.settings.estPricePerM
         if (evs.isEmpty()) {
             listHost.addView(card("Per-model usage",
@@ -173,7 +172,8 @@ class AnalyticsActivity : Activity() {
             for (e in evs) {
                 val k = Key(e.providerId, e.model)
                 val arr = agg.getOrPut(k) { IntArray(3) }
-                arr[0]++; if (e.ok) arr[1]++; arr[2] += e.tokens
+                arr[0]++; if (e.ok) arr[1]++
+                arr[2] += maxOf(e.tokens, 0)  // P2-19: stopped ≠ −1
                 if (e.ok && e.latMs > 0) latAgg.getOrPut(k) { ArrayList() }.add(e.latMs)
             }
             val ordered = agg.entries.sortedByDescending { it.value[0] }
@@ -216,20 +216,26 @@ class AnalyticsActivity : Activity() {
             listHost.addView(card("Failures (" + evs.count { !it.ok } + ")", body.toString()))
         }
 
+        // P2-19: provider cards come from the ranged event log too.
+        val provEv = HashMap<String, MutableList<UsageEvent>>()
+        for (e in evs) provEv.getOrPut(e.providerId) { ArrayList() }.add(e)
         val rows = Store.providers
-            .filter { (Store.stats[it.id]?.attempts ?: 0) > 0 }
-            .sortedByDescending { Store.stats[it.id]?.attempts ?: 0 }
+            .filter { (provEv[it.id]?.size ?: 0) > 0 }
+            .sortedByDescending { provEv[it.id]?.size ?: 0 }
         if (rows.isEmpty()) {
             listHost.addView(card("Nothing yet", "Send a message — usage shows up here."))
             return
         }
         for (p in rows) {
-            val s = Store.stats[p.id]!!
-            val lat = if (s.latMs > 0) " · " +
-                String.format(Locale.US, "%.1fs", s.latMs / 1000.0) else ""
+            val pe = provEv[p.id]!!
+            val okN = pe.count { it.ok }
+            val tokN = pe.sumOf { maxOf(it.tokens, 0) }
+            val lats = pe.mapNotNull { if (it.ok && it.latMs > 0) it.latMs else null }
+            val lat = if (lats.isNotEmpty()) " · " +
+                String.format(Locale.US, "%.1fs", lats.sum() / lats.size / 1000.0) else ""
             val c = card(p.name,
-                pct(s.successes, s.attempts) + " success · " + s.attempts + " attempts · " +
-                    s.tokens + " tokens" + lat + quotaLine(p))
+                pct(okN, pe.size) + " success · " + pe.size + " attempts · " +
+                    tokN + " tokens" + lat + quotaLine(p))
             // v1.3.12 screenshot §10.5: Test and Open actions per provider.
             val btnRow = LinearLayout(this)
             btnRow.orientation = LinearLayout.HORIZONTAL
@@ -324,12 +330,26 @@ class AnalyticsActivity : Activity() {
             .setTitle("Est. price per 1M tokens ($)")
             .setView(host)
             .setPositiveButton("Save") { _, _ ->
-                val v = box.text.toString().trim().toDoubleOrNull()
-                Store.settings.estPricePerM = if (v != null && v >= 0.0) v else 0.0
-                Store.save()
-                Ui.toast(this, if (Store.settings.estPricePerM > 0.0)
-                    "Estimate price set" else "Estimate off")
-                rebuild()
+                val raw = box.text.toString().trim()
+                val v = raw.toDoubleOrNull()
+                // P2-19: non-finite and negative prices are refused with a
+                // message, not silently turned into "off" — "Infinity" used
+                // to parse and reach the estimate math.
+                when {
+                    raw.isEmpty() -> {
+                        Store.settings.estPricePerM = 0.0
+                        Store.save(); Ui.toast(this, "Estimate off"); rebuild()
+                    }
+                    v == null || !v.isFinite() ->
+                        Ui.toast(this, "Enter a number like 2.00 — blank means off")
+                    v <= 0.0 -> Ui.toast(this, "Price can't be negative")
+                    else -> {
+                        Store.settings.estPricePerM = v
+                        Store.save()
+                        Ui.toast(this, "Estimate price set")
+                        rebuild()
+                    }
+                }
             }
             .setNegativeButton("Cancel", null)
             .create()
@@ -347,7 +367,9 @@ class AnalyticsActivity : Activity() {
         if (d <= 0) "—" else (n * 100 / d).toString() + "%"
 
     private fun quotaLine(p: Provider): String =
-        if (p.dailyLimit > 0) " · today " + p.dailyUsed + "/" + p.dailyLimit else ""
+        // P2-19: the daily limit is per key — multiply by the key count.
+        if (p.dailyLimit > 0) " · today " + p.dailyUsed + "/" +
+            (p.dailyLimit * maxOf(p.validKeys().size, 1)) else ""
 
     private fun card(title: String, body: String): LinearLayout {
         val c = LinearLayout(this)

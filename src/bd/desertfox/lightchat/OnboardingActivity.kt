@@ -34,9 +34,9 @@ class OnboardingActivity : Activity() {
             14f, Ui.DIM))
         root.addView(spacer(Ui.dp(this, 20)))
         val points = listOf(
-            "★  Free catalog — 58 audited free-tier providers, one tap to add",
+            "★  Free catalog — audited free-tier providers, one tap to add",
             "⚡  Auto failover — a provider busy or out of quota? the next one takes over",
-            "⇅  Routing — priority chain, Thompson sampling or score blends, your choice",
+            "⇅  Routing — one Auto strategy plus named combos, your choice",
             "⇄  LAN server — this phone becomes an OpenAI- and Anthropic-compatible API",
             "🔒  Keys stay on this device and are only sent to their provider")
         for (s in points) {
@@ -63,7 +63,13 @@ class OnboardingActivity : Activity() {
         catalog.setTextColor(Ui.TEXT)
         catalog.background = Ui.round(Ui.SURFACE, 24f)
         catalog.isAllCaps = false
-        catalog.setOnClickListener { startActivity(Intent(this, ProvidersActivity::class.java)) }
+        catalog.setOnClickListener {
+            // P2-23: coming back from the catalog must not re-show onboarding
+            // — the old path never set onboarded, so the flag was lost.
+            Store.settings.onboarded = true
+            Store.save()
+            startActivity(Intent(this, ProvidersActivity::class.java))
+        }
         root.addView(catalog, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
     }

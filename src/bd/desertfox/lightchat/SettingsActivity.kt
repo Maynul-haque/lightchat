@@ -133,6 +133,10 @@ class SettingsActivity : Activity() {
         for ((_, pair) in sections) pair.second.visibility = View.VISIBLE
         for ((v, text) in allRows)
             v.visibility = if (q.isEmpty() || text.lowercase().contains(q)) View.VISIBLE else View.GONE
+        // P2-18: the prompt card's collapsed state is not filter state —
+        // reassert it after the row loop instead of letting the filter or
+        // the clear force it open.
+        promptCard.visibility = if (promptOpen) View.VISIBLE else View.GONE
         for ((_, pair) in sections) {
             var visible = 0
             for (i in 0 until pair.second.childCount)
@@ -326,6 +330,11 @@ class SettingsActivity : Activity() {
             switch(Store.settings.dynamicColor) { c ->
                 Store.settings.dynamicColor = c
                 Store.save()
+                // P2-18: applied immediately — the palette recompute already
+                // includes dynamic colour in its key, so recreate() re-renders
+                // this screen in it instead of waiting for a restart.
+                Ui.applyTheme(Store.settings.theme, this)
+                recreate()
             })
 
         // ---- Chat & Model ----
@@ -387,12 +396,12 @@ class SettingsActivity : Activity() {
                 Store.settings.lastUsedModel = m
                 Store.save()
                 refreshDefault()
-            }) {
+            }, onCombo = {
                 Store.settings.defaultModel = Router.AUTO
                 Store.settings.lastUsedModel = Router.AUTO
                 Store.save()
                 refreshDefault()
-            }
+            })
         }
         add(dRow)
         allRows.add(dRow to "Default provider / model Auto routing")

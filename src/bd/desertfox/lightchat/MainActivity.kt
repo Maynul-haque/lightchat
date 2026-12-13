@@ -1531,6 +1531,8 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
             // (or stream end) becomes the card's "Thought for Xs".
             var tStart = 0L
             var tEnd = 0L
+            // P2-15: last thinking-piece timestamp — the span's true end.
+            var thinkLast = 0L
             while (true) {
                 rounds++
                 // v1.3.15: a retry round (prompt-mode retry, no-pages retry,
@@ -1544,7 +1546,7 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
                     lastExtract = 0; lastThinkExtract = 0; thinkFinal = null
                     // DeepThink fresh-buffer rule: the new round's thinking
                     // starts clean too — no leaking between rounds.
-                    tStart = 0; tEnd = 0
+                    tStart = 0; tEnd = 0; thinkLast = 0
                     runOnUiThread {
                         placeholder.content = ""
                         placeholder.thinking = ""
@@ -1595,6 +1597,7 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
                     onThinking = { piece ->
                         if (tStart == 0L) tStart = System.currentTimeMillis()
                         thinkSb.append(piece)
+                        thinkLast = System.currentTimeMillis()  // P2-15
                         val now = System.currentTimeMillis()
                         if (now - lastThinkExtract >= 150) {
                             lastThinkExtract = now
@@ -1612,7 +1615,7 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
                         rawSb.setLength(0)
                         thinkSb.setLength(0)
                         lastExtract = 0; lastThinkExtract = 0
-                        tStart = 0; tEnd = 0
+                        tStart = 0; tEnd = 0; thinkLast = 0
                         uiHandler.post {
                             placeholder.content = ""
                             placeholder.thinking = ""
@@ -1630,10 +1633,17 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
                         // instead of placeholder.thinking, and carry the final
                         // thinking text so the throttled materializer can never
                         // drop its last <150 ms at save time.
-                        if (tStart > 0 && thinkSb.isNotEmpty())
+                        // P2-15: the duration is the THINKING span — first
+                        // thinking piece to the last thinking piece (or the
+                        // first answer piece when that came first). Arrival
+                        // order no longer mis-measures: thinking trailing the
+                        // answer used to give tEnd < tStart and clamp to 1 s.
+                        if (tStart > 0 && thinkSb.isNotEmpty()) {
+                            val thinkEnd = maxOf(thinkLast, if (tEnd > tStart) tEnd else 0L)
                             placeholder.thinkSecs =
-                                (((if (tEnd > 0) tEnd else System.currentTimeMillis()) - tStart) / 1000L)
-                                    .toInt().coerceAtLeast(1)
+                                (((if (thinkEnd > 0) thinkEnd else System.currentTimeMillis()) - tStart) / 1000L)
+                                    .toInt().coerceIn(1, 3600)
+                        }
                         thinkFinal = thinkSb.toString()
                         done = full to tokens
                     },
@@ -1741,6 +1751,7 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
         val c = conv ?: return
         val served = ChatClient.lastServed
         if (served != null) c.lastServedModel = served
+        ChatClient.lastServedKey?.let { c.lastServedKey = it }
         Store.log("chat ok — " + (if (tokens > 0) tokens.toString() + " tokens" else "no token count") +
             (if (served != null) " · " + served else ""))
         activeModelNote = if (ChatClient.lastSwitched && served != null) served else null
@@ -1762,12 +1773,23 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
             // v1.4.4 hard dedup: whatever race produced a copy of this reply
             // beside the placeholder, the chat must never show the same
             // completed answer twice — drop the identical twin before paint.
+            // P2-22: the window walks back over the contiguous assistant/note
+            // run (a note from a tool round can sit between the twins) and
+            // stops at a user row, so a genuine repeated answer in a real
+            // conversation is never eaten.
             val pi = c.messages.indexOf(placeholder)
             if (pi > 0) {
-                val prev = c.messages[pi - 1]
-                if (prev.role == "assistant" && prev.content == text &&
-                    prev.tokens == placeholder.tokens)
-                    c.messages.removeAt(pi - 1)
+                var i = pi - 1
+                while (i >= 0) {
+                    val prev = c.messages[i]
+                    if (prev.role != "assistant" && prev.role != "note") break
+                    if (prev.role == "assistant" && prev.content == text &&
+                        prev.tokens == placeholder.tokens) {
+                        c.messages.removeAt(i)
+                        break
+                    }
+                    i--
+                }
             }
         }
         // P1-19: the reply succeeded, so every queued (offline) user message
@@ -1934,8 +1956,15 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
         val c = conv
         val current = if (c != null && c.modelId.isNotBlank()) c.modelId
         else Store.settings.defaultModel
+        // P2-16: the ✓ and last-reply markers match by (provider, model) —
+        // the same model id on two providers must not mark both rows.
+        val curProv = if (c != null && c.providerId.isNotBlank()) c.providerId
+        else Store.settings.defaultProviderId
+        val currentKey = if (current.isNotBlank() && curProv.isNotBlank())
+            curProv + "|" + current else ""
         Dialogs.modelPicker(this, current, { p, model -> applyModel(p, model) },
-            conv?.lastServedModel ?: "", { applyAuto() }, { applyCombo() })
+            conv?.lastServedModel ?: "", { applyAuto() }, { applyCombo() },
+            currentKey, conv?.lastServedKey ?: "")
     }
 
     /** v1.2.0: "Auto" — the default routing strategy picks provider + model

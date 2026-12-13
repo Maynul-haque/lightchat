@@ -367,6 +367,12 @@ class ServerActivity : Activity() {
         refresh()
     }
 
+    // P2-21: the per-second tick rebuilds the keys/recent lists only when
+    // their content changed — a full rebuild every second made the rows
+    // flicker and ate taps mid-press.
+    private var lastKeysSig = ""
+    private var lastRecentSig = ""
+
     private fun refresh() {
         val running = LanServer.isRunning()
         val ip = LanServer.lanIp()
@@ -423,49 +429,60 @@ class ServerActivity : Activity() {
             goBtn.background = Ui.round(Ui.ACCENT, 24f)
         }
         if (::keysHost.isInitialized) {
-            keysHost.removeAllViews()
             val keys = Store.settings.clientKeys
-            if (keys.isEmpty()) {
-                keysHost.addView(Ui.tv(this, "None yet \u2014 the unified key still works everywhere", 12f, Ui.DIM))
-            } else for (k in keys) {
-                val row = LinearLayout(this)
-                row.orientation = LinearLayout.HORIZONTAL
-                row.gravity = android.view.Gravity.CENTER_VERTICAL
-                row.setPadding(0, Ui.dp(this, 6), 0, 0)
-                val label = Ui.tv(this,
-                    (if (k.name.isBlank()) "Key" else k.name) + "  ·  …" + k.key.takeLast(4),
-                    13f, if (k.enabled) Ui.TEXT else Ui.DIM)
-                row.addView(label, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                row.addView(pill("Copy") { Ui.copy(this, k.key) })
-                row.addView(pill(if (k.enabled) "Revoke" else "Restore") {
-                    k.enabled = !k.enabled
-                    Store.save()
-                    refresh()
-                })
-                row.addView(pill("Delete") {
-                    AlertDialog.Builder(this)
-                        .setTitle("Delete key?")
-                        .setMessage("Apps using it stop working.")
-                        .setPositiveButton("Delete") { _, _ ->
-                            Store.settings.clientKeys.removeAll { it.id == k.id }
-                            Store.save()
-                            refresh()
-                        }
-                        .setNegativeButton("Cancel", null)
-                        .show()
-                })
-                keysHost.addView(row)
+            val kSig = keys.joinToString("|") { it.id + it.name + it.enabled + it.key.takeLast(4) }
+            // P2-21: skip the rebuild when nothing changed.
+            if (kSig != lastKeysSig) {
+                lastKeysSig = kSig
+                keysHost.removeAllViews()
+                if (keys.isEmpty()) {
+                    keysHost.addView(Ui.tv(this, "None yet \u2014 the unified key still works everywhere", 12f, Ui.DIM))
+                } else for (k in keys) {
+                    val row = LinearLayout(this)
+                    row.orientation = LinearLayout.HORIZONTAL
+                    row.gravity = android.view.Gravity.CENTER_VERTICAL
+                    row.setPadding(0, Ui.dp(this, 6), 0, 0)
+                    val label = Ui.tv(this,
+                        (if (k.name.isBlank()) "Key" else k.name) + "  ·  …" + k.key.takeLast(4),
+                        13f, if (k.enabled) Ui.TEXT else Ui.DIM)
+                    row.addView(label, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                    row.addView(pill("Copy") { Ui.copy(this, k.key) })
+                    row.addView(pill(if (k.enabled) "Revoke" else "Restore") {
+                        k.enabled = !k.enabled
+                        Store.save()
+                        refresh()
+                    })
+                    row.addView(pill("Delete") {
+                        AlertDialog.Builder(this)
+                            .setTitle("Delete key?")
+                            .setMessage("Apps using it stop working.")
+                            .setPositiveButton("Delete") { _, _ ->
+                                Store.settings.clientKeys.removeAll { it.id == k.id }
+                                Store.save()
+                                refresh()
+                            }
+                            .setNegativeButton("Cancel", null)
+                            .show()
+                    })
+                    keysHost.addView(row)
+                }
             }
         }
-        recentHost.removeAllViews()
         val recent = LanServer.recent()
-        if (recent.isEmpty()) {
-            recentHost.addView(Ui.tv(this, "Nothing yet", 12f, Ui.DIM))
-        } else {
-            for (l in recent) {
-                val t = Ui.tv(this, l, 12f, Ui.DIM)
-                t.setPadding(0, Ui.dp(this, 3), 0, 0)
-                recentHost.addView(t)
+        val rSig = recent.joinToString("\n")
+        // P2-21: same skip for the recent-request list — it only changes
+        // when a request actually lands.
+        if (rSig != lastRecentSig) {
+            lastRecentSig = rSig
+            recentHost.removeAllViews()
+            if (recent.isEmpty()) {
+                recentHost.addView(Ui.tv(this, "Nothing yet", 12f, Ui.DIM))
+            } else {
+                for (l in recent) {
+                    val t = Ui.tv(this, l, 12f, Ui.DIM)
+                    t.setPadding(0, Ui.dp(this, 3), 0, 0)
+                    recentHost.addView(t)
+                }
             }
         }
     }
