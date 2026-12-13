@@ -26,6 +26,10 @@ object CompKit {
     /** Cap per message inside the summary transcript, so one pasted essay
      *  cannot blow the summary request up on its own. */
     const val TRANSCRIPT_MSG_CAP = 8_000
+    // P1-39: total budget for the summary request's transcript section —
+    // the per-message cap alone let many large turns push the summary
+    // request itself into the hundreds of KB.
+    const val TRANSCRIPT_TOTAL_CAP = 120_000
 
     /** Rolling state, persisted per chat (Conversation.compSummary/compThrough). */
     data class State(val summary: String, val through: Int)
@@ -81,19 +85,33 @@ object CompKit {
     fun summaryBlock(summary: String): String =
         "\n\n[Earlier conversation, compressed. This summary stands in for the older turns:]\n" + summary
 
-    /** The user turn sent to the summarizer: previous summary + new turns. */
+    /** The user turn sent to the summarizer: previous summary + new turns.
+     *  P1-39: the transcript section now has a TOTAL budget — turns are
+     *  taken from the newest side until it is spent, so the oldest turns
+     *  trim first and the newest are always kept. Per-message cap and the
+     *  summary format are unchanged. */
     fun summarizePrompt(history: List<Msg>, prev: State?): String {
-        val sb = StringBuilder()
+        val head = StringBuilder()
         if (prev != null && prev.summary.isNotBlank())
-            sb.append("Summary so far:\n").append(prev.summary).append("\n\n")
-        sb.append("New conversation turns:\n")
-        for (m in middleMsgs(history, prev))
-            sb.append('[').append(m.role).append("] ")
-                .append(m.content.take(TRANSCRIPT_MSG_CAP)).append('\n')
-        sb.append("\nWrite ONE updated summary of the whole conversation so far, under 500 words.")
+            head.append("Summary so far:\n").append(prev.summary).append("\n\n")
+        head.append("New conversation turns:\n")
+        val tail = StringBuilder()
+            .append("\nWrite ONE updated summary of the whole conversation so far, under 500 words.")
             .append(" Keep: what the user is trying to do, decisions made, names, numbers,")
             .append(" file paths and code identifiers, errors and their fixes, and anything unresolved.")
             .append(" Plain text only, no preamble.")
-        return sb.toString()
+        var budget = TRANSCRIPT_TOTAL_CAP - head.length - tail.length
+        val kept = ArrayList<Msg>()
+        for (m in middleMsgs(history, prev).reversed()) {
+            val cost = minOf(m.content.length, TRANSCRIPT_MSG_CAP) + 2
+            if (cost > budget) break
+            budget -= cost
+            kept.add(m)
+        }
+        for (i in kept.indices.reversed())
+            head.append('[').append(kept[i].role).append("] ")
+                .append(kept[i].content.take(TRANSCRIPT_MSG_CAP)).append('\n')
+        head.append(tail)
+        return head.toString()
     }
 }

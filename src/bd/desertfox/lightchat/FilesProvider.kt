@@ -10,29 +10,45 @@ import android.provider.OpenableColumns
 import java.io.File
 
 /** Minimal androidx-free file provider over the app's attachments folder. */
+/** P1-38: the provider's path rule, pure so the JVM tests can pin it.
+ *  The old check (`canonicalPath.startsWith(root.canonicalPath)`) let a
+ *  sibling directory through — "files_evil" startsWith "files" — and write
+ *  mode could reach the whole filesDir, not just attachments. Now the
+ *  prefixes are separator-terminated: WRITE is confined to the attachments
+ *  subtree (the camera capture writes there), READ also allows the
+ *  downloads subtree (the download-and-open flow reads files there — named
+ *  here per the brief; there are no other provider callers). */
+internal fun providerFileFor(root: File, relIn: String?, modeWrite: Boolean): File {
+    val rel = relIn?.trimStart('/') ?: ""
+    if (rel.isEmpty()) return File(root, "nonexistent")
+    val f = File(root, rel)
+    return try {
+        val canon = f.canonicalPath
+        val attPrefix = File(root, "attachments").canonicalPath + File.separator
+        val dlPrefix = File(root, "downloads").canonicalPath + File.separator
+        val ok = if (canon.startsWith(attPrefix)) true
+                 else !modeWrite && canon.startsWith(dlPrefix)
+        if (ok) f else File(root, "nonexistent")
+    } catch (e: Exception) { File(root, "nonexistent") }
+}
+
 class FilesProvider : ContentProvider() {
     override fun onCreate(): Boolean = true
 
-    private fun fileFor(uri: Uri): File {
-        val root = context!!.filesDir
-        val rel = uri.path?.trimStart('/') ?: ""
-        if (rel.isEmpty()) return File(root, "nonexistent")
-        val f = File(root, rel)
-        return try {
-            if (!f.canonicalPath.startsWith(root.canonicalPath)) File(root, "nonexistent") else f
-        } catch (e: Exception) { File(root, "nonexistent") }
-    }
+    private fun fileFor(uri: Uri): File =
+        providerFileFor(context!!.filesDir, uri.path, modeWrite = false)
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor? {
-        val f = fileFor(uri)
+        // P1-38: WRITE has its own, tighter rule — see providerFileFor.
+        val f = providerFileFor(context!!.filesDir, uri.path, modeWrite = mode.contains('w'))
         if (mode.contains('w')) {
             // v0.6.1: the camera app opens the pending photo for WRITE, and
             // the file does not exist yet — it is only a File object until
             // the camera writes it. Create it and open read/write; before
             // this, openFile returned null for a missing file and always
             // opened read-only, so the capture could never be saved.
-            // fileFor() already confines paths under filesDir, so the
-            // write mode is safe.
+            // providerFileFor() confines write paths to the attachments
+            // subtree (P1-38), so the write mode is safe.
             return try {
                 f.parentFile?.mkdirs()
                 if (!f.exists()) f.createNewFile()

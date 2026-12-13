@@ -30,6 +30,8 @@ object DocPdf {
     private const val MAX_INFLATED = 16 * 1024 * 1024
     private const val MAX_PAGES = 3000
     private const val MAX_DEPTH = 32
+    // P1-33: page-tree node budget (a malformed tree cannot walk forever).
+    private const val MAX_TREE_NODES = 20_000
     private const val MAX_CMAP_RANGE = 65536
 
     // ---- public entry ----
@@ -52,7 +54,7 @@ object DocPdf {
             val budget = intArrayOf(cap)
             val fontCache = HashMap<Int, Dec?>()
             val tWalk = System.currentTimeMillis()
-            walk(objs, bytes, pagesNum, null, out, 0, budget, fontCache)
+            walk(objs, bytes, pagesNum, null, out, 0, budget, fontCache, HashSet())
             if (out.isEmpty()) return null
             var total = 0
             for (p in out) total += p.length
@@ -207,6 +209,14 @@ object DocPdf {
             val n = Regex("/N\\s+(\\d+)").find(o.dict)?.groupValues?.get(1)?.toIntOrNull() ?: continue
             val first = Regex("/First\\s+(\\d+)").find(o.dict)?.groupValues?.get(1)?.toIntOrNull() ?: continue
             if (n <= 0 || first <= 0 || first > cs.length) continue
+            // P1-32: /N is untrusted — a crafted "/N 500000000" allocated a
+            // billion-slot list whose OutOfMemoryError escaped
+            // catch(Exception) and crashed the app. The header needs at
+            // least 4 bytes per (objnum, offset) pair, so a /N above the
+            // hard cap or above cs.length/4 is a broken stream: skip it,
+            // never allocate for it. (n <= 200_000 keeps n*4 overflow-free.)
+            if (n > 200_000) continue
+            if (first < n * 4) continue
             val header = cs.substring(0, first).trim().split(Regex("\\s+"))
             val ints = ArrayList<Int>(n * 2)
             for (h in header) h.toIntOrNull()?.let { ints.add(it) }
@@ -225,14 +235,21 @@ object DocPdf {
 
     private fun walk(objs: HashMap<Int, PObj>, bytes: ByteArray, num: Int, inheritedRes: String?,
                      out: ArrayList<String>, depth: Int, budget: IntArray,
-                     fontCache: HashMap<Int, Dec?>) {
+                     fontCache: HashMap<Int, Dec?>, visited: HashSet<Int>) {
         if (depth > MAX_DEPTH || out.size > MAX_PAGES) return
+        // P1-33: a DAG-shaped /Kids graph revisits shared nodes — with a
+        // branching chain that walks exponentially (depth 32 → 2^32). The
+        // visited set stops re-entry; a well-formed tree never revisits a
+        // node, so normal page order and counts are unchanged. The node
+        // budget is the belt over the braces.
+        if (!visited.add(num)) return
+        if (visited.size > MAX_TREE_NODES) return
         val o = objs[num] ?: return
         val d = o.dict
         when {
             RE_PAGES.containsMatchIn(d) -> {
                 val res = resText(objs, d, inheritedRes)
-                for (k in refList(d, "Kids")) walk(objs, bytes, k, res, out, depth + 1, budget, fontCache)
+                for (k in refList(d, "Kids")) walk(objs, bytes, k, res, out, depth + 1, budget, fontCache, visited)
             }
             RE_PAGE.containsMatchIn(d) -> {
                 val res = resText(objs, d, inheritedRes)
@@ -618,8 +635,15 @@ object DocPdf {
                             i = e
                             ops.clear()
                         }
-                        else -> if (ops.size > 64) ops.clear()
+                        else -> {}
                     }
+                    // P1-34: every PDF operator consumes its operands — the
+                    // stack is cleared after each operator (each handler
+                    // above reads its operands before this clear runs). The
+                    // old code cleared only on unknown operators, so a
+                    // text-heavy page retained every string/float operand
+                    // for the whole page.
+                    ops.clear()
                 }
                 else -> i++
             }

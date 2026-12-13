@@ -13,7 +13,24 @@ import java.net.URL
 import java.security.MessageDigest
 
 /** Model-output helpers: remote image loading with a disk cache, and file downloads. */
+/** P1-36: bounded stream copy — copies up to capBytes and reports whether
+ *  the cap was hit. The model-supplied download URL used to copy with no
+ *  cap at all. Internal so the JVM tests can pin it. */
+internal fun cappedCopyTo(ins: java.io.InputStream, out: java.io.OutputStream, capBytes: Long): Boolean {
+    val buf = ByteArray(16 * 1024)
+    var total = 0L
+    while (true) {
+        val n = ins.read(buf)
+        if (n < 0) return false
+        if (total + n > capBytes) return true
+        total += n
+        out.write(buf, 0, n)
+    }
+}
+
 object OutputKit {
+    // P1-36: download size cap.
+    private const val DOWNLOAD_CAP = 256L * 1024 * 1024
 
     // ---- images ----
 
@@ -220,9 +237,24 @@ object OutputKit {
                     if (!name.contains('.')) name += "." + (fileExt(url) ?: "bin")
                     name = sanitizeFileName(name)
                     val f = File(downloadsDir(ctx), System.currentTimeMillis().toString() + "_" + name)
-                    c.inputStream.use { ins -> FileOutputStream(f).use { ins.copyTo(it) } }
-                    done = f
-                    Store.log("download ok: " + name + " " + Attachments.sizeLabel(f.length()))
+                    // P1-36: the copy is capped, and a cap-exceed or copy
+                    // failure deletes the partial file — no half-download
+                    // leftovers. In-cap downloads behave exactly as before.
+                    var overCap = false
+                    var copyFailed = false
+                    try {
+                        c.inputStream.use { ins ->
+                            FileOutputStream(f).use { overCap = cappedCopyTo(ins, it, DOWNLOAD_CAP) }
+                        }
+                    } catch (e: Exception) { copyFailed = true }
+                    if (overCap || copyFailed) {
+                        try { f.delete() } catch (e: Exception) {}
+                        val why = if (overCap) "over the 256 MB cap" else "copy failed"
+                        Store.log("download $why: " + name)
+                    } else {
+                        done = f
+                        Store.log("download ok: " + name + " " + Attachments.sizeLabel(f.length()))
+                    }
                 } else {
                     Store.log("download HTTP " + c.responseCode)
                 }

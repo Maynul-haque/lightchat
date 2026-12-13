@@ -16,6 +16,33 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.UUID
 
+/** P1-35: a char-budgeted access-order LRU — putting an entry charges its
+ *  cost and evicts oldest-first until the running cost is back under budget.
+ *  Used for the attachment caches the old code left unbounded (segCache) or
+ *  count-bounded only (b64Cache: 16 original-quality images could retain
+ *  >1 GB of base64). Budgets: 6 M chars for base64 (~12 MB heap) and 4 M
+ *  chars for PDF segments (~8 MB heap) on a 4 GB-RAM phone. */
+internal class CharBudgetLru<V>(private val budgetChars: Long, private val costOf: (V) -> Long) :
+    LinkedHashMap<String, V>(16, 0.75f, true) {
+    var costChars = 0L
+        private set
+    override fun put(key: String, value: V): V? {
+        val old = super.put(key, value)
+        if (old != null) costChars -= costOf(old)
+        costChars += costOf(value)
+        while (costChars > budgetChars && isNotEmpty()) {
+            val eldest = entries.iterator().next()
+            remove(eldest.key)
+        }
+        return old
+    }
+    override fun remove(key: String): V? {
+        val old = super.remove(key) ?: return null
+        costChars -= costOf(old)
+        return old
+    }
+}
+
 object Attachments {
     const val MAX_DIM = 1568
     const val JPEG_Q = 85
@@ -29,9 +56,9 @@ object Attachments {
     private val textCache = object : LinkedHashMap<String, String?>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String?>): Boolean = size > 16
     }
-    private val b64Cache = object : LinkedHashMap<String, String>(16, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>): Boolean = size > 16
-    }
+    // P1-35: byte-budgeted (chars) instead of count-bounded — 16
+    // original-quality images could retain >1 GB of base64.
+    private val b64Cache = CharBudgetLru<String>(6_000_000) { it.length.toLong() }
 
     private fun readCapped(ins: java.io.InputStream, cap: Long): ByteArray? {
         val out = java.io.ByteArrayOutputStream()
@@ -372,7 +399,11 @@ object Attachments {
      *  Att.id. The cap is much larger than the send cap: ranking pages
      *  anywhere in the document needs the whole document's text. The Int is
      *  a legacy objStm counter kept for the cache shape; it is always 0. */
-    private val segCache = HashMap<String, Pair<List<String>, Int>>()
+    // P1-35: the old unbounded HashMap kept up to 1.5 M chars PER PDF for
+    // the whole process; the budgeted LRU keeps the working set bounded.
+    private val segCache = CharBudgetLru<Pair<List<String>, Int>>(4_000_000) { p ->
+        p.first.sumOf { it.length }.toLong()
+    }
     private fun segmentsFor(a: Att): Pair<List<String>, Int>? {
         segCache[a.id]?.let { return it }
         val bytes = try {
@@ -439,7 +470,10 @@ object Attachments {
                         .append(sizeLabel(a.size)).append(" — binary content not sent]")
                 }
             }
-            "pdf", "docx" -> appendExtracted(sb, a, allowPages, m.content)
+            // P1-41: the vision gate applies to the pdf/docx branch exactly
+            // as it does to the image branch — a non-vision model used to
+            // receive page images (provider 400s, wasted cost).
+            "pdf", "docx" -> appendExtracted(sb, a, vision && allowPages, m.content)
         }
     }
 
@@ -469,7 +503,8 @@ object Attachments {
         // v1.2.4 item 17: the rendered pages of a scanned PDF ride along as images.
         // v1.3.8 item 43: allowPages=false (the retry after a provider
         // rejected the images) must not re-attach the pages either.
-        for (a in m.atts) if (a.kind == "pdf" && allowPages) for (pg in a.pagePaths) {
+        // P1-41: non-vision models get text-only content — no page images.
+        for (a in m.atts) if (a.kind == "pdf" && vision && allowPages) for (pg in a.pagePaths) {
             val b64 = b64Cached(Att(pg, pg, "image/jpeg", pg, 0, "image")) ?: continue
             arr.put(JSONObject().put("type", "image_url")
                 .put("image_url", JSONObject().put("url", "data:image/jpeg;base64," + b64)))
@@ -509,6 +544,9 @@ object Attachments {
     fun deleteAtt(a: Att) {
         textCache.remove(a.id)
         b64Cache.remove(a.id)
+        // P1-35: the deleted attachment's PDF segments leave the cache too —
+        // the old code let them sit for the whole process lifetime.
+        segCache.remove(a.id)
         try { File(homeDir(), a.path).delete() } catch (e: Exception) {}
     }
 

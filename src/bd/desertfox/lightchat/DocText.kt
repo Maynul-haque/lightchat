@@ -18,6 +18,9 @@ import java.util.zip.ZipInputStream
  */
 object DocText {
     private const val MAX_FILE_BYTES = 32 * 1024 * 1024
+    // P1-31: decompressed cap for word/document.xml (a zip bomb's XML can
+    // expand gigabytes past the compressed cap).
+    private const val DOCX_XML_CAP = 32 * 1024 * 1024
 
     /** Extract text from a PDF or DOCX by file name extension. Null = failure. */
     fun extract(name: String, bytes: ByteArray, cap: Int = Attachments.TEXT_CAP): String? {
@@ -25,7 +28,7 @@ object DocText {
         val ext = name.substringAfterLast('.', "").lowercase()
         val txt = when (ext) {
             "pdf" -> extractPdf(bytes, cap)
-            "docx" -> extractDocx(bytes)
+            "docx" -> extractDocx(bytes, cap)
             else -> null
         } ?: return null
         val t = txt.trim()
@@ -48,14 +51,28 @@ object DocText {
 
     // ---- DOCX ----
 
-    private fun extractDocx(bytes: ByteArray): String? {
+    private fun extractDocx(bytes: ByteArray, cap: Int): String? {
         return try {
             var xml: String? = null
             ZipInputStream(ByteArrayInputStream(bytes)).use { zin ->
                 var entry = zin.nextEntry
                 while (entry != null) {
                     if (entry.name == "word/document.xml") {
-                        xml = String(zin.readBytes(), Charsets.UTF_8)
+                        // P1-31: the entry is read as a capped stream — the 32 MB
+                        // compressed cap cannot bound a zip bomb whose
+                        // document.xml decompresses far past it. Over the cap the
+                        // extraction fails cleanly (null) instead of OOM-ing.
+                        val raw = java.io.ByteArrayOutputStream(8192)
+                        val buf = ByteArray(16 * 1024)
+                        var capped = false
+                        while (true) {
+                            val n = zin.read(buf)
+                            if (n < 0) break
+                            if (raw.size() + n > DOCX_XML_CAP) { capped = true; break }
+                            raw.write(buf, 0, n)
+                        }
+                        if (capped) return null
+                        xml = String(raw.toByteArray(), Charsets.UTF_8)
                         break
                     }
                     entry = zin.nextEntry
@@ -71,6 +88,9 @@ object DocText {
                 for (hit in textRe.findAll(para)) line.append(unescapeXml(hit.groupValues[1]))
                 val t = line.toString().trim()
                 if (t.isNotEmpty()) out.append(t).append('\n')
+                // P1-31: the extracted-text total is bounded too — once the
+                // caller's cap is reached, accumulation stops.
+                if (out.length >= cap) break
             }
             val res = out.toString().trim()
             if (res.isEmpty()) null else res

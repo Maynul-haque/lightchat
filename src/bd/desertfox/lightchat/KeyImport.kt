@@ -13,12 +13,15 @@ import java.util.UUID
 object KeyImport {
 
     private fun catalogBaseFor(platform: String): Pair<String, String>? {
-        val p = platform.trim().lowercase()
+        // P1-37: exact match after case/space/punctuation normalisation only.
+        // The old substring checks matched platform "a" to Cerebras and "ai"
+        // to Airforce — an imported key could be sent to the WRONG endpoint.
+        // An unmatched platform is never guessed: the caller skips the row.
+        val p = platform.lowercase().filter { it.isLetterOrDigit() }
         if (p.isEmpty()) return null
         for (e in FreeCatalog.ENTRIES) {
-            val n = e.name.lowercase()
-            if (n == p || n.replace(" ", "") == p || n.contains(p) || p.contains(n.replace(" ", "")))
-                return e.baseUrl to e.name
+            val n = e.name.lowercase().filter { it.isLetterOrDigit() }
+            if (n == p) return e.baseUrl to e.name
         }
         return null
     }
