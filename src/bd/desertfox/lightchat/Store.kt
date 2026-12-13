@@ -57,6 +57,9 @@ object Store {
     private const val LOG_CAP = 200
     private var seeded = false
     private var loaded = false
+    // P2-5: the log array persists on its own debounce, not the store's.
+    private var logScheduled = false
+    private const val LOG_SAVE_DEBOUNCE_MS = 10_000L
     // P0-2: set when a file failed to parse; saveNow() must never overwrite it.
     private var configLoadFailed = false
     private var chatsLoadFailed = false
@@ -72,7 +75,12 @@ object Store {
         Attachments.init(ctx)
         CatalogSync.boot(ctx)
         val cf = File(ctx.filesDir, "config.json")
+        var cfgSkipped = 0
         if (cf.exists()) {
+            // P2-5: the .bak copy is made BEFORE parsing — entries skipped as
+            // corrupt are dropped by the save at the end of load(), so the
+            // untouched original must already be safe on disk.
+            backupFile(cf)
             try {
                 val j = JSONObject(cf.readText())
                 try { settings = Settings.from(j.optJSONObject("settings") ?: JSONObject()) } catch (e: Exception) {}
@@ -81,7 +89,7 @@ object Store {
                 // P0-2: one bad provider entry must not kill all providers.
                 if (pa != null) for (i in 0 until pa.length()) {
                     try { providers.add(Provider.from(pa.getJSONObject(i))) }
-                    catch (e: Exception) { Store.log("skip corrupt provider entry " + i) }
+                    catch (e: Exception) { cfgSkipped++; Store.log("skip corrupt provider entry " + i) }
                 }
                 // v0.6.0: folders (one bad entry must not kill the list).
                 // v0.9.0: routing stats.
@@ -90,18 +98,18 @@ object Store {
                     val keys = sa.keys()
                     while (keys.hasNext()) {
                         val k = keys.next()
-                        try { stats[k] = Stats.from(sa.getJSONObject(k)) } catch (e: Exception) {}
+                        try { stats[k] = Stats.from(sa.getJSONObject(k)) } catch (e: Exception) { cfgSkipped++ }
                     }
                 }
                 // v1.3.12 §10.5: the analytics event log (one bad entry skipped).
                 val ea = j.optJSONArray("events")
                 if (ea != null) for (i in 0 until ea.length()) {
-                    try { events.add(UsageEvent.from(ea.getJSONObject(i))) } catch (e: Exception) {}
+                    try { events.add(UsageEvent.from(ea.getJSONObject(i))) } catch (e: Exception) { cfgSkipped++; Store.log("skip corrupt analytics event " + i) }
                 }
                 val fa = j.optJSONArray("folders")
                 if (fa != null) for (i in 0 until fa.length()) {
                     try { folders.add(Folder.from(fa.getJSONObject(i))) }
-                    catch (e: Exception) { Store.log("skip corrupt folder entry " + i) }
+                    catch (e: Exception) { cfgSkipped++; Store.log("skip corrupt folder entry " + i) }
                 }
                 // Wishlist item 3: per-model params (one bad entry must not kill the map).
                 val mpa = j.optJSONObject("modelParams")
@@ -110,16 +118,15 @@ object Store {
                     while (it2.hasNext()) {
                         val k = it2.next()
                         try { modelParams[k] = ModelParams.Params.from(mpa.getJSONObject(k)) }
-                        catch (e: Exception) { Store.log("skip corrupt modelParams entry " + k) }
+                        catch (e: Exception) { cfgSkipped++; Store.log("skip corrupt modelParams entry " + k) }
                     }
                 }
                 // Wishlist item 10: persistent memory (one bad entry must not kill the list).
                 val ma = j.optJSONArray("memories")
                 if (ma != null) for (i in 0 until ma.length()) {
                     try { memories.add(MemKit.Entry.from(ma.getJSONObject(i))) }
-                    catch (e: Exception) { Store.log("skip corrupt memory entry " + i) }
+                    catch (e: Exception) { cfgSkipped++; Store.log("skip corrupt memory entry " + i) }
                 }
-                backupFile(cf)
             } catch (e: Exception) {
                 // Whole file unreadable: keep providers empty in memory, but
                 // never let a later save overwrite the (possibly recoverable) file.
@@ -128,32 +135,38 @@ object Store {
             }
         }
         val hf = File(ctx.filesDir, "chats.json")
+        var chatSkipped = 0
         if (hf.exists()) {
+            backupFile(hf)  // P2-5: same pre-parse .bak rule as config.json
             try {
                 val a = JSONArray(hf.readText())
                 // P0-2: one bad chat entry must not kill all chats.
                 for (i in 0 until a.length()) {
                     try { chats.add(Conversation.from(a.getJSONObject(i))) }
-                    catch (e: Exception) { Store.log("skip corrupt chat entry " + i) }
+                    catch (e: Exception) { chatSkipped++; Store.log("skip corrupt chat entry " + i) }
                 }
-                backupFile(hf)
             } catch (e: Exception) {
                 chatsLoadFailed = true
                 Store.log("chats.json corrupt — kept as-is, not overwriting")
             }
         }
+        // P2-5: say in the log exactly what was skipped; the pre-parse .bak
+        // above is the recovery copy (rotation unchanged, one .bak per file).
+        if (cfgSkipped > 0)
+            Store.log("config: skipped " + cfgSkipped + " corrupt entries — original kept as config.json.bak")
+        if (chatSkipped > 0)
+            Store.log("chats: skipped " + chatSkipped + " corrupt entries — original kept as chats.json.bak")
         // Cleanup for the pre-0.1.3 reload bug: load() had no one-time guard, so
         // every screen open re-read the files and appended every provider/chat again.
         run {
             val seenIds = HashSet<String>()
-            val seenKeys = HashSet<String>()
             val it = providers.iterator()
             while (it.hasNext()) {
                 val pr = it.next()
-                // v1.2.0: the dedupe key covers every key of the provider, so
-                // two accounts on one base URL are no longer collapsed.
-                val key = pr.name + "|" + pr.baseUrl + "|" + pr.keys.joinToString(",") + "|" + pr.models.joinToString(",")
-                if (!seenIds.add(pr.id) || !seenKeys.add(key)) it.remove()
+                // P2-5: only a true duplicate (same id) collapses now — the
+                // old name|url|keys|models key also dropped a deliberately
+                // duplicated provider that differed only by its id.
+                if (!seenIds.add(pr.id)) it.remove()
             }
             val seenChats = HashSet<String>()
             val itc = chats.iterator()
@@ -363,6 +376,13 @@ object Store {
         memories.clear()
         modelParams.clear()
         stats.clear()
+        // P2-5: a reload used to keep the old events list (restore duplicated
+        // every event) and the old load-failure flags (one corrupt file
+        // blocked saves forever, even after a good restore).
+        events.clear()
+        configLoadFailed = false
+        chatsLoadFailed = false
+        seeded = false
         load(ctx)
     }
 
@@ -505,9 +525,22 @@ object Store {
     private fun atomicWrite(f: File, text: String) {
         val tmp = File(f.parentFile, f.name + ".tmp")
         tmp.writeText(text)
+        // P2-5: sync the tmp before the rename — without it a crash could
+        // leave a renamed-but-not-yet-on-disk file behind. The rename
+        // fallback now copies OVER the live file (the target is never
+        // deleted first: the old delete-then-rename window could leave NO
+        // file at all), and only falls back to the old dance on failure.
+        try {
+            java.io.FileOutputStream(tmp).use { it.fd.sync() }
+        } catch (e: Exception) {}
         if (!tmp.renameTo(f)) {
-            f.delete()
-            tmp.renameTo(f)
+            try {
+                tmp.copyTo(f, overwrite = true)
+                tmp.delete()
+            } catch (e: Exception) {
+                f.delete()
+                tmp.renameTo(f)
+            }
         }
     }
 
@@ -520,14 +553,41 @@ object Store {
 
     private fun ts(): String = SimpleDateFormat("MM-dd HH:mm:ss", Locale.US).format(Date())
 
-    /** Append one diagnostic line. Persisted (debounced) with the config. */
+    /** Append one diagnostic line. P2-5: persisted on its OWN debounce — a
+     *  log line used to mark BOTH store files dirty, so every log line
+     *  scheduled a full config+chats rewrite. This flush touches only the
+     *  log array inside config.json, never chats.json. */
     fun log(msg: String) {
         val line = ts() + " " + msg
         synchronized(logLines) {
             logLines.add(line)
             while (logLines.size > LOG_CAP) logLines.removeAt(0)
         }
-        save()
+        scheduleLogSave()
+    }
+
+    private fun scheduleLogSave() {
+        synchronized(lock) {
+            if (logScheduled) return
+            logScheduled = true
+            saveExecutor.schedule({ flushLogNow() }, LOG_SAVE_DEBOUNCE_MS, TimeUnit.MILLISECONDS)
+        }
+    }
+
+    private fun flushLogNow() {
+        synchronized(lock) {
+            logScheduled = false
+            if (quiesced) return
+        }
+        val ctx = appCtx ?: return
+        if (configLoadFailed) return  // P0-2: never overwrite a failed load
+        try {
+            val f = File(ctx.filesDir, "config.json")
+            if (!f.exists()) return
+            val j = JSONObject(f.readText())
+            synchronized(logLines) { j.put("log", JSONArray(logLines)) }
+            atomicWrite(f, j.toString())
+        } catch (e: Exception) {}
     }
 
     /** Immediate file write for the crash handler (the process is dying). */

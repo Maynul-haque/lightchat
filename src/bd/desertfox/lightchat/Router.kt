@@ -73,6 +73,10 @@ object Router {
         out.add(Candidate(primary, model))
         if (!auto) return out
         val rest = ArrayList<Candidate>()
+        // P2-1: a provider model list that repeats a model id produced
+        // duplicate chain candidates; dedupe by (provider, model), keeping
+        // the first occurrence's position.
+        val seen = HashSet<String>()
         if (anyQuota(primary)) {
             for (m in primary.models) {
                 if (m == model) continue
@@ -81,7 +85,7 @@ object Router {
                 // the Allowed set like every other provider's loop does.
                 if (primary.allowed.isNotEmpty() && m !in primary.allowed) continue
                 if (isDead(Candidate(primary, m))) continue
-                rest.add(Candidate(primary, m))
+                if (seen.add(primary.id + "|" + m)) rest.add(Candidate(primary, m))
             }
         }
         val pool = Store.providers.filter {
@@ -92,7 +96,7 @@ object Router {
             for (m in p.models) {
                 if (p.allowed.isNotEmpty() && m !in p.allowed) continue
                 if (isDead(Candidate(p, m))) continue
-                rest.add(Candidate(p, m))
+                if (seen.add(p.id + "|" + m)) rest.add(Candidate(p, m))
             }
         }
         // v1.4.3: the single strategy — Test-all results decide the order.
@@ -100,14 +104,17 @@ object Router {
         // slots first; a cooled entry stays available as last resort,
         // matching the walk that already skips cooled candidates first.
         val res = Store.settings.comboResults
+        // P2-1: index the list by key once — the old firstOrNull-per-key walk
+        // was O(n^2) — and rank over the map. Distinct models keep their
+        // exact comboRank order; duplicates were already impossible here
+        // because candidates() dedupes (provider, model) pairs while
+        // building, but the map also guards a same-key collision.
         fun ranked(list: List<Candidate>): List<Candidate> {
-            val triples = list.mapIndexed { i, c ->
-                val k = c.p.id + "|" + c.model
-                Triple(k, res[k], i)
-            }
-            return comboRank(triples).mapNotNull { k ->
-                list.firstOrNull { it.p.id + "|" + it.model == k }
-            }
+            val byKey = LinkedHashMap<String, Candidate>()
+            for (c in list) byKey.putIfAbsent(c.p.id + "|" + c.model, c)
+            return comboRank(byKey.entries.mapIndexed { i, e ->
+                Triple(e.key, res[e.key], i)
+            }).mapNotNull { byKey[it] }
         }
         for (c in ranked(rest.filter { !isCool(it) }) + ranked(rest.filter { isCool(it) })) {
             if (out.size >= 12) break
@@ -245,12 +252,13 @@ object Router {
         }
         val pool = if (primaryOk) listOf(primary) + others else others
         val pairs = ArrayList<Pair<Provider, String>>()
+        val seen = HashSet<String>()  // P2-1: duplicate model ids dedupe here
         for (p in pool) {
             for (m in p.models) {
                 if (m.isBlank()) continue
                 if (p.allowed.isNotEmpty() && m !in p.allowed) continue
                 if (isDead(Candidate(p, m))) continue
-                pairs.add(p to m)
+                if (seen.add(p.id + "|" + m)) pairs.add(p to m)
             }
         }
         val res = Store.settings.comboResults
@@ -416,10 +424,17 @@ object Router {
                 } else providerCool[c.p.id] = now + AUTH_COOL_MS
             }
             code == "402" || m.contains("daily") || m.contains("month") || m.contains("exhaust") -> {
+                // P2-2: 402/daily is an ACCOUNT problem, not a model one —
+                // a single-key provider cooled model-level let sibling models
+                // keep hammering the exhausted account. One key exhausted
+                // means the whole provider cools; with several keys the
+                // offending key parks and the provider joins it once no
+                // usable key is left. Durations unchanged.
                 if (multi) {
                     keyCool[c.p.id + "|" + keyIdx] = now + DAY_COOL_MS
                     keyCursor[c.p.id] = (keyIdx + 1) % c.p.keys.size
-                } else modelCool[c.p.id + "|" + c.model] = now + DAY_COOL_MS
+                    if (!keyAvailable(c.p)) providerCool[c.p.id] = now + DAY_COOL_MS
+                } else providerCool[c.p.id] = now + DAY_COOL_MS
             }
             else -> modelCool[c.p.id + "|" + c.model] = now + LIMIT_COOL_MS
         }
@@ -435,12 +450,16 @@ object Router {
         return null
     }
 
-    /** True when a failure is worth trying the next candidate for. */
+    /** True when a failure is worth trying the next candidate for.
+     *  P2-2: the pre-dash token counts as a code only when it IS a bare
+     *  3-digit number — the old startsWith("5") matched any message whose
+     *  first word merely began with 5 ("5xx-ish text", a server name...). */
     fun retryable(msg: String): Boolean {
         val m = msg.lowercase()
         val code = m.substringBefore(" —").trim()
-        if (code == "429" || code == "402" || code == "404" || code.startsWith("5")) return true
-        if (code == "401" || code == "403") return true  // skip this provider, try the next
+        val numeric = code.length == 3 && code.all { it in '0'..'9' }
+        if (numeric && (code == "429" || code == "402" || code == "404" || code[0] == '5')) return true
+        if (numeric && (code == "401" || code == "403")) return true  // skip this provider, try the next
         val kws = listOf("quota", "limit", "exhaust", "credit", "busy", "overload",
             "temporarily", "no response in", "rate", "capacity", "concurrency",
             "cloudflare", "insufficient", "failed to connect", "unreachable",

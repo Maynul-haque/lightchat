@@ -38,6 +38,11 @@ object ChatClient {
     @Volatile var lastSwitched: Boolean = false
     private const val MAX_BODY = 8 * 1024 * 1024
     private const val MAX_MODELS_BODY = 1024 * 1024
+    // P2-3: hard per-probe call timeout (Test-all must not hang on a dead endpoint).
+    private const val PROBE_TIMEOUT_MS = 15_000L
+    // P2-3: a fetched model list is deduped and hard-capped at this count.
+    private const val MAX_FETCHED_MODELS = 500
+    private const val HDR_LOG_CAP = 64
     private const val CONNECT_MS = 15000L
     // v1.3.1: this deadline is set ONCE per stream call. The mid-stream
     // resets below (source/call timeout) do NOT take effect on okhttp 4.12 —
@@ -58,6 +63,7 @@ object ChatClient {
     // v1.4.6 item 72: per-provider custom/agent header sets are logged once —
     // the same set was re-logged on every request (twice per send with
     // compaction running).
+    // P2-3: the once-per-change header log map is hard-capped (see req()).
     private val hdrLogged = HashMap<String, String>()
     // v1.2.8 item 25: heavy reasoning "sol" models on the Responses API send
     // response.created fast, then go silent for minutes in the reasoning
@@ -186,6 +192,9 @@ object ChatClient {
         if (names.isNotEmpty()) {
             val joined = names.joinToString(", ")
             synchronized(hdrLogged) {
+                if (hdrLogged.size > HDR_LOG_CAP && !hdrLogged.containsKey(p.name)) {
+                    hdrLogged.clear()  // P2-3: never grow without bound
+                }
                 if (hdrLogged[p.name] != joined) {
                     hdrLogged[p.name] = joined
                     Store.log("custom headers (" + p.name + "): " + joined)
@@ -246,6 +255,11 @@ object ChatClient {
             chars -= kept.removeAt(0).content.length
             trimmed = true
         }
+        // P2-4: a trim can leave the history starting on an assistant row and
+        // several providers 400 on a leading assistant. Drop leading
+        // assistants (kept holds only user/assistant) until a user row leads;
+        // budgets above are untouched.
+        while (kept.size > 1 && kept[0].role == "assistant") kept.removeAt(0)
         if (trimmed) Store.log("history trimmed to " + kept.size + " messages for this request")
         for (m in kept) {
             if (m.role == "user" && m.atts.isNotEmpty()) {
@@ -487,7 +501,11 @@ object ChatClient {
                     return
                 }
                 var failed = false
-                val source = r.body!!.source()
+                // P2-3: a 2xx SSE response with no body used to NPE on the
+                // !! — a null body is a clean error instead.
+                val sseBody = r.body
+                if (sseBody == null) { onError("HTTP " + code + " — empty response body", ""); return }
+                val source = sseBody.source()
                 // P1-8: per the SSE spec, consecutive `data:` lines accumulate
                 // until a blank line and the joined payload is ONE event;
                 // `event:`/`id:` fields and comment lines are ignored as
@@ -707,9 +725,11 @@ object ChatClient {
                         // and StopFlag.call is pointed at the actually-running
                         // fallback call so a watchdog cancel or a user stop
                         // targets the live request, never the dead stream call.
+                        // P2-3: the fallback retries with the key the stream
+                        // actually used, not the provider's first key.
                         val r2 = nonStreaming(p, model, sys, history, tools, tail, promptMode2,
                             allowPages, deepThink = deepThink, onThinking = {},
-                            callHook = { c -> flag.call = c })
+                            callHook = { c -> flag.call = c }, apiKey = apiKey)
                         if (r2.calls != null && onToolCalls != null) {
                             firstResp.set(true); watchdog?.interrupt()
                             onToolCalls(r2.calls)
@@ -785,13 +805,17 @@ object ChatClient {
         return if (t > 0) t else -1
     }
 
-    /** Non-streaming chat. Throws HttpErr on any failure (200-with-error included). */
+    /** Non-streaming chat. Throws HttpErr on any failure (200-with-error included).
+     *  P2-3: an optional keyOverride so the streaming 5xx fallback reuses the
+     * SAME rotated key that failed, not always the provider's first valid
+     * key (the old fallback re-hit a possibly-exhausted key). */
     private fun nonStreaming(p: Provider, model: String, system: String, history: List<Msg>,
                              tools: JSONArray? = null, tail: JSONArray? = null,
                              promptTools: Boolean = false, allowPages: Boolean = true,
                              deepThink: Boolean = false,
                              onThinking: (String) -> Unit = {},
-                             callHook: (okhttp3.Call) -> Unit = {}): NSResult {
+                             callHook: (okhttp3.Call) -> Unit = {},
+                             apiKey: String? = null): NSResult {
         val vision = true   // v1.2.8 item 27: pages no longer gated on the vision catalog
         // v1.4.6 item 69: array-content rejection gets ONE retry with a
         // string-only history here too (the 5xx fallback path hits it).
@@ -807,7 +831,7 @@ object ChatClient {
         if (deepThink) body.put("reasoning_effort", "medium")
         val call = http().newCall(
             req(p, "/chat/completions", "application/json",
-                body.toString().toByteArray(Charsets.UTF_8)))
+                body.toString().toByteArray(Charsets.UTF_8), apiKey))
         // P0-1: the streaming caller points StopFlag.call at THIS call so a
         // watchdog cancel or a user stop targets the running request.
         callHook(call)
@@ -1117,9 +1141,13 @@ object ChatClient {
             .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", "hi")))
             .put("stream", false)
         if (extra != null) for (k in extra.keys()) body.put(k, extra.get(k))
-        val r = http().newCall(
+        // P2-3: Test-all probes get a hard 15 s call timeout — a hanging
+        // endpoint used to block a probe slot for the full 60 s default.
+        val call = http().newCall(
             req(p, "/chat/completions", "application/json",
-                body.toString().toByteArray(Charsets.UTF_8))).execute()
+                body.toString().toByteArray(Charsets.UTF_8)))
+        call.timeout().timeout(PROBE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        val r = call.execute()
         r.use { resp ->
             val code = resp.code
             if (code == 429) return TestResult(true, "rate limited — the key works")
@@ -1159,10 +1187,15 @@ object ChatClient {
             }
             val j = JSONObject(bodyText(resp, MAX_MODELS_BODY))
             val data = j.optJSONArray("data") ?: throw RuntimeException("no data[] in response")
+            // P2-3: dedupe the ids (a provider listing a model twice kept both)
+            // and cap the list so a runaway /models payload cannot flood the
+            // picker or storage.
             val out = ArrayList<String>()
+            val seenIds = LinkedHashSet<String>()
             for (i in 0 until data.length()) {
                 val id = data.optJSONObject(i)?.optString("id") ?: continue
-                if (id.isNotEmpty()) out.add(id)
+                if (id.isNotEmpty() && seenIds.add(id)) out.add(id)
+                if (out.size >= MAX_FETCHED_MODELS) break
             }
             if (out.isEmpty()) throw RuntimeException("no models in response — the saved list was kept")
             TraceLog.log("net", "fetchModels ok models=" + out.size)
