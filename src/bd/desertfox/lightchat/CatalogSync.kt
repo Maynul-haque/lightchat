@@ -77,7 +77,11 @@ object CatalogSync {
             call.timeout().timeout(90_000L, java.util.concurrent.TimeUnit.MILLISECONDS)
             call.execute().use { resp ->
                 if (!resp.isSuccessful) return "Sync failed: HTTP " + resp.code
-                val body = resp.body?.string() ?: return "Sync failed: empty response"
+                // P1-13: the catalog feed now has a cap like every other
+                // fetch, applied DURING the read. 4 MB: the real feed is
+                // well under 1 MB; anything above it is not a catalog.
+                val body = Net.cappedString(resp, 4 * 1024 * 1024)
+                    ?: return "Sync failed: response over the 4 MB cap"
                 val c = CatalogCore.parse(body) ?: return "Sync failed: unreadable catalog"
                 saveRaw(ctx, body)
                 catCache = c      // P1-10: the parsed catalog IS the cache now

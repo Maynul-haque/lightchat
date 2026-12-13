@@ -56,10 +56,12 @@ object WebSearch {
      *  4 x 6 s + DDG with no deadline. */
     const val BUDGET_MS = 13_000L
 
-    /** Item 4: the per-call timeout the current attempt may use. The
-     *  overall budget clamps it below TIMEOUT_MS when little time is left;
-     *  restored to the full value after each attempt. */
-    @Volatile private var callTimeoutMs = TIMEOUT_MS
+    /** P1-11: the per-call timeout is no longer shared mutable state. It
+     *  travels as a fetch() parameter through runProvider and every
+     *  provider, so a sequential chain's clamped value can never poison a
+     *  later race-mode search and concurrent searches never overwrite each
+     *  other's timeout. The budget clamp (clampTimeout) and its values are
+     *  unchanged. */
 
     private val A_TAG = Pattern.compile(
         "<a[^>]+class=\"result__a\"[^>]*href=\"([^\"]+)\"[^>]*>(.*?)</a>", Pattern.DOTALL)
@@ -177,8 +179,7 @@ object WebSearch {
                 val rem = BUDGET_MS - (System.currentTimeMillis() - t0)
                 if (rem <= 0) { TraceLog.log("search", "budget over before " + name); break }
                 TraceLog.log("search", "trying " + name + " (budget " + rem + " ms left)")
-                callTimeoutMs = clampTimeout(rem)
-                val attempt = try { runProvider(name, q, cfg) }
+                val attempt = try { runProvider(name, q, cfg, -1L, clampTimeout(rem)) }
                     catch (e: Exception) {
                         TraceLog.log("search", "fail " + name + ": " + e.javaClass.simpleName)
                         emptyList<WebResult>() to "network"
@@ -190,7 +191,6 @@ object WebSearch {
                 }
                 if (attempt.second != "nokey") kind = attempt.second
             }
-            callTimeoutMs = TIMEOUT_MS
         }
         if (chain.contains("ddg")) {
             // Item 4: DuckDuckGo runs inside the same budget.
@@ -199,8 +199,7 @@ object WebSearch {
                 TraceLog.log("search", "budget over before ddg")
             } else {
                 TraceLog.log("search", "trying ddg (budget " + rem + " ms left)")
-                callTimeoutMs = clampTimeout(rem)
-                val attempt = try { ddg(q, cfg.dateFilter) }
+                val attempt = try { ddg(q, cfg.dateFilter, -1L, clampTimeout(rem)) }
                     catch (e: Exception) {
                         TraceLog.log("search", "fail ddg: " + e.javaClass.simpleName)
                         emptyList<WebResult>() to "network"
@@ -211,7 +210,6 @@ object WebSearch {
                     return Outcome(attempt.first, null)
                 }
                 if (attempt.second != "nokey") kind = attempt.second
-                callTimeoutMs = TIMEOUT_MS
             }
         }
         TraceLog.log("search", "fail - " + kind)
@@ -235,15 +233,13 @@ object WebSearch {
             val rem = BUDGET_MS - (System.currentTimeMillis() - t0)
             if (rem <= 0) { TraceLog.log("search", "budget over before " + name); break }
             TraceLog.log("search", "deep trying " + name + " (budget " + rem + " ms left)")
-            callTimeoutMs = clampTimeout(rem)
-            val r = try { runProvider(name, q, cfg) }
+            val r = try { runProvider(name, q, cfg, -1L, clampTimeout(rem)) }
                 catch (e: Exception) {
                     TraceLog.log("search", "fail " + name + ": " + e.javaClass.simpleName)
                     emptyList<WebResult>() to "network"
                 }
             if (r.first.isNotEmpty()) merged.addAll(r.first)
             else if (r.second != "nokey") kind = r.second
-            callTimeoutMs = TIMEOUT_MS
         }
         val out = capAt(merged, 2 * MAX_RESULTS, 2 * MAX_CHARS)
         TraceLog.log("search", "deep done results=" + out.size)
@@ -269,18 +265,39 @@ object WebSearch {
      *  finish and burn quota. */
     private val flightLock = Object()
     private val flight = HashMap<Long, MutableList<okhttp3.Call>>()
+    /** P1-12: tokens whose race is already decided. A call registering after
+     *  the winner is chosen is cancelled on the spot and never enters the
+     *  map — before this it ran to its full timeout burning quota, and each
+     *  occurrence leaked a permanent flight-map entry. The timestamp lets
+     *  stale closed tokens be pruned. */
+    private val raceClosed = HashMap<Long, Long>()
     private fun registerCall(token: Long, call: okhttp3.Call) {
         if (token < 0L) return
-        synchronized(flightLock) { flight.getOrPut(token) { ArrayList() }.add(call) }
+        synchronized(flightLock) {
+            if (raceClosed.containsKey(token)) { call.cancel(); return }
+            if (raceClosed.size > 32) {
+                val cutoff = System.nanoTime() - 60_000_000_000L
+                raceClosed.entries.removeAll { it.value < cutoff }
+            }
+            flight.getOrPut(token) { ArrayList() }.add(call)
+        }
     }
     private fun unregisterCall(token: Long, call: okhttp3.Call) {
         if (token < 0L) return
-        synchronized(flightLock) { flight[token]?.remove(call) }
+        synchronized(flightLock) {
+            val l = flight[token] ?: return
+            l.remove(call)
+            // P1-12: an emptied list must not leave its key behind.
+            if (l.isEmpty()) flight.remove(token)
+        }
     }
     /** Cancel every in-flight HTTP call registered under [token]. Public for tests. */
     fun cancelRace(token: Long) {
         val calls: List<okhttp3.Call>
-        synchronized(flightLock) { calls = flight.remove(token) ?: return }
+        synchronized(flightLock) {
+            raceClosed[token] = System.nanoTime()
+            calls = flight.remove(token) ?: emptyList()
+        }
         for (c in calls) try { c.cancel() } catch (_: Exception) {}
     }
     /** Item 5, test hook: register a call under [token] as fetch would. */
@@ -322,7 +339,7 @@ object WebSearch {
         val futures = ArrayList<java.util.concurrent.Future<*>>()
         for (name in names) {
             futures.add(pool.submit(Runnable {
-                val r = try { runProvider(name, q, cfg, token) }
+                val r = try { runProvider(name, q, cfg, token, TIMEOUT_MS) }
                     catch (e: Exception) {
                         TraceLog.log("search", "fail " + name + ": " + e.javaClass.simpleName)
                         emptyList<WebResult>() to "network"
@@ -355,13 +372,14 @@ object WebSearch {
 
     /** Run one provider; (results, fail-kind). [token] ties the provider's
      *  HTTP calls to one search so a race winner can cancel the losers. */
-    private fun runProvider(name: String, q: String, cfg: SearchCfg, token: Long = -1L): Pair<List<WebResult>, String> =
+    private fun runProvider(name: String, q: String, cfg: SearchCfg, token: Long = -1L,
+                            timeoutMs: Long = TIMEOUT_MS): Pair<List<WebResult>, String> =
         when (name) {
-            "brave" -> brave(q, cfg, token)
-            "tavily" -> tavily(q, cfg, token)
-            "serper" -> serper(q, cfg, token)
-            "exa" -> exa(q, cfg, token)
-            else -> ddg(q, cfg.dateFilter, token)
+            "brave" -> brave(q, cfg, token, timeoutMs)
+            "tavily" -> tavily(q, cfg, token, timeoutMs)
+            "serper" -> serper(q, cfg, token, timeoutMs)
+            "exa" -> exa(q, cfg, token, timeoutMs)
+            else -> ddg(q, cfg.dateFilter, token, timeoutMs)
         }
 
     /** Compat wrapper for existing callers and tests. */
@@ -377,7 +395,8 @@ object WebSearch {
 
 
     private fun fetch(url: String, headers: Map<String, String> = emptyMap(),
-                      postJson: String? = null, token: Long = -1L): String? {
+                      postJson: String? = null, token: Long = -1L,
+                      timeoutMs: Long = TIMEOUT_MS): String? {
         val rb = okhttp3.Request.Builder()
             .url(url)
             .header("User-Agent", "LightChat/" + BuildInfo.VERSION_NAME)
@@ -390,8 +409,9 @@ object WebSearch {
         for ((k, v) in headers) rb.header(k, v)
         val req = rb.build()
         val call = ChatClient.sharedClient().newCall(req)
-        // Item 4: the timeout follows the search budget, not just the fixed cap.
-        call.timeout().timeout(callTimeoutMs, TimeUnit.MILLISECONDS)
+        // Item 4 + P1-11: the timeout follows the search budget and travels
+        // with THIS call — no shared global for concurrent searches to fight over.
+        call.timeout().timeout(timeoutMs, TimeUnit.MILLISECONDS)
         // Item 5: register the call so a race-mode winner can cancel the
         // losers' in-flight HTTP calls.
         registerCall(token, call)
@@ -402,9 +422,10 @@ object WebSearch {
                     TraceLog.log("search", "HTTP " + resp.code + " from " + url.substring(8, 28))
                     return null
                 }
-                val bytes = resp.body?.bytes() ?: return null
-                if (bytes.size > 512 * 1024) return null
-                return String(bytes, Charsets.UTF_8)
+                // P1-13: capped streaming read — the cap applies DURING the
+                // read, so a huge body is no longer fully materialised before
+                // the size check runs.
+                return Net.cappedString(resp, 512 * 1024)
             }
         } finally {
             unregisterCall(token, call)
@@ -414,7 +435,7 @@ object WebSearch {
     /** Brave Search API: q + count, freshness pd/pw/pm/py; the subscription
      *  token rides the X-Subscription-Token header. Blank key = skipped
      *  ("nokey"), so the chain falls through without a fake failure. */
-    private fun brave(q: String, cfg: SearchCfg, token: Long = -1L): Pair<List<WebResult>, String> {
+    private fun brave(q: String, cfg: SearchCfg, token: Long = -1L, timeoutMs: Long = TIMEOUT_MS): Pair<List<WebResult>, String> {
         if (cfg.braveKey.isBlank()) return Pair(emptyList(), "nokey")
         val fresh = when (cfg.dateFilter) {
             "day" -> "&freshness=pd"; "week" -> "&freshness=pw"
@@ -423,7 +444,8 @@ object WebSearch {
         val url = "https://api.search.brave.com/res/v1/web/search?q=" +
             URLEncoder.encode(q, "UTF-8") + "&count=" + MAX_RESULTS + fresh
         val body = fetch(url, mapOf("X-Subscription-Token" to cfg.braveKey,
-                                    "Accept" to "application/json"), token = token) ?: return Pair(emptyList(), "network")
+                                    "Accept" to "application/json"), token = token,
+                         timeoutMs = timeoutMs) ?: return Pair(emptyList(), "network")
         val rs = parseBrave(body)
         return if (rs.isEmpty()) Pair(emptyList(), "none") else Pair(cap(rs), "")
     }
@@ -431,7 +453,7 @@ object WebSearch {
     /** Tavily: POST /search with the key in the body (their classic scheme,
      *  still accepted), time_range day/week/month/year for the date filter; advanced
      *  search depth since the basic depth was returning thin results. */
-    private fun tavily(q: String, cfg: SearchCfg, token: Long = -1L): Pair<List<WebResult>, String> {
+    private fun tavily(q: String, cfg: SearchCfg, token: Long = -1L, timeoutMs: Long = TIMEOUT_MS): Pair<List<WebResult>, String> {
         if (cfg.tavilyKey.isBlank()) return Pair(emptyList(), "nokey")
         val j = org.json.JSONObject()
             .put("api_key", cfg.tavilyKey)
@@ -442,7 +464,8 @@ object WebSearch {
             "day", "week", "month", "year" -> j.put("time_range", cfg.dateFilter)
         }
         val body = fetch("https://api.tavily.com/search",
-            postJson = j.toString(), token = token) ?: return Pair(emptyList(), "network")
+            postJson = j.toString(), token = token, timeoutMs = timeoutMs)
+            ?: return Pair(emptyList(), "network")
         val rs = parseTavily(body)
         return if (rs.isEmpty()) Pair(emptyList(), "none") else Pair(cap(rs), "")
     }
@@ -450,7 +473,7 @@ object WebSearch {
     /** Serper.dev (google.serper.dev): POST /search, the key rides the
      *  X-API-KEY header, {q, num} body, tbs=qdr:* for the date filter.
      *  Blank key = skipped ("nokey"), so the chain falls through. */
-    private fun serper(q: String, cfg: SearchCfg, token: Long = -1L): Pair<List<WebResult>, String> {
+    private fun serper(q: String, cfg: SearchCfg, token: Long = -1L, timeoutMs: Long = TIMEOUT_MS): Pair<List<WebResult>, String> {
         if (cfg.serperKey.isBlank()) return Pair(emptyList(), "nokey")
         val j = org.json.JSONObject()
             .put("q", q)
@@ -462,7 +485,7 @@ object WebSearch {
             "year" -> j.put("tbs", "qdr:y")
         }
         val body = fetch("https://google.serper.dev/search",
-            mapOf("X-API-KEY" to cfg.serperKey), j.toString(), token = token)
+            mapOf("X-API-KEY" to cfg.serperKey), j.toString(), token = token, timeoutMs = timeoutMs)
             ?: return Pair(emptyList(), "network")
         val rs = parseSerper(body)
         return if (rs.isEmpty()) Pair(emptyList(), "none") else Pair(cap(rs), "")
@@ -471,7 +494,7 @@ object WebSearch {
     /** Exa (api.exa.ai): POST /search, the key rides the x-api-key header,
      *  numResults + startPublishedDate for the date filter; the contents
      *  block asks for a 600-char text snippet so the reply stays small. */
-    private fun exa(q: String, cfg: SearchCfg, token: Long = -1L): Pair<List<WebResult>, String> {
+    private fun exa(q: String, cfg: SearchCfg, token: Long = -1L, timeoutMs: Long = TIMEOUT_MS): Pair<List<WebResult>, String> {
         if (cfg.exaKey.isBlank()) return Pair(emptyList(), "nokey")
         val j = org.json.JSONObject()
             .put("query", q)
@@ -490,7 +513,7 @@ object WebSearch {
             }
         }
         val body = fetch("https://api.exa.ai/search",
-            mapOf("x-api-key" to cfg.exaKey), j.toString(), token = token)
+            mapOf("x-api-key" to cfg.exaKey), j.toString(), token = token, timeoutMs = timeoutMs)
             ?: return Pair(emptyList(), "network")
         val rs = parseExa(body)
         return if (rs.isEmpty()) Pair(emptyList(), "none") else Pair(cap(rs), "")
@@ -498,7 +521,7 @@ object WebSearch {
 
     /** DuckDuckGo, unchanged except the freshness hint: the html endpoint
      *  accepts df=d/w/m/y; the lite endpoint ignores it, which is fine. */
-    private fun ddg(q: String, fresh: String, token: Long = -1L): Pair<List<WebResult>, String> {
+    private fun ddg(q: String, fresh: String, token: Long = -1L, timeoutMs: Long = TIMEOUT_MS): Pair<List<WebResult>, String> {
         val encoded = try { URLEncoder.encode(q, "UTF-8") }
             catch (e: Exception) { return Pair(emptyList(), "none") }
         val df = when (fresh) { "day"->"d"; "week"->"w"; "month"->"m"; "year"->"y"; else->"" }
@@ -509,7 +532,7 @@ object WebSearch {
         var kind = "network"
         for (url in endpoints) {
             try {
-                val html = fetch(url, token = token) ?: continue
+                val html = fetch(url, token = token, timeoutMs = timeoutMs) ?: continue
                 // P1-1: DuckDuckGo serves a bot-challenge page to flagged IPs —
                 // a 200 with no results is not the same as "no matches".
                 val results = parse(html)

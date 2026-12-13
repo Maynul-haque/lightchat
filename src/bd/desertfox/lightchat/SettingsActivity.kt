@@ -730,6 +730,9 @@ class SettingsActivity : Activity() {
                 if (msg == null) Ui.toast(this, "Not a LightChat backup file")
                 else {
                     Ui.toast(this, msg)
+                    // P1-16: a structural refusal restored nothing — the
+                    // post-restore refresh must not run for it.
+                    if (msg.startsWith("Invalid backup")) return
                     sysEt.setText(Store.settings.systemPrompt)
                     refreshDefault()
                     refreshCatalog()

@@ -8,6 +8,7 @@ import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.TimeUnit
 import java.util.regex.Pattern
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /** v1.2.4 wishlist item 18: tool calling. Four launch tools — web search,
  *  current date/time, calculator, link reader — are offered to the model;
@@ -86,8 +87,17 @@ object ToolKit {
         val results = ArrayList<String>()
         val labels = ArrayList<String>()
         for (i in 0 until calls.length()) {
-            val c = calls.optJSONObject(i) ?: continue
-            val fn = c.optJSONObject("function") ?: continue
+            val c = calls.optJSONObject(i)
+            val fn = c?.optJSONObject("function")
+            // P1-15: a malformed call still gets its slot — results must
+            // align 1:1 with the calls so tailFor lands every result under
+            // the tool_call_id it belongs to (the old loop shortened the
+            // list and every later result drifted one call up).
+            if (c == null || fn == null) {
+                results.add("error: malformed tool call")
+                labels.add("malformed tool call")
+                continue
+            }
             val name = fn.optString("name")
             val args = try { JSONObject(fn.optString("arguments")) } catch (e: Exception) { JSONObject() }
             results.add(execOne(name, args, memo))
@@ -111,11 +121,15 @@ object ToolKit {
         if (content.isNotBlank()) am.put("content", content)
         t.put(am)
         for (i in 0 until calls.length()) {
-            val c = calls.optJSONObject(i) ?: continue
-            val fn = c.optJSONObject("function") ?: continue
+            // P1-15: one tool message per call, in order, malformed calls
+            // included — the id falls back to the positional call_N so the
+            // result still lands under the right slot.
+            val c = calls.optJSONObject(i)
+            val fn = c?.optJSONObject("function")
+            val id = c?.optString("id")?.takeIf { it.isNotEmpty() } ?: "call_" + (i + 1)
             t.put(JSONObject().put("role", "tool")
-                .put("tool_call_id", c.optString("id", "call_" + (i + 1)))
-                .put("name", fn.optString("name"))
+                .put("tool_call_id", id)
+                .put("name", fn?.optString("name") ?: "")
                 .put("content", results.getOrNull(i) ?: "error: missing result"))
         }
         return t
@@ -206,52 +220,99 @@ object ToolKit {
         return false
     }
 
-    fun readLink(rawUrl: String): String {
-        val u = rawUrl.trim()
-        if (u.isEmpty()) return "error: no url"
+    /** P1-14: how many redirects read_link follows (1 original + 5 hops). */
+    const val MAX_REDIRECTS = 5
+
+    /** P1-14, testable: parse, resolve and SSRF-gate ONE hop of a read_link
+     *  walk. error != null means the hop is refused for that reason;
+     *  otherwise host/addrs are what the connection must be pinned to. The
+     *  per-hop re-check is what makes a redirect to a private IP refused
+     *  exactly like a direct request (resolve-all + pinning, per hop). */
+    class Hop(val error: String?, val host: String, val addrs: List<java.net.InetAddress>)
+    fun hopGate(urlStr: String): Hop {
+        val u = urlStr.trim()
+        if (u.isEmpty()) return Hop("error: no url", "", emptyList())
         if (!(u.startsWith("http://") || u.startsWith("https://")))
-            return "error: only http(s) links can be read"
+            return Hop("error: only http(s) links can be read", "", emptyList())
         val host = try { java.net.URI(u).host?.lowercase() ?: "" } catch (e: Exception) { "" }
-        if (host.isEmpty()) return "error: invalid url"
+        if (host.isEmpty()) return Hop("error: invalid url", "", emptyList())
         // P1-2: name-level fast path (localhost, .local/.internal mDNS names).
         if (host == "localhost" || host.endsWith(".local") || host.endsWith(".internal"))
-            return "error: local addresses cannot be read"
+            return Hop("error: local addresses cannot be read", host, emptyList())
         // P1-2: resolve the host and refuse if ANY resolved address is private.
         // This catches decimal/hex/octal-encoded private IPs too — they all
         // come back as real addresses. The resolved answer is then pinned onto
         // the connection, so a rebinding DNS server cannot swap it in mid-call.
         val addrs = try { java.net.InetAddress.getAllByName(host).toList() }
-            catch (e: Exception) { return "error: could not resolve the host" }
-        if (addrs.isEmpty()) return "error: could not resolve the host"
+            catch (e: Exception) { return Hop("error: could not resolve the host", host, emptyList()) }
+        if (addrs.isEmpty()) return Hop("error: could not resolve the host", host, emptyList())
         if (addrs.any { isPrivateInet(it) })
-            return "error: local addresses cannot be read"
-        return try {
-            val pinned = object : okhttp3.Dns {
-                override fun lookup(h: String): List<java.net.InetAddress> =
-                    if (h.equals(host, ignoreCase = true)) addrs else okhttp3.Dns.SYSTEM.lookup(h)
+            return Hop("error: local addresses cannot be read", host, emptyList())
+        return Hop(null, host, addrs)
+    }
+
+    /** P1-14, testable: the absolute URL a redirect response points at, or
+     *  null when the response is not one of the redirect statuses or the
+     *  Location cannot be resolved against the current URL. Relative
+     *  locations resolve; HttpUrl only ever produces http(s). */
+    fun redirectTarget(current: String, code: Int, location: String?): String? {
+        if (code != 301 && code != 302 && code != 303 && code != 307 && code != 308) return null
+        if (location.isNullOrBlank()) return null
+        val base = current.toHttpUrlOrNull() ?: return null
+        val next = base.resolve(location.trim()) ?: return null
+        return next.toString()
+    }
+
+    fun readLink(rawUrl: String): String {
+        // P1-14: redirects are followed by hand — each hop re-runs the full
+        // SSRF gate (scheme, name fast path, resolve-all, private refusal)
+        // and pins DNS to that hop's own addresses, so a redirect to a
+        // private IP is refused exactly like a direct request. Max 5 hops.
+        var current = rawUrl.trim()
+        for (hop in 0..MAX_REDIRECTS) {
+            val g = hopGate(current)
+            if (g.error != null) return g.error
+            try {
+                val pinned = object : okhttp3.Dns {
+                    override fun lookup(h: String): List<java.net.InetAddress> =
+                        if (h.equals(g.host, ignoreCase = true)) g.addrs else okhttp3.Dns.SYSTEM.lookup(h)
+                }
+                val client = ChatClient.sharedClient().newBuilder()
+                    .followRedirects(false) // P1-14: redirects are followed by hand, one gate per hop
+                    .dns(pinned)
+                    .build()
+                val req = okhttp3.Request.Builder().url(current)
+                    .header("User-Agent", "LightChat/" + BuildInfo.VERSION_NAME)
+                    .header("Accept", "text/html,application/xhtml+xml,text/plain").get().build()
+                val call = client.newCall(req)
+                call.timeout().timeout(15000, TimeUnit.MILLISECONDS)
+                var done: String? = null
+                call.execute().use { resp ->
+                    val next = redirectTarget(current, resp.code, resp.header("Location"))
+                    if (next != null) { current = next } // follow the hop
+                    else if (resp.code != 200) done = "HTTP " + resp.code + " — could not read the page"
+                    else {
+                        // P1-13: capped streaming read — the 512 K cap now
+                        // bounds the read itself instead of truncating after
+                        // a full load.
+                        val body = Net.cappedString(resp, 512 * 1024, truncateToEnd = true)
+                            ?: "error: empty page"
+                        var text = body
+                        if ((resp.header("Content-Type") ?: "").contains("html")) text = stripHtml(text)
+                        text = WS.matcher(text.trim()).replaceAll(" ")
+                        done = if (text.isEmpty())
+                            "error: the page has no readable text (it may need JavaScript)"
+                        else if (text.length > LINK_CHARS)
+                            text.substring(0, LINK_CHARS) + " […] text truncated"
+                        else text
+                    }
+                }
+                if (done != null) return done!!
+            } catch (e: Exception) {
+                return "error: could not fetch the page (" + (e.message ?: e.javaClass.simpleName) + ")"
             }
-            val client = ChatClient.sharedClient().newBuilder()
-                .followRedirects(false) // a redirect must never land on a private host
-                .dns(pinned)
-                .build()
-            val req = okhttp3.Request.Builder().url(u)
-                .header("User-Agent", "LightChat/" + BuildInfo.VERSION_NAME)
-                .header("Accept", "text/html,application/xhtml+xml,text/plain").get().build()
-            val call = client.newCall(req)
-            call.timeout().timeout(15000, TimeUnit.MILLISECONDS)
-            val r = call.execute()
-            r.use { resp ->
-                if (resp.code != 200) return "HTTP " + resp.code + " — could not read the page"
-                val body = resp.body?.string() ?: return "error: empty page"
-                var text = if (body.length > 512 * 1024) body.substring(0, 512 * 1024) else body
-                if ((resp.header("Content-Type") ?: "").contains("html")) text = stripHtml(text)
-                text = WS.matcher(text.trim()).replaceAll(" ")
-                if (text.isEmpty()) return "error: the page has no readable text (it may need JavaScript)"
-                if (text.length > LINK_CHARS) text.substring(0, LINK_CHARS) + " […] text truncated" else text
-            }
-        } catch (e: Exception) {
-            "error: could not fetch the page (" + (e.message ?: e.javaClass.simpleName) + ")"
         }
+        return "error: too many redirects"
     }
 
     fun stripHtml(html: String): String {

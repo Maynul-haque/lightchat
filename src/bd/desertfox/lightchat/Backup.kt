@@ -34,13 +34,59 @@ object Backup {
             TraceLog.log("backup", lastExportWarning!!)
         }
         val chats = try { JSONArray(read(ctx, "chats.json")) } catch (e: Exception) { JSONArray() }
-        return JSONObject()
+        val out = JSONObject()
             .put("app", "LightChat")
             .put("backupVersion", VERSION)
             .put("exportedAt", System.currentTimeMillis())
             .put("config", cfg)
             .put("chats", chats)
             .toString()
+        // P1-16: the other half of the shallow-validation bug — a backup the
+        // importer will refuse (over the 20 MB restore cap) must not be
+        // produced silently. Chosen: WARN at export through the existing
+        // lastExportWarning channel; the cap itself is untouched (raising or
+        // streaming it was not chosen).
+        if (out.length > 20 * 1024 * 1024) {
+            val over = "WARNING: backup is " + (out.length / (1024 * 1024)) +
+                " MB — over the 20 MB restore cap, importing it will be refused"
+            lastExportWarning = if (lastExportWarning == null) over else lastExportWarning + "; " + over
+            Store.log("backup export: " + over)
+            TraceLog.log("backup", over)
+        }
+        return out
+    }
+
+    /** P1-16: the full structural check a restore must pass BEFORE anything
+     *  is written. Returns the refusal message when the backup must not be
+     *  applied, null when both sections are present and well-formed (empty
+     *  arrays are valid — a fresh install exports them). Pure, so the JVM
+     *  tests can pin every refusal. The old defaults were destructive: a
+     *  missing "chats" restored [] (all chats gone) and an empty config {}
+     *  wiped the providers — both reporting "Restored". */
+    fun validateBackup(text: String): String? {
+        if (text.isBlank())
+            return "Invalid backup: empty file — nothing was restored"
+        if (text.length > 20 * 1024 * 1024)
+            return "Invalid backup: larger than the 20 MB restore cap — nothing was restored"
+        val j = try { JSONObject(text) }
+            catch (e: Exception) { return "Invalid backup: not valid JSON — nothing was restored" }
+        if (j.optString("app") != "LightChat")
+            return "Invalid backup: not a LightChat backup — nothing was restored"
+        if (j.optInt("backupVersion", VERSION) > VERSION)
+            return "Invalid backup: from a newer app version — nothing was restored"
+        val cfg = j.optJSONObject("config")
+            ?: return "Invalid backup: no config section — nothing was restored"
+        val provs = cfg.optJSONArray("providers")
+            ?: return "Invalid backup: config has no providers list — nothing was restored"
+        for (i in 0 until provs.length())
+            if (provs.optJSONObject(i) == null)
+                return "Invalid backup: provider entry " + (i + 1) + " is not an object — nothing was restored"
+        val chats = j.optJSONArray("chats")
+            ?: return "Invalid backup: no chats section — nothing was restored"
+        for (i in 0 until chats.length())
+            if (chats.optJSONObject(i) == null)
+                return "Invalid backup: chat entry " + (i + 1) + " is not an object — nothing was restored"
+        return null
     }
 
     /** 6b: the export-side warning from the LAST build() call, for the caller
@@ -54,18 +100,20 @@ object Backup {
      *  the store files are replaced atomically (temp file + rename), so a bad
      *  or half-written backup can no longer brick the app on next launch. */
     fun restore(ctx: Context, text: String): String? {
-        if (text.isBlank()) return null
-        if (text.length > 20 * 1024 * 1024) return null // sanity cap
-        val j = try { JSONObject(text) } catch (e: Exception) { return null }
-        if (j.optString("app") != "LightChat") return null
-        if (j.optInt("backupVersion", VERSION) > VERSION) return null // future backup
-        val cfg = j.optJSONObject("config") ?: return null
-        val provs = cfg.optJSONArray("providers")
-        if (provs != null) for (i in 0 until provs.length())
-            if (provs.optJSONObject(i) == null) return null
-        val chats = j.optJSONArray("chats")
-        if (chats != null) for (i in 0 until chats.length())
-            if (chats.optJSONObject(i) == null) return null
+        // P1-16: the whole structural check runs BEFORE anything is written.
+        // A refusal returns its own clear error — the caller shows it and
+        // skips the post-restore refresh — and the current data is untouched.
+        // (null still means only "not a LightChat backup file".)
+        val refused = validateBackup(text)
+        if (refused != null) {
+            Store.log("backup restore refused: " + refused)
+            TraceLog.log("backup", refused)
+            return refused
+        }
+        val j = JSONObject(text)
+        val cfg = j.getJSONObject("config")
+        val provs = cfg.getJSONArray("providers")
+        val chats = j.getJSONArray("chats")
         // P0-3: quiesce pending saves and hold the store lock across the
         // whole restore. The old pre-write save() let a flush land between
         // the atomic writes and the reload, rewriting the OLD in-memory
@@ -80,11 +128,11 @@ object Backup {
         prepareConfig(cfg, broken)
         Store.withRestoreQuiesced {
             atomicWrite(ctx, "config.json", cfg.toString())
-            atomicWrite(ctx, "chats.json", chats?.toString() ?: "[]")
+            atomicWrite(ctx, "chats.json", chats.toString())
             Store.reload(ctx)
         }
-        val n = try { provs?.length() ?: 0 } catch (e: Exception) { 0 }
-        val c = try { chats?.length() ?: 0 } catch (e: Exception) { 0 }
+        val n = try { provs.length() } catch (e: Exception) { 0 }
+        val c = try { chats.length() } catch (e: Exception) { 0 }
         val warn = if (broken.isEmpty()) "" else
             " — WARNING: " + broken.size + " key(s) could not be decrypted on this device " +
             "(backed up on another device): " + broken.joinToString(", ") +
