@@ -278,13 +278,41 @@ object Store {
      *  save() called during the block marks flags for the flush that runs
      *  after release (which then writes the restored state). */
     internal fun <T> withRestoreQuiesced(block: () -> T): T {
+        // 6c: the lock is now held only to flip the quiesce — the block runs
+        // WITHOUT it, so a UI-thread save() no longer blocks for the whole
+        // restore/wipe file IO. flushNow checks quiesced under the same lock
+        // before consuming the dirty flags or writing, which is what makes
+        // the restore race impossible: snapshot and write are one atomic
+        // unit under the lock, and both are skipped while quiesced.
         synchronized(lock) {
             try { pendingFlush?.cancel(false) } catch (e: Exception) {}
             pendingFlush = null
             saveScheduled = false
-            configDirty = false
-            chatsDirty = false
-            return block()
+            quiesced = true
+        }
+        try {
+            val r = block()
+            synchronized(lock) {
+                quiesced = false
+                // The reloaded state is the truth now; the pre-restore dirty
+                // flags are stale. A normal save() of the reloaded state runs
+                // next (reload() already called save(); this reschedules it).
+                configDirty = false
+                chatsDirty = false
+                scheduleSave()
+            }
+            return r
+        } catch (e: Throwable) {
+            synchronized(lock) {
+                quiesced = false
+                // 6c: a pending save is never dropped, even when the block
+                // throws — re-mark both files and let the flush write the
+                // current in-memory state.
+                configDirty = true
+                chatsDirty = true
+                scheduleSave()
+            }
+            throw e
         }
     }
 
@@ -302,6 +330,10 @@ object Store {
     @Volatile private var chatsDirty = true
     /** P0-3: the currently scheduled flush, cancellable for a restore/wipe. */
     @Volatile private var pendingFlush: java.util.concurrent.ScheduledFuture<*>? = null
+    /** P0-3: true while a backup restore or danger-zone wipe is running.
+     *  flushNow checks it under the lock and skips, so no flush can write
+     *  between the restore/wipe file writes and the reload, or after a wipe. */
+    @Volatile private var quiesced = false
 
     /** Keep a copy of the last good file, so a corrupt file can be recovered. */
     private fun backupFile(f: File) {
@@ -377,6 +409,10 @@ object Store {
             saveScheduled = false
             lastSaveMs = System.currentTimeMillis()
             ctx = appCtx ?: return
+            // P0-3: while a restore/wipe is quiesced this flush does nothing
+            // and leaves the dirty flags set — the flush that runs after the
+            // quiesce releases writes the then-current state.
+            if (quiesced) return
             try {
                 val provSnap = ArrayList(providers)
                 val folderSnap = ArrayList(folders)
@@ -430,8 +466,11 @@ object Store {
                 return
             }
         }
-        // P2-1: the flags are consumed only after the snapshot succeeded, so
-        // a failed serialise still schedules a full rewrite next time.
+        // P0-3: the flags are consumed and the files written UNDER the same
+        // lock that the snapshot was taken under (and that restore/wipe
+        // quiesce holds), so a flush can never interleave with a restore or
+        // a wipe. P2-1: consumption stays after a successful snapshot, so a
+        // failed serialise still schedules a full rewrite next time.
         val writeConfig = cfgText != null && configDirty
         val writeChats = chatsText != null && chatsDirty
         configDirty = false
@@ -441,7 +480,10 @@ object Store {
             if (writeConfig) atomicWrite(File(ctx.filesDir, "config.json"), cfgText!!)
             if (writeChats) atomicWrite(File(ctx.filesDir, "chats.json"), chatsText!!)
             TraceLog.log("save", "saveNow done cfg=" + writeConfig + " chats=" + writeChats)
-        } catch (e: Exception) { }
+        } catch (e: Exception) {
+            TraceLog.log("save", "saveNow write FAILED: " + e.javaClass.simpleName +
+                ": " + (e.message ?: ""))
+        }
     }
 
     private fun atomicWrite(f: File, text: String) {

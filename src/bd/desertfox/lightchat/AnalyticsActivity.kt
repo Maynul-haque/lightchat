@@ -256,8 +256,11 @@ class AnalyticsActivity : Activity() {
                 if (m == null) Ui.toast(this, "No models to test — open the provider first")
                 else Thread {
                     val r = ChatClient.testProvider(p, m)
-                    runOnUiThread { Ui.toast(this, p.name + " / " + m + ": " +
-                        (if (r.ok) "Ready" else "Failed — " + r.detail)) }
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread  // P0-10
+                        Ui.toast(this, p.name + " / " + m + ": " +
+                            (if (r.ok) "Ready" else "Failed — " + r.detail))
+                    }
                 }.start()
             }
             act("Open") {

@@ -534,6 +534,7 @@ class ProvidersActivity : Activity() {
                 try {
                     val models = ChatClient.fetchModels(probe)
                     runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread  // P0-10
                         localModels.clear()
                         localModels.addAll(models)
                         fetchedOrTested = true
@@ -688,9 +689,11 @@ class ProvidersActivity : Activity() {
                 val list = ArrayList(localModels)
                 Thread {
                     var ready = 0; var failed = 0
+                    try {
                     for ((idx, m) in list.withIndex()) {
                         val r = ChatClient.testProvider(probe, m)
                         runOnUiThread {
+                            if (isFinishing || isDestroyed) return@runOnUiThread  // P0-10
                             modelStatus[m] = if (r.ok) "ready" else "fail: " + r.detail
                             if (r.ok) ready++ else failed++
                             fetchedOrTested = true
@@ -702,10 +705,16 @@ class ProvidersActivity : Activity() {
                         }
                     }
                     runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread  // P0-10
                         testRunning = false
                         testAllBtn.isEnabled = true
                         prog.text = "Test done: " + ready + " ready, " + failed + " failed"
                         Store.log("test all (" + probe.name + "): " + ready + " ready, " + failed + " failed")
+                    }
+                    } finally {
+                        // same stuck-forever class as 6e: the guard clears even
+                        // when the worker dies exceptionally.
+                        testRunning = false
                     }
                 }.start()
             }

@@ -44,4 +44,6 @@ fun main() {
     check("cancelRace clears the registry", WebSearch.registeredCount(token) == 0)
 
     println("TestMain19 TOTAL: $pass PASS, $fail FAIL")
+    // Item 5: a FAILing suite must fail CI, not just print it.
+    if (fail > 0) kotlin.system.exitProcess(1)
 }

@@ -697,10 +697,23 @@ object ChatClient {
                     Store.log("chat HTTP " + code + " — retrying non-streaming once after backoff")
                     try { Thread.sleep(750) } catch (e: Exception) {}
                     try {
+                        // P0-1: the 5xx reply already answered, so the combo
+                        // watchdog is disarmed here — a slow non-streaming
+                        // fallback must run to completion, not be cancelled at
+                        // the 30 s first-response mark.
+                        firstResp.set(true); watchdog?.interrupt()
+                        // P0-1: thinking is emitted exactly ONCE through the
+                        // wrapped callback below (nonStreaming gets a no-op),
+                        // and StopFlag.call is pointed at the actually-running
+                        // fallback call so a watchdog cancel or a user stop
+                        // targets the live request, never the dead stream call.
                         val r2 = nonStreaming(p, model, sys, history, tools, tail, promptMode2,
-                            allowPages, deepThink = deepThink, onThinking = onThinking)
-                        if (r2.calls != null && onToolCalls != null) onToolCalls(r2.calls)
-                        else {
+                            allowPages, deepThink = deepThink, onThinking = {},
+                            callHook = { c -> flag.call = c })
+                        if (r2.calls != null && onToolCalls != null) {
+                            firstResp.set(true); watchdog?.interrupt()
+                            onToolCalls(r2.calls)
+                        } else {
                             if (r2.thinking.isNotEmpty()) onThinking2(r2.thinking)
                             onDone(r2.content, r2.tokens)
                         }
@@ -777,7 +790,8 @@ object ChatClient {
                              tools: JSONArray? = null, tail: JSONArray? = null,
                              promptTools: Boolean = false, allowPages: Boolean = true,
                              deepThink: Boolean = false,
-                             onThinking: (String) -> Unit = {}): NSResult {
+                             onThinking: (String) -> Unit = {},
+                             callHook: (okhttp3.Call) -> Unit = {}): NSResult {
         val vision = true   // v1.2.8 item 27: pages no longer gated on the vision catalog
         // v1.4.6 item 69: array-content rejection gets ONE retry with a
         // string-only history here too (the 5xx fallback path hits it).
@@ -791,9 +805,13 @@ object ChatClient {
         if (tools != null) { body.put("tools", tools); body.put("tool_choice", "auto") }
         // DeepThink: the non-streaming fallback asks for reasoning too.
         if (deepThink) body.put("reasoning_effort", "medium")
-        val r = http().newCall(
+        val call = http().newCall(
             req(p, "/chat/completions", "application/json",
-                body.toString().toByteArray(Charsets.UTF_8))).execute()
+                body.toString().toByteArray(Charsets.UTF_8)))
+        // P0-1: the streaming caller points StopFlag.call at THIS call so a
+        // watchdog cancel or a user stop targets the running request.
+        callHook(call)
+        val r = call.execute()
         r.use { resp ->
             val code = resp.code
             if (code in 200..299) {

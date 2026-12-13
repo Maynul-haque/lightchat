@@ -61,4 +61,6 @@ fun main() {
         Settings.from(org.json.JSONObject()).promptTemplates.isNotEmpty())
 
     println("TestMain20 TOTAL: $pass PASS, $fail FAIL")
+    // Item 5: a FAILing suite must fail CI, not just print it.
+    if (fail > 0) kotlin.system.exitProcess(1)
 }

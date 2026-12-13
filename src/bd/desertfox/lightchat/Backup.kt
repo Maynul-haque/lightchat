@@ -25,7 +25,14 @@ object Backup {
         // device or after a reinstall — and the next save then persists the
         // emptiness over the real keys. Export decrypts instead, so the file
         // is portable and the export dialog's plain-text warning is true.
-        decryptTree(cfg)
+        val brokenExport = decryptKeyFields(cfg)
+        lastExportWarning = if (brokenExport.isEmpty()) null else
+            "WARNING: " + brokenExport.size + " key(s) could not be decrypted on this device (" +
+            brokenExport.joinToString(", ") + "); they were left as ciphertext in the backup"
+        if (lastExportWarning != null) {
+            Store.log("backup export: " + lastExportWarning)
+            TraceLog.log("backup", lastExportWarning!!)
+        }
         val chats = try { JSONArray(read(ctx, "chats.json")) } catch (e: Exception) { JSONArray() }
         return JSONObject()
             .put("app", "LightChat")
@@ -35,6 +42,11 @@ object Backup {
             .put("chats", chats)
             .toString()
     }
+
+    /** 6b: the export-side warning from the LAST build() call, for the caller
+     *  to surface (null = nothing failed to decrypt). The backup format is
+     *  unchanged — the warning travels through the caller, not the file. */
+    @Volatile var lastExportWarning: String? = null
 
     /** Restores config (providers + settings + stats) and chats. Returns a
      *  summary line, or null when the file is not a LightChat backup.
@@ -80,26 +92,52 @@ object Backup {
         return "Restored $n providers, $c chats$warn"
     }
 
-    /** P0-4: walk every string in the config; decrypt any "enc1:" value in
-     *  place. Only key values carry the prefix, so a blanket walk is safe. */
-    private fun decryptTree(j: JSONObject) {
-        for (k in j.keys()) {
-            when (val v = j.opt(k)) {
-                is String -> if (KeyVault.isEncrypted(v)) j.put(k, KeyVault.decrypt(v))
-                is JSONObject -> decryptTree(v)
-                is JSONArray -> decryptArray(v)
-            }
+    /** 6b: export-side decryption now touches ONLY the known key fields — the
+     *  exact set prepareConfig() re-encrypts on import (provider keys[] and
+     *  apiKey, settings unifiedKey + the 4 search keys, memory key). The old
+     *  blanket walk decrypted every string that merely STARTED with "enc1:",
+     *  silently destroying a system prompt, a memory text or a custom header
+     *  that happened to carry that prefix. Returns the owners whose decryption
+     *  failed on this device; the caller warns instead of failing silently. */
+    private fun decryptKeyFields(cfg: JSONObject): List<String> {
+        val broken = ArrayList<String>()
+        val provs = cfg.optJSONArray("providers")
+        if (provs != null) for (i in 0 until provs.length()) {
+            val po = provs.optJSONObject(i) ?: continue
+            val name = po.optString("name").ifBlank { "provider " + (i + 1) }
+            val ka = po.optJSONArray("keys")
+            if (ka != null) for (k in 0 until ka.length())
+                ka.put(k, dec(ka.optString(k), name, broken))
+            val ak = po.optString("apiKey")
+            if (ak.isNotEmpty()) po.put("apiKey", dec(ak, name, broken))
         }
+        val st = cfg.optJSONObject("settings")
+        if (st != null) for (fld in listOf("unifiedKey", "searchBraveKey",
+            "searchTavilyKey", "searchSerperKey", "searchExaKey")) {
+            val v = st.optString(fld)
+            if (v.isNotEmpty()) st.put(fld, dec(v, "settings · " + fld, broken))
+        }
+        val mems = cfg.optJSONArray("memories")
+        if (mems != null) for (i in 0 until mems.length()) {
+            val mo = mems.optJSONObject(i) ?: continue
+            val v = mo.optString("key")
+            if (v.isNotEmpty()) mo.put("key", dec(v, "memory key", broken))
+        }
+        return broken
     }
 
-    private fun decryptArray(a: JSONArray) {
-        for (i in 0 until a.length()) {
-            when (val v = a.opt(i)) {
-                is String -> if (KeyVault.isEncrypted(v)) a.put(i, KeyVault.decrypt(v))
-                is JSONObject -> decryptTree(v)
-                is JSONArray -> decryptArray(v)
-            }
+    /** 6b: decrypt one key field for export. A value that fails to decrypt on
+     *  this device is LEFT AS CIPHERTEXT (the old code silently emptied it) —
+     *  the owner joins the warning list, and prepareConfig() on the importing
+     *  device reports it broken the same way. */
+    private fun dec(v: String, owner: String, broken: MutableList<String>): String {
+        if (!KeyVault.isEncrypted(v)) return v
+        val plain = KeyVault.decrypt(v)
+        if (plain.isEmpty()) {
+            if (!broken.contains(owner)) broken.add(owner)
+            return v
         }
+        return plain
     }
 
     /** P0-4: normalise every key field in a restored config. Plain values
@@ -138,7 +176,15 @@ object Backup {
             if (!broken.contains(owner)) broken.add(owner)
             return ""
         }
-        return KeyVault.encrypt(plain)
+        // 6b: an encrypt failure is reported like a decrypt failure — the old
+        // code returned "" without joining the broken list, so the owner never
+        // heard that their key was dropped.
+        val enc = KeyVault.encrypt(plain)
+        if (enc.isEmpty()) {
+            if (!broken.contains(owner)) broken.add(owner)
+            return ""
+        }
+        return enc
     }
 
     /** P1-5: write to a temp file and rename — the live store file is never

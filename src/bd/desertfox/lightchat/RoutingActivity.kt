@@ -218,6 +218,7 @@ class RoutingActivity : Activity() {
             btn.text = "Stop"
             Thread {
                 var done = 0; var ready = 0; var failed = 0
+                try {
                 for ((pr, m) in queue) {
                     if (stopReq) break
                     val k = pr.id + "|" + m
@@ -228,6 +229,7 @@ class RoutingActivity : Activity() {
                     val det: String? = if (!r.ok) r.detail.take(300) else null
                     done++; if (r.ok) ready++ else failed++
                     runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread  // P0-10
                         // P0-9: the shared result maps are written only on the
                         // UI thread, under the same lock the flush thread
                         // serialises them with. The old code mutated them from
@@ -244,6 +246,7 @@ class RoutingActivity : Activity() {
                     }
                 }
                 runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread  // P0-10
                     Store.settings.comboTestSummary = ready.toString() + " ready, " + failed.toString() + " failed"
                     Store.settings.comboTestAt = System.currentTimeMillis()
                     val live = Router.comboLiveKeys(Store.providers.filter { it.enabled }
@@ -253,11 +256,17 @@ class RoutingActivity : Activity() {
                         Store.settings.comboResultDetails.keys.retainAll(live)
                     }
                     Store.save()
-                    running = false; stopReq = false
-                    comboTestAllRunning = false
                     btn.text = "Test all"
                     prog.text = "Test done: " + ready + " ready, " + failed + " failed"
                     onDone()
+                }
+                } finally {
+                    // 6e: the shared guard clears on EVERY exit path — a worker
+                    // that dies exceptionally can no longer leave
+                    // comboTestAllRunning stuck true (all Test-all buttons
+                    // blocked forever).
+                    running = false; stopReq = false
+                    comboTestAllRunning = false
                 }
             }.start()
         }

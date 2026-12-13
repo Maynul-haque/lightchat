@@ -166,6 +166,8 @@ object TestMain25 {
             "summaryText reads reasoning output items only")
 
         println("TestMain25: $pass passed, $fail failed")
+        // Item 5: a FAILing suite must fail CI, not just print it.
+        if (fail > 0) kotlin.system.exitProcess(1)
     }
 
     @JvmStatic

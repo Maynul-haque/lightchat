@@ -120,4 +120,6 @@ fun main() {
     check28("E: old chats.json loads clean", Conversation.from(old).lastServedModel.isEmpty())
 
     println("RESULT28 pass=$p28 fail=$f28")
+    // Item 5: a FAILing suite must fail CI, not just print it.
+    if (f28 > 0) kotlin.system.exitProcess(1)
 }

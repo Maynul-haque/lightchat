@@ -643,6 +643,14 @@ class SettingsActivity : Activity() {
                 LanServer.stop()
                 Store.withRestoreQuiesced {
                     filesDir.listFiles()?.forEach { it.deleteRecursively() }
+                    // P0-8: the Settings UI prefs (section-collapse, promptOpen)
+                    // and the whole cache dir (lightchat-image.png included)
+                    // die inside the same quiesced block, so a wipe lands the
+                    // app in fresh-install state. The user's own exports in
+                    // external Pictures/LightChat are deliberately left alone.
+                    prefs.edit().clear().apply()
+                    collapsed.clear()
+                    cacheDir.listFiles()?.forEach { it.deleteRecursively() }
                 }
                 Store.settings = Settings("You are a helpful assistant.", "", "")
                 Store.reload(this)
@@ -704,7 +712,10 @@ class SettingsActivity : Activity() {
                         contentResolver.openOutputStream(uri)!!.use {
                             it.write(Backup.build(this).toByteArray(Charsets.UTF_8))
                         }
-                        Ui.toast(this, "Backup saved")
+                        // 6b: an export-side decrypt failure warns instead of
+                        // failing silently (the backup file itself is unchanged).
+                        val warn = Backup.lastExportWarning
+                        Ui.toast(this, if (warn == null) "Backup saved" else "Backup saved — " + warn)
                     } catch (e: Exception) {
                         Ui.toast(this, "Export failed: " + (e.message ?: e.javaClass.simpleName))
                     }

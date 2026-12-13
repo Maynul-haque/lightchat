@@ -187,6 +187,7 @@ class ImageActivity : Activity() {
                             f.outputStream().use { o -> bmp.compress(Bitmap.CompressFormat.PNG, 100, o) }
                             lastFile = f
                             runOnUiThread {
+                                if (isFinishing || isDestroyed) return@runOnUiThread  // P0-10
                                 image.setImageBitmap(bmp)
                                 status.text = "Done — ${bmp.width}x${bmp.height}"
                                 saveBtn.isEnabled = true

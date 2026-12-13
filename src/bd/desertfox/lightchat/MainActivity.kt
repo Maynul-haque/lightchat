@@ -1059,6 +1059,10 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
 
     override fun onDestroy() {
         try { netWatch?.let { w -> getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(w) } } catch (e: Exception) {}
+        // P0-10 6d: a destroyed instance never lingers in the holder — the
+        // live instance replaced it in onCreate, so clear it here. Send stays
+        // blocked while the stream runs (correct single-stream behaviour).
+        if (StreamHolder.current?.get() === this) StreamHolder.current = null
         super.onDestroy()
     }
 
@@ -1547,7 +1551,8 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
                                 placeholder.content = ex.first
                                 for (mem in ex.second) {
                                     Store.addMemory(mem)
-                                    Ui.toast(this@MainActivity, "\uD83E\uDDE0 Saved to memory")
+                                    // P0-10: no toast on a destroyed instance.
+                                    if (!(isFinishing || isDestroyed)) Ui.toast(this@MainActivity, "\uD83E\uDDE0 Saved to memory")
                                 }
                                 scheduleUi()
                             }
@@ -1580,7 +1585,8 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
                             placeholder.thinkSecs = 0
                             placeholder.thinkOpen = null
                             scheduleUi()
-                            Ui.toast(this@MainActivity, label)
+                            // P0-10: no toast on a destroyed instance.
+                            if (!(isFinishing || isDestroyed)) Ui.toast(this@MainActivity, label)
                         }
                     },
                     onToolCalls = onTC,
@@ -1692,6 +1698,11 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
         // forever (send, new chat and other chats blocked until restart).
         flag = null
         setStreamingUI(false)
+        // P0-10(c): notify the live instance BEFORE any early return — a
+        // recreated instance must see the streaming state cleared even when
+        // this (old) instance has conv == null, or its UI stays in streaming
+        // mode while the flag is already gone.
+        notifyLiveFinished()
         val c = conv ?: return
         val served = ChatClient.lastServed
         if (served != null) c.lastServedModel = served
@@ -1728,8 +1739,13 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
         Store.save()
         chatAdapter?.notifyDataSetChanged()
         scrollToBottom()
-        // P0-10: a recreated instance may be showing this chat — hand it the
-        // finished state (this callback still runs on the old instance).
+    }
+
+    /** P0-10: a stream that started in another Activity instance finished —
+     *  hand the finished state to the currently-live one (the finish
+     *  callbacks run on the old instance). Called before every early return
+     *  in doneStream/failStream, so conv == null cannot skip it. */
+    private fun notifyLiveFinished() {
         val live = StreamHolder.current?.get()
         if (live != null && live !== this) live.runOnUiThread { live.streamFinishedOnRebind() }
     }
@@ -1751,6 +1767,9 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
         // P0-6: clear the streaming state BEFORE the conv guard (see doneStream).
         flag = null
         setStreamingUI(false)
+        // P0-10(c): notify the live instance before the conv early-return
+        // (see doneStream) — a recreated UI must never stay in streaming mode.
+        notifyLiveFinished()
         val c = conv ?: return
         // P1-5: keep any partial reply text instead of discarding it. The
         // placeholder holds the streamed text already (P0-1 appends deltas);
@@ -1770,9 +1789,6 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
         Store.save()
         chatAdapter?.notifyDataSetChanged()
         scrollToBottom()
-        // P0-10: notify a recreated instance (see doneStream).
-        val live = StreamHolder.current?.get()
-        if (live != null && live !== this) live.runOnUiThread { live.streamFinishedOnRebind() }
     }
 
     /** P0-10: a stream that started in another Activity instance finished —
@@ -1814,6 +1830,12 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
     }
 
     private fun scheduleUi() {
+        // P0-10(b): during a stream that survived an Activity recreation the
+        // delta ticks still arrive on the OLD instance — route the paint to
+        // the currently-live one (StreamHolder tracks it) so the visible
+        // bubble keeps painting instead of freezing until the finish rebind.
+        val live = StreamHolder.current?.get()
+        if (live != null && live !== this) { live.scheduleUi(); return }
         uiHandler.post {
             val now = System.currentTimeMillis()
             if (now - lastPaint >= 150) {

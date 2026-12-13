@@ -44,6 +44,7 @@ internal fun MainActivity.importMany(uris: List<android.net.Uri>) {
         val got = ArrayList<Att>()
         for (u in uris) Attachments.importUri(this, u)?.let { got.add(it) }
         runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread  // P0-10
             Store.log("attach imported: " + got.size + " file(s)")
             pendingAtts.addAll(got)
             refreshChips()

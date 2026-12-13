@@ -36,43 +36,52 @@ object DocxWriter {
     /** Split [s] into styled segments, recursing link → code → bold → italic
      *  so a bold phrase holding a link keeps both styles. Private: tests
      *  exercise it through build(), which is the contract that matters. */
-    private fun inline(s: String, bold: Boolean, italic: Boolean,
+    private fun inline(s0: String, bold: Boolean, italic: Boolean,
                out: MutableList<Seg>, depth: Int = 0) {
-        if (s.isEmpty()) return
-        // P0-5: pathological input (one line with thousands of **a** segments)
-        // drove this recursion to StackOverflowError. Past the cap the rest
-        // exports as plain text — no crash, and normal documents never get
-        // anywhere near 24 levels of nesting.
-        if (depth > 24) { out.add(Seg(s, bold, italic, false)); return }
-        var best: Int = -1
-        var kind = 0
-        val lm = LINK.matcher(s)
-        if (lm.find()) { best = lm.start(); kind = 1 }
-        val cm = CODE.matcher(s)
-        if (cm.find() && (best < 0 || cm.start() < best)) { best = cm.start(); kind = 2 }
-        val bm = BOLD.matcher(s)
-        if (bm.find() && (best < 0 || bm.start() < best)) { best = bm.start(); kind = 3 }
-        val im = ITAL.matcher(s)
-        if (im.find() && (best < 0 || im.start() < best)) { best = im.start(); kind = 4 }
-        if (best < 0) {
-            out.add(Seg(s, bold, italic, false))
-            return
-        }
-        val m = when (kind) {
-            1 -> lm; 2 -> cm; 3 -> bm; else -> im
-        }
-        if (m.start() > 0) inline(s.substring(0, m.start()), bold, italic, out, depth + 1)
-        when (kind) {
-            1 -> {
-                // Link: keep the label and show the URL after it, so a .docx
-                // stays copy-paste honest without the rels/hyperlink plumbing.
-                inline(m.group(1) + " (" + m.group(2) + ")", bold, italic, out, depth + 1)
+        if (s0.isEmpty()) return
+        // P0-5 + 6a: the depth cap counts NESTING only (emphasis inside a link,
+        // bold inside italic, …) and is enforced at every recursive entry, so
+        // pathological nesting still exports the remainder as plain text with
+        // no crash. Sequential segments on one line are no longer recursion —
+        // they walk a local loop at the same depth — so a line with hundreds
+        // of **a**/`b`/[c](d) segments keeps its formatting end to end instead
+        // of going plain past the 24th segment (the 6a regression).
+        if (depth > 24) { out.add(Seg(s0, bold, italic, false)); return }
+        var s = s0
+        while (s.isNotEmpty()) {
+            var best: Int = -1
+            var kind = 0
+            val lm = LINK.matcher(s)
+            if (lm.find()) { best = lm.start(); kind = 1 }
+            val cm = CODE.matcher(s)
+            if (cm.find() && (best < 0 || cm.start() < best)) { best = cm.start(); kind = 2 }
+            val bm = BOLD.matcher(s)
+            if (bm.find() && (best < 0 || bm.start() < best)) { best = bm.start(); kind = 3 }
+            val im = ITAL.matcher(s)
+            if (im.find() && (best < 0 || im.start() < best)) { best = im.start(); kind = 4 }
+            if (best < 0) {
+                out.add(Seg(s, bold, italic, false))
+                return
             }
-            2 -> out.add(Seg(m.group(1), bold, italic, true))
-            3 -> inline(m.group(1), true, italic, out, depth + 1)
-            else -> inline(m.group(1), bold, true, out, depth + 1)
+            val m = when (kind) {
+                1 -> lm; 2 -> cm; 3 -> bm; else -> im
+            }
+            // Sibling text before the match: a plain run, emitted directly —
+            // it cannot contain a match (the earliest one was just found), so
+            // the old recursive hop only burned a depth level.
+            if (m.start() > 0) out.add(Seg(s.substring(0, m.start()), bold, italic, false))
+            when (kind) {
+                1 -> {
+                    // Link: keep the label and show the URL after it, so a .docx
+                    // stays copy-paste honest without the rels/hyperlink plumbing.
+                    inline(m.group(1) + " (" + m.group(2) + ")", bold, italic, out, depth + 1)
+                }
+                2 -> out.add(Seg(m.group(1), bold, italic, true))
+                3 -> inline(m.group(1), true, italic, out, depth + 1)
+                else -> inline(m.group(1), bold, true, out, depth + 1)
+            }
+            s = if (m.end() < s.length) s.substring(m.end()) else ""
         }
-        if (m.end() < s.length) inline(s.substring(m.end()), bold, italic, out, depth + 1)
     }
 
     /** A full paragraph builder: runs + optional direct formatting. */

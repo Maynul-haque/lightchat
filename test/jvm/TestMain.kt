@@ -72,4 +72,6 @@ fun main() {
     check("active model recorded", ChatClient.lastServed != null, "served=${ChatClient.lastServed}")
     check("switch flagged after failover", ChatClient.lastSwitched)
     println("\nRESULT pass=$pass fail=$fail")
+    // Item 5: a FAILing suite must fail CI, not just print it.
+    if (fail > 0) kotlin.system.exitProcess(1)
 }
