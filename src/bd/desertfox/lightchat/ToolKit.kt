@@ -203,7 +203,10 @@ object ToolKit {
                     val e = args.optString("expression").trim()
                     val v = Calc.eval(e)
                     if (v == null) "error: could not parse the expression"
-                    else e + " = " + v
+                    // P2-D#47: a huge echoed expression used to push the answer
+                    // out of the tool's own size budget — cap the echo, never
+                    // the answer.
+                    else (if (e.length > 120) e.take(120) + "\u2026" else e) + " = " + v
                 }
                 "read_link" -> readLink(args.optString("url"))
                 else -> "error: unknown tool '" + name + "'"
