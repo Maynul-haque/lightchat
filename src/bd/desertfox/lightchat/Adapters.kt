@@ -538,8 +538,10 @@ class ChatAdapter(private val act: MainActivity, private val conv: Conversation)
                 bubble.addView(fileChipView(block.fileUrl.first, block.fileUrl.second))
             } else if (!block.text.isNullOrBlank()) {
                 val tv = TextView(act)
-                tv.text = rc[bi] ?: Markdown.render(block.text, act, Ui.ACCENT, Ui.INLINE_CODE_BG)
-                    .also { rc[bi] = it }
+                // P1-43: per-block cache lookup first.
+                tv.text = blockRenderCache[renderKey(block.text, bi)]
+                    ?: Markdown.render(block.text, act, Ui.ACCENT, Ui.INLINE_CODE_BG)
+                        .also { rememberRender(block.text, bi, it) }
                 tv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
                 tv.setTextColor(Ui.TEXT)
                 // v1.3.20: same long-press ownership as user bubbles — the
@@ -830,6 +832,20 @@ class ChatAdapter(private val act: MainActivity, private val conv: Conversation)
             false   // let the click still fire
         }
         return w
+    }
+
+    // P1-43: per-block rendered-text cache — unchanged blocks reuse their
+    // rendered CharSequence across streaming ticks; only the growing last
+    // block re-renders. The old cache keyed on the WHOLE message content, so
+    // every 150 ms tick invalidated every block (O(n^2) on a long reply).
+    // Bounded; the theme epoch and the block's own text form the key.
+    private val blockRenderCache = LinkedHashMap<String, CharSequence>()
+    private fun renderKey(text: String, bi: Int): String =
+        Ui.themeEpoch.toString() + ":" + bi + ":" + text.length + ":" +
+            text.take(48) + ":" + Integer.toHexString(text.hashCode())
+    private fun rememberRender(text: String, bi: Int, r: CharSequence) {
+        if (blockRenderCache.size > 400) blockRenderCache.clear()
+        blockRenderCache[renderKey(text, bi)] = r
     }
 
     private fun codeView(code: Markdown.Code): View {

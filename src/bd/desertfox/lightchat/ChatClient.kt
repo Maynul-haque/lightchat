@@ -80,6 +80,11 @@ object ChatClient {
     // (15k tokens) ran ~3 MB of SSE, so 8 MB keeps every real reply while a
     // 300 MB line or an endless stream (the OOM case the review measured)
     // dies with a clean error long before the heap is at risk.
+    // P1-30: the non-streaming 5xx fallback used to have NO call timeout —
+    // a slow-drip body could hold the chat thread for the full 600 s stream
+    // deadline or longer. One bounded ceiling for the fallback call.
+    private const val NONSTREAM_TIMEOUT_MS = 120_000L
+
     private const val SSE_LINE_CAP = 1 shl 20
     private const val SSE_EVENT_CAP = 1 shl 20
     private const val SSE_TOTAL_CAP = 8L * (1 shl 20)
@@ -120,6 +125,64 @@ object ChatClient {
         .build()
 
     private fun http(): OkHttpClient = baseHttp
+
+    // P1-32: the API/search client never auto-follows redirects. OkHttp
+    // strips only Authorization on a redirect, so a 302/307 to another host
+    // carried every custom header (provider keys, search tokens) to the new
+    // host. API calls follow manually through execFollow(), which re-checks
+    // the host per hop; image loads and public page fetches keep the
+    // auto-following client (they carry no secrets).
+    private val apiHttp = OkHttpClient.Builder()
+        .connectTimeout(CONNECT_MS, TimeUnit.MILLISECONDS)
+        .readTimeout(READ_MS, TimeUnit.MILLISECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .retryOnConnectionFailure(true)
+        .build()
+
+    /** P1-32: the client API and search calls use (no auto-redirects). */
+    fun apiClient(): OkHttpClient = apiHttp
+
+    /** P1-32: headers a redirect may carry to a DIFFERENT host. */
+    internal val REDIRECT_SAFE_HEADERS = hashSetOf(
+        "accept", "user-agent", "content-type", "accept-encoding", "content-length")
+
+    /** P1-32: the next redirect hop's request. Same host: everything rides
+     *  along. Different host: only the harmless headers — an API key, a
+     *  search token or a custom header never reaches a host the user did
+     *  not configure. POST 301/302/303 downgrades to GET without a body. */
+    internal fun redirectRequest(prev: okhttp3.Request, code: Int, location: String?): okhttp3.Request? {
+        if (location.isNullOrEmpty()) return null
+        val next = prev.url.resolve(location) ?: return null
+        val sameHost = next.host == prev.url.host
+        val rb = okhttp3.Request.Builder()
+        if (prev.method == "POST" && code != 307 && code != 308) rb.url(next).get()
+        else rb.url(next).method(prev.method, prev.body)
+        for ((k, v) in prev.headers) {
+            val l = k.lowercase()
+            if (l == "host" || l == "content-length") continue
+            if (!sameHost && l !in REDIRECT_SAFE_HEADERS) continue
+            rb.header(k, v)
+        }
+        return rb.build()
+    }
+
+    /** P1-32: execute with manual redirect following (max 4 hops); the
+     *  per-call timeout re-applies on every hop when timeoutMs > 0. */
+    internal fun execFollow(client: OkHttpClient, first: okhttp3.Call, timeoutMs: Long,
+                            maxHops: Int = 4): okhttp3.Response {
+        var call = first
+        var hops = 0
+        while (true) {
+            val resp = call.execute()
+            if (resp.code !in intArrayOf(301, 302, 303, 307, 308) || hops >= maxHops) return resp
+            val next = redirectRequest(call.request(), resp.code, resp.header("location")) ?: return resp
+            resp.close()
+            call = client.newCall(next)
+            if (timeoutMs > 0L) call.timeout().timeout(timeoutMs, TimeUnit.MILLISECONDS)
+            hops++
+        }
+    }
 
     /** Batch C: WebSearch uses the same shared client (one TLS session,
      *  one connection pool) instead of building its own. */
@@ -258,6 +321,20 @@ object ChatClient {
         return "messages[" + idx + "] = " + s
     }
 
+    /** P1-31: what one history message costs on the wire — its text plus its
+     *  attachments (file bytes x 4/3 ~ base64 chars, capped per attachment so
+     *  one huge file cannot dominate the estimate). */
+    internal fun historyWeight(m: Msg): Long {
+        var w = m.content.length.toLong()
+        for (a in m.atts) {
+            var bytes = 0L
+            try { bytes = java.io.File(a.path).length() } catch (e: Exception) {}
+            if (bytes <= 0L) bytes = a.size
+            w += bytes.coerceAtMost(3_000_000L) * 4 / 3
+        }
+        return w
+    }
+
     internal fun historyJson(system: String, history: List<Msg>, tail: JSONArray? = null,
                             vision: Boolean = true, allowPages: Boolean = true,
                             identity: String = "", modelId: String = "",
@@ -275,7 +352,11 @@ object ChatClient {
         for (m in history) if (m.role == "user" || m.role == "assistant") kept.add(m)
         var trimmed = false
         while (kept.size > MAX_HISTORY_MSGS) { kept.removeAt(0); trimmed = true }
-        var chars = kept.sumOf { it.content.length }
+        // P1-31: attachments ride along too — a base64 image or a stack of
+        // PDF page renders costs far more wire bytes than the caption text,
+        // so the budget counts them; the old content-only count let a single
+        // 5 MB paste or 20 PDF messages resent whole on every request.
+        var chars = kept.sumOf { historyWeight(it) }
         // P2-2: per-model char budget from the synced catalog's context window
         // (75% of the window for history), falling back to the blunt 32k cap
         // when the model is not in the catalog.
@@ -283,8 +364,22 @@ object ChatClient {
             if (it > 0) CatalogCore.historyChars(it) else MAX_HISTORY_CHARS.toLong()
         }
         while (kept.size > 1 && chars > cap) {
-            chars -= kept.removeAt(0).content.length
+            chars -= historyWeight(kept.removeAt(0))
             trimmed = true
+        }
+        // P1-31: one message alone over the budget — trim its TEXT (a
+        // multi-MB paste); its attachments are the point of the message and
+        // are never silently dropped. The cut applies to THIS request only —
+        // the chat's own history is untouched.
+        val cut = HashMap<Msg, String>()
+        if (kept.size == 1 && chars > cap) {
+            val m = kept[0]
+            val attW = historyWeight(m) - m.content.length
+            val room = (cap - attW).coerceAtLeast(512)
+            if (m.content.length > room) {
+                cut[m] = m.content.take(room.toInt()) + " …[trimmed to fit the context budget]"
+                Store.log("history: a single oversized message was trimmed to fit the context budget")
+            }
         }
         // P2-4: a trim can leave the history starting on an assistant row and
         // several providers 400 on a leading assistant. Drop leading
@@ -351,6 +446,10 @@ object ChatClient {
         // reply, prompt-mode flushes) without touching each one. watchdogMs
         // 0 (every non-combo caller) arms nothing — behaviour unchanged.
         val firstResp = AtomicBoolean(false)
+        // P1-28: the watchdog cancels THIS attempt's call only. flag.call may
+        // already point at the NEXT candidate's in-flight call by the time a
+        // late watchdog fires — cancelling it would kill an innocent attempt.
+        val myCall = java.util.concurrent.atomic.AtomicReference<okhttp3.Call?>(null)
         var watchdog: Thread? = null
         val rawDelta = onDelta
         val rawThink = onThinking
@@ -448,17 +547,19 @@ object ChatClient {
                 // long codex reasoning streams mid-delta; stalls are still
                 // caught by the per-read timeouts set at first chunk.
                 firstMs = STREAM_DEADLINE_MS
-                val call = http().newCall(
+                // P1-32: API calls use the no-auto-redirect client.
+                val call = apiHttp.newCall(
                     req(p, if (responses) "/responses" else "/chat/completions", "text/event-stream",
                         body.toString().toByteArray(Charsets.UTF_8), apiKey))
                 call.timeout().timeout(firstMs, TimeUnit.MILLISECONDS)
                 flag.call = call
+                myCall.set(call)
                 // P1-19: a stop that landed while the body was built must not
                 // send the request; a stop racing the assignment above cancels
                 // the call it just became visible on, so execute() fails fast.
                 if (flag.stop.get()) { onDone(sb.toString(), -1); return }
                 if (flag.stop.get()) call.cancel()
-                val rr = call.execute()
+                val rr = execFollow(apiHttp, call, firstMs)
                 if (rr.code == 400) {
                     val eb = try { bodyText(rr, MAX_BODY) } catch (e: Exception) { "" }
                     val pmsg = providerMsg(eb)
@@ -669,6 +770,20 @@ object ChatClient {
                                 // else: still possibly a JSON tool call — keep holding
                             } else { sb.append(piece); onDelta2(piece) }
                         }
+                        // P1-35: a response.incomplete with real text on the
+                        // screen is a truncated ANSWER, not a failure — the
+                        // old path errored + failed over, re-asking the same
+                        // question and throwing the good text away.
+                        if (j.optString("type") == "response.incomplete" && !sb.isBlank()) {
+                            sawTerminal = true
+                            val reason = j.optJSONObject("response")?.optJSONObject("incomplete_details")
+                                ?.optString("reason").orEmpty()
+                            val note = "\n\n[the reply was cut off" +
+                                (if (reason.isNotEmpty()) ": " + reason else "") + "]"
+                            sb.append(note); onDelta2(note)
+                            Store.log("chat response.incomplete — kept the text with a cut-off note")
+                            break@loop
+                        }
                         val fail = ResponsesApi.failMsg(j)
                         if (fail != null) {
                             Store.log("chat 200-with-error: " + fail)
@@ -847,9 +962,13 @@ object ChatClient {
                         val r2 = nonStreaming(p, model, sys, history, tools, tail, promptMode2,
                             allowPages, deepThink = deepThink, onThinking = {},
                             callHook = { c -> flag.call = c }, apiKey = apiKey)
-                        if (r2.calls != null && onToolCalls != null) {
+                        if (r2.calls != null) {
                             firstResp.set(true); watchdog?.interrupt()
-                            onToolCalls(r2.calls)
+                            // P1-30: a tool-call reply with no tool handler is
+                            // an error, never an empty success.
+                            if (onToolCalls != null) onToolCalls(r2.calls)
+                            else onError("the model tried to call a tool but tools are unavailable here",
+                                sb.toString())
                         } else {
                             if (r2.thinking.isNotEmpty()) onThinking2(r2.thinking)
                             onDone(r2.content, r2.tokens)
@@ -886,12 +1005,16 @@ object ChatClient {
      *  cancels only this candidate's call (never flag.stop). An interrupt —
      *  what onDelta2/onThinking2 fire on the first response — disarms it. */
     internal fun armWatchdog(watchdogMs: Long, firstResp: java.util.concurrent.atomic.AtomicBoolean,
-                             flag: StopFlag, timedOutFlag: java.util.concurrent.atomic.AtomicBoolean?): Thread {
+                             flag: StopFlag, timedOutFlag: java.util.concurrent.atomic.AtomicBoolean?,
+                             myCall: java.util.concurrent.atomic.AtomicReference<okhttp3.Call?>? = null): Thread {
         val t = Thread {
             try { Thread.sleep(watchdogMs) } catch (e: InterruptedException) { return@Thread }
             if (!firstResp.get() && !flag.stop.get()) {
                 timedOutFlag?.set(true)
-                try { flag.call?.cancel() } catch (e: Exception) {}
+                // P1-28: cancel THIS attempt's call only — flag.call may
+                // already point at the next candidate's in-flight call.
+                val c = myCall?.get()
+                try { c?.cancel() } catch (e: Exception) {}
             }
         }
         t.isDaemon = true
@@ -959,25 +1082,46 @@ object ChatClient {
                              callHook: (okhttp3.Call) -> Unit = {},
                              apiKey: String? = null): NSResult {
         val vision = true   // v1.2.8 item 27: pages no longer gated on the vision catalog
+        // P1-30: codex providers speak the Responses API — the fallback used
+        // to always POST /chat/completions, which a Responses provider can
+        // never answer. Same prompt-mode switch the streaming path uses.
+        val responses = ResponsesApi.uses(p)
+        var sys = system
+        var promptMode2 = promptTools
+        if (responses && tools != null && !promptTools) {
+            promptMode2 = true
+            sys = sys + ToolKit.promptBlock()
+        }
         // v1.4.6 item 69: array-content rejection gets ONE retry with a
         // string-only history here too (the 5xx fallback path hits it).
         var stringified = false
         while (true) {
         try {
-        val body = JSONObject()
+        val body = if (responses) {
+            ResponsesApi.buildBody(model, historyJson(sys, history, tail, vision, allowPages, p.agentMode, model, stringified))
+        } else JSONObject()
             .put("model", model)
             .put("messages", historyJson(system, history, tail, vision, allowPages, p.agentMode, model, stringified))
             .put("stream", false)
-        if (tools != null) { body.put("tools", tools); body.put("tool_choice", "auto") }
+        if (tools != null && !responses) { body.put("tools", tools); body.put("tool_choice", "auto") }
+        // P1-30: the streaming path honours the user's per-model params —
+        // the fallback dropped them (temperature/max_tokens silently lost).
+        ModelParams.apply(body, Store.params(p.id, model), responses, skipTemperature = deepThink)
         // DeepThink: the non-streaming fallback asks for reasoning too.
-        if (deepThink) body.put("reasoning_effort", "medium")
-        val call = http().newCall(
-            req(p, "/chat/completions", "application/json",
+        if (deepThink) {
+            if (responses) body.put("reasoning", JSONObject().put("effort", "medium").put("summary", "auto"))
+            else body.put("reasoning_effort", "medium")
+        }
+        val call = apiHttp.newCall(
+            req(p, if (responses) "/responses" else "/chat/completions", "application/json",
                 body.toString().toByteArray(Charsets.UTF_8), apiKey))
+        // P1-30: the fallback had NO call timeout — a slow-drip body held the
+        // chat thread forever. One bounded ceiling, like the streaming call.
+        call.timeout().timeout(NONSTREAM_TIMEOUT_MS, TimeUnit.MILLISECONDS)
         // P0-1: the streaming caller points StopFlag.call at THIS call so a
         // watchdog cancel or a user stop targets the running request.
         callHook(call)
-        val r = call.execute()
+        val r = execFollow(apiHttp, call, NONSTREAM_TIMEOUT_MS)
         r.use { resp ->
             val code = resp.code
             if (code in 200..299) {
@@ -1103,6 +1247,10 @@ object ChatClient {
                 if (kIdx in triedKeys) break
                 triedKeys.add(kIdx)
                 usedKeyIdx = kIdx
+                // P1-28: the watchdog flag is per ATTEMPT, not per candidate —
+                // a late watchdog from an earlier key attempt can no longer
+                // misclassify the next key's outcome as a timeout.
+                val timedOut = AtomicBoolean(false)
                 val keyStr = cand.p.keys.getOrNull(kIdx)?.takeIf { it.isNotBlank() } ?: "x"
                 evtTs = System.currentTimeMillis(); evtModel = cand.model; evtPid = cand.p.id
                 attempted = true
@@ -1185,7 +1333,14 @@ object ChatClient {
                         }
                     })
                 val tcOut = toolArr
-                if (tcOut != null) { onToolCalls?.invoke(tcOut); return }
+                if (tcOut != null) {
+                    // P1-29: a caller with no tool handler (LAN complete(),
+                    // summarize) must still get a terminal callback — the old
+                    // silent return left those callers waiting forever.
+                    if (onToolCalls != null) onToolCalls(tcOut)
+                    else onError("the model tried to call a tool but tools are unavailable here", "")
+                    return
+                }
                 if (outcome != "next") break
                 // A refused key is not the end of this provider: another key
                 // may still have quota. Same model, next key.
@@ -1271,25 +1426,40 @@ object ChatClient {
     fun complete(primary: Provider, model: String, system: String,
                  history: List<Msg>, latchTimeoutMs: Long = 150_000L): Pair<String, String> {
         val flag = StopFlag()
+        // P1-29: the streaming worker appends while the caller may already be
+        // snapshotting — every read and write of the buffer goes through one
+        // lock, so a torn read is impossible.
         val sb = StringBuilder()
+        val sbLock = Any()
         var err = ""
         val latch = java.util.concurrent.CountDownLatch(1)
-        Thread {
+        val worker = Thread {
             streamAuto(primary, model, Store.settings.autoFailover, system, history, flag,
-                onDelta = { sb.append(it) },
+                onDelta = { synchronized(sbLock) { sb.append(it) } },
                 onSwitch = {},
-                onDone = { full, _ -> if (sb.isEmpty()) sb.append(full); latch.countDown() },
+                onDone = { full, _ ->
+                    synchronized(sbLock) { if (sb.isEmpty()) sb.append(full) }
+                    latch.countDown()
+                },
                 onError = { m, partial ->
                     err = m
-                    if (partial.isNotEmpty() && sb.isEmpty()) sb.append(partial)
+                    synchronized(sbLock) { if (partial.isNotEmpty() && sb.isEmpty()) sb.append(partial) }
                     latch.countDown()
-                })
+                },
+                // P1-29: a tool-call round used to end streamAuto without ever
+                // calling onDone/onError — the LAN caller then waited out the
+                // full 150 s latch for a reply it can never use. The LAN has
+                // no tool executor: terminate the wait instead.
+                onToolCalls = { _ -> latch.countDown() })
         }.apply { isDaemon = true; name = "lan-complete"; start() }
         if (!latch.await(latchTimeoutMs, java.util.concurrent.TimeUnit.MILLISECONDS)) {
             flag.stop()
             err = "no response in 150s"
         }
-        return Pair(sb.toString(), err)
+        // P1-29: give the worker a beat to finish its last append, then read
+        // the buffer under the lock — never mid-write.
+        try { worker.join(300) } catch (e: Exception) {}
+        return Pair(synchronized(sbLock) { sb.toString() }, err)
     }
 
     /** Wishlist item 34: one blocking summary call for context compression.

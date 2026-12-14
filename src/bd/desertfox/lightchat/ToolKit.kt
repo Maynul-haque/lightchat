@@ -83,9 +83,16 @@ object ToolKit {
 
     /** Runs a native tool_calls array (OpenAI format); returns the result
      *  texts, one per call, plus a short human label for the chat note. */
+    /** P1-53: at most this many tool calls EXECUTE per round — a hostile or
+     *  buggy model emitting 500 calls used to fire 500 upstream fetches
+     *  (quota, battery, tail blow-up). Skipped calls still get their own
+     *  result slot so results stay aligned 1:1 with the calls. */
+    const val MAX_CALLS_PER_ROUND = 8
+
     fun runCalls(calls: JSONArray, memo: MutableMap<String, String> = HashMap()): Pair<List<String>, String> {
         val results = ArrayList<String>()
         val labels = ArrayList<String>()
+        var executed = 0
         for (i in 0 until calls.length()) {
             val c = calls.optJSONObject(i)
             val fn = c?.optJSONObject("function")
@@ -100,6 +107,14 @@ object ToolKit {
             }
             val name = fn.optString("name")
             val args = try { JSONObject(fn.optString("arguments")) } catch (e: Exception) { JSONObject() }
+            // P1-53: past the per-round cap the call gets an error slot
+            // instead of executing — one more side effect can leak through.
+            if (executed >= MAX_CALLS_PER_ROUND) {
+                results.add("error: skipped — this round already ran " + MAX_CALLS_PER_ROUND + " tool calls")
+                labels.add(name + " (skipped)")
+                continue
+            }
+            executed++
             results.add(execOne(name, args, memo))
             val shown = when (name) {
                 "web_search" -> args.optString("query")
@@ -110,7 +125,8 @@ object ToolKit {
             labels.add(name + (if (shown.isNotBlank()) "(" + shown.take(60) + ")" else "()"))
         }
         if (results.isEmpty()) results.add("error: no usable tool call")
-        return Pair(results, labels.joinToString(", "))
+        // P1-53: the joined label line is capped too.
+        return Pair(results, labels.joinToString(", ").take(4_000))
     }
 
     /** The messages appended after the history for the next round: the
