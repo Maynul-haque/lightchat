@@ -247,7 +247,7 @@ internal var pendingFolderId = ""
         CatalogSync.maybeAuto(this)
         if (Store.settings.serverAutoStart && !LanServer.isRunning()) {
             LanServer.port = Store.settings.serverPort
-            LanServer.start()
+            LanServer.start(applicationContext)
         }
         if (savedInstanceState != null) {
             if (intent?.getBooleanExtra("new_chat", false) == true) newChat()
