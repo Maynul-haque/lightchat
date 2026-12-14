@@ -487,6 +487,22 @@ object Store {
         flushNow()
     }
 
+    /** P2-A: async twin of saveNow() — dirty flags under the lock, then the
+     *  flush runs on the save executor instead of the caller's thread. onPause
+     *  used to serialise the whole store and fsync two files ON THE UI THREAD
+     *  (a visible ANR window on a big store). Callers that must read the files
+     *  right after the flush (the backup export) keep the synchronous
+     *  saveNow(). */
+    fun saveNowAsync() {
+        synchronized(lock) {
+            configDirty = true
+            chatsDirty = true
+            if (saveScheduled) return
+            saveScheduled = true
+            pendingFlush = saveExecutor.schedule({ flushNow() }, 0, TimeUnit.MILLISECONDS)
+        }
+    }
+
     /** Internal: writes only the files whose P2-1 dirty flag is set. */
     /** P0-2: the save snapshot must mirror EVERY field Msg/Conversation
      *  persist through toJson()/from(): role, content, ts, tokens, srcs, atts,
@@ -546,6 +562,14 @@ object Store {
             if (!cfg.has("memories")) cfg.put("memories", JSONArray(memories.map { it.toJson() }))
         }
     }
+
+    /** P2-A: after a backup restore, drop attachment refs whose files are
+     *  not on this device (a backup carries no attachment bytes — every
+     *  restored ref used to render broken / fail on open). A same-device
+     *  restore keeps its own attachment files and loses nothing. */
+    internal fun pruneMissingAttachments(): Int =
+        try { Backup.pruneMissingAtts(chats.toList(), Attachments.homeDir()) }
+        catch (e: Exception) { 0 }
 
     /** P0-1: the config serialisation, extracted so a failed encrypt ABORTS
      *  the flush (returns null) instead of publishing "" over ciphertext. */
@@ -851,7 +875,9 @@ object Store {
 
     /** Stats entry for a provider, created on first use (thread-safe: the
      *  LAN server records from its own threads). */
-    fun stat(id: String): Stats = stats.getOrPut(id) { Stats() }
+    // P2-A: getOrPut on ConcurrentHashMap is check-then-act, not atomic —
+    // two threads could each create a Stats and lose one. computeIfAbsent is.
+    fun stat(id: String): Stats = stats.computeIfAbsent(id) { Stats() }
 
     fun provider(id: String): Provider? {
         // P1-33: snapshot walk — safe from any thread.
