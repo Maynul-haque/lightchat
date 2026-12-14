@@ -87,7 +87,15 @@ object Store {
             if (cfgParsed == null) {
                 configLoadFailed = true
                 Store.log("config.json corrupt — kept as-is, not overwriting")
-            } else cfgSkipped = applyConfigJson(cfgParsed)
+            } else {
+                // P0-1: a decrypt failure here means the device lost the
+                // keystore — the key values read back as "" and would
+                // otherwise be persisted as empty by the end-of-load save.
+                // Flag it so that save keeps the ciphertext untouched.
+                val decFails0 = KeyVault.decryptFails.get()
+                cfgSkipped = applyConfigJson(cfgParsed)
+                checkVaultLoad(decFails0)
+            }
         }
         val hf = File(ctx.filesDir, "chats.json")
         var chatSkipped = 0
@@ -494,6 +502,69 @@ object Store {
         return cc
     }
 
+    /** P0-1, test hook: the config load-failed flag's current state. */
+    internal val configLoadFailedNow: Boolean get() = configLoadFailed
+
+    /** P0-1, test hook: clear the load-failed flags (what reload() does). */
+    internal fun clearLoadFailFlags() { configLoadFailed = false; chatsLoadFailed = false }
+
+    /** P0-1, testable: set the config load-failed flag when any stored key
+     *  failed to decrypt since `before`. load() calls this right after
+     *  parsing config.json, so a lost keystore (every value reads back as
+     *  "") marks the load failed and the end-of-load save keeps the
+     *  ciphertext on disk untouched. */
+    internal fun checkVaultLoad(before: Int) {
+        if (KeyVault.decryptFails.get() > before) {
+            configLoadFailed = true
+            TraceLog.log("store", "vault: a stored key failed to decrypt — config.json kept as-is (P0-1)")
+        }
+    }
+
+    /** P0-1: the config serialisation, extracted so a failed encrypt ABORTS
+     *  the flush (returns null) instead of publishing "" over ciphertext. */
+    internal fun buildConfigJson(provSnap: List<Provider>, folderSnap: List<Folder>,
+                                 memSnap: List<MemKit.Entry>, chatSnap: List<Conversation>): String? {
+        if (configLoadFailed) return null
+        return try {
+            KeyVault.resetEncFailTally()
+            val cj = JSONObject()
+            cj.put("providers", JSONArray(provSnap.map { it.toJson() }))
+            cj.put("folders", JSONArray(folderSnap.map { it.toJson() }))
+            cj.put("memories", JSONArray(memSnap.map { it.toJson() }))
+            cj.put("settings", settings.toJson())
+            // Wishlist item 3: per-model generation parameters.
+            run {
+                val mp = JSONObject()
+                synchronized(modelParams) { for ((k, v) in modelParams) mp.put(k, v.toJson()) }
+                cj.put("modelParams", mp)
+            }
+            val sj = JSONObject()
+            for ((k, v) in stats) sj.put(k, v.toJson())
+            cj.put("stats", sj)
+            synchronized(events) {
+                cj.put("events", JSONArray(events.takeLast(EVENT_CAP).map { it.toJson() }))
+            }
+            cj.put("seeded", seeded)
+            synchronized(logLines) { cj.put("log", JSONArray(logLines)) }
+            val out = cj.toString()
+            if (KeyVault.encFailTally() > 0) {
+                TraceLog.log("vault", "config serialise ABORTED: a key failed to encrypt (P0-1)")
+                null
+            } else out
+        } catch (e: Exception) {
+            TraceLog.log("save", "config serialise FAILED: " + e.javaClass.simpleName + ": " + (e.message ?: ""))
+            null
+        }
+    }
+
+    /** P0-1: the chats.json serialisation, extracted for the same abort
+     *  guarantee (a failed serialise leaves the dirty flag set). */
+    internal fun buildChatsJson(chatSnap: List<Conversation>): String? {
+        if (chatsLoadFailed) return null
+        return try { JSONArray(chatSnap.map { it.toJson() }).toString() }
+        catch (e: Exception) { null }
+    }
+
     private fun flushNow() {
         val ctx: Context
         var cfgText: String? = null
@@ -537,30 +608,13 @@ object Store {
                     }
                 }
                 val snap = chatSnap ?: throw IllegalStateException("chat snapshot retry exhausted")
-                cfgText = if (configLoadFailed) null else {
-                    val cj = JSONObject()
-                    cj.put("providers", JSONArray(provSnap.map { it.toJson() }))
-                    cj.put("folders", JSONArray(folderSnap.map { it.toJson() }))
-                    cj.put("memories", JSONArray(memSnap.map { it.toJson() }))
-                    cj.put("settings", settings.toJson())
-                // Wishlist item 3: per-model generation parameters.
-                run {
-                    val mp = JSONObject()
-                    synchronized(modelParams) { for ((k, v) in modelParams) mp.put(k, v.toJson()) }
-                    cj.put("modelParams", mp)
-                }
-                    val sj = JSONObject()
-                    for ((k, v) in stats) sj.put(k, v.toJson())
-                    cj.put("stats", sj)
-                    synchronized(events) {
-                        cj.put("events", JSONArray(events.takeLast(EVENT_CAP).map { it.toJson() }))
-                    }
-                    cj.put("seeded", seeded)
-                    synchronized(logLines) { cj.put("log", JSONArray(logLines)) }
-                    cj.toString()
-                }
-                chatsText = if (chatsLoadFailed) null else
-                    JSONArray(snap.map { it.toJson() }).toString()
+                // P0-1: the serialisation IS the abort point. Any key that
+                // cannot encrypt (a keystore hiccup mid-flush) makes the
+                // builder return null, and the flush below keeps the dirty
+                // flags instead of publishing "" over the ciphertext on
+                // disk. A failed load returns null the same way.
+                cfgText = buildConfigJson(provSnap, folderSnap, memSnap, snap)
+                chatsText = buildChatsJson(snap)
             } catch (e: Exception) {
                 TraceLog.log("save", "saveNow FAILED: " + e.javaClass.simpleName +
                     ": " + (e.message ?: ""))
@@ -595,7 +649,11 @@ object Store {
     }
 
     internal fun atomicWrite(f: File, text: String) {
-        val tmp = File(f.parentFile, f.name + ".tmp")
+        // P0-2: a UNIQUE tmp name per write — two atomicWrites (a store
+        // flush and a log flush) can no longer interleave on one shared
+        // .tmp and publish a torn file. Callers still serialise on the
+        // store lock; this keeps any future unlocked writer safe too.
+        val tmp = File(f.parentFile, f.name + ".tmp" + System.nanoTime())
         // P0 v1.4.9: the old sequence wrote the text, then RE-OPENED the tmp
         // with a plain FileOutputStream to fsync it — and a plain open
         // TRUNCATES the file to zero bytes. Every save therefore renamed an
@@ -661,19 +719,32 @@ object Store {
     }
 
     private fun flushLogNow() {
+        val ctx = appCtx ?: return
+        if (configLoadFailed) return  // P0-2: never overwrite a failed load
+        // P0-2: the log flush's read-modify-write of config.json holds the
+        // store lock for its WHOLE body — the same monitor flushNow holds
+        // from its quiesced check through its writes. Unlocked, a log flush
+        // that read the old file could publish it AFTER a flushNow that just
+        // added a provider (silently reverting the config), interleave with
+        // a restore/wipe, or race another atomicWrite onto the shared .tmp
+        // file. Holding the lock serialises all three.
         synchronized(lock) {
             logScheduled = false
             if (quiesced) return
+            try {
+                rewriteLogNow(File(ctx.filesDir, "config.json"))
+            } catch (e: Exception) {}
         }
-        val ctx = appCtx ?: return
-        if (configLoadFailed) return  // P0-2: never overwrite a failed load
-        try {
-            val f = File(ctx.filesDir, "config.json")
-            if (!f.exists()) return
-            val j = JSONObject(f.readText())
-            synchronized(logLines) { j.put("log", JSONArray(logLines)) }
-            atomicWrite(f, j.toString())
-        } catch (e: Exception) {}
+    }
+
+    /** P0-2, testable: read config.json, swap in the current log array,
+     *  write it back. Callers MUST hold the store lock, or this
+     *  read-modify-write can revert a concurrent flushNow's mutation. */
+    internal fun rewriteLogNow(f: File) {
+        if (!f.exists()) return
+        val j = JSONObject(f.readText())
+        synchronized(logLines) { j.put("log", JSONArray(logLines)) }
+        atomicWrite(f, j.toString())
     }
 
     /** Immediate file write for the crash handler (the process is dying). */
