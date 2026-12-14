@@ -539,7 +539,7 @@ object ChatClient {
             // combo chain can move to its next entry.
             // P0-1: the arm/decide logic moved into armWatchdog() so the JVM
             // suite can pin "a first response disarms the watchdog".
-            if (watchdogMs > 0L) watchdog = armWatchdog(watchdogMs, firstResp, flag, timedOutFlag)
+            if (watchdogMs > 0L) watchdog = armWatchdog(watchdogMs, firstResp, flag, timedOutFlag, myCall)
             while (true) {
                 val body = reqBody(dropped, stringified)
                 // P1-20: the Responses API gets the SAME 600 s whole-call
