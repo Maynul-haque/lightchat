@@ -129,7 +129,7 @@ object Ui {
             BG = 0xFFFDFBFF.toInt(); SURFACE = 0xFFFFFFFF.toInt(); SIDEBAR = 0xFFFFFFFF.toInt()
             TEXT = 0xFF1C1B1F.toInt(); DIM = 0xFF49454F.toInt(); BUBBLE = 0xFFECE6F0.toInt()
             BUBBLE_MINE = 0xFFCDE8DE.toInt()
-            CODE_BG = 0xFF211F26.toInt(); INLINE_CODE_BG = 0xFFECE6F0.toInt()
+            CODE_BG = 0xFFF3F0F7.toInt(); INLINE_CODE_BG = 0xFFECE6F0.toInt()
             INPUT_BG = 0xFFFFFFFF.toInt(); BORDER = 0xFFE5E1E9.toInt()
             RAISED = 0xFFECEEF2.toInt()
         }
@@ -178,7 +178,7 @@ object Ui {
             } else {
                 BG = 0xFFFEF7FF.toInt(); SURFACE = 0xFFFFFFFF.toInt(); SIDEBAR = 0xFFFFFFFF.toInt()
                 TEXT = 0xFF1D1B20.toInt(); DIM = 0xFF49454F.toInt(); BUBBLE = 0xFFF3EDF7.toInt()
-                CODE_BG = 0xFF1D1B20.toInt(); INLINE_CODE_BG = 0xFFECE6F0.toInt()
+                CODE_BG = 0xFFF3F0F7.toInt(); INLINE_CODE_BG = 0xFFECE6F0.toInt()
                 INPUT_BG = 0xFFFFFFFF.toInt(); BORDER = 0xFFE5E1E9.toInt()
             }
             BUBBLE_MINE = blend(ACCENT, if (dark) BG else SURFACE, if (dark) 0.80f else 0.84f)

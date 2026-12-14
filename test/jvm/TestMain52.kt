@@ -110,8 +110,13 @@ fun main() {
     val cov70 = CompKit.summarizeCoveredThrough(h70, null)
     T52ck("T52 70b trimmed transcript covers less", cov70 in 1..19)
     val prompt70 = CompKit.summarizePlan(h70, null).first
-    T52ck("T52 70c newest kept turn is in, oldest trimmed turn is out",
-        prompt70.contains("[assistant] T19") && !prompt70.contains("] T5"))
+    T52ck("T52 70c oldest turns kept in prompt, unfitted newer turn is out",
+        prompt70.contains("[user] T0") && !prompt70.contains("] T20"))
+    val fit8 = List(8) { i -> Msg(if (i % 2 == 0) "user" else "assistant", "turn $i", 5000L + i) }
+    val cov8 = CompKit.summarizeCoveredThrough(fit8, null)
+    T52ck("T52 70e full fit advances the boundary to the tail start",
+        cov8 == CompKit.coveredThrough(fit8) &&
+        cov8 == fit8.size - CompKit.TAIL_KEEP && cov8 > 0)
     val small70 = listOf(Msg("user", "hi", 0L), Msg("assistant", "hello", 0L))
     T52ck("T52 70d short middle fully covered",
         CompKit.summarizeCoveredThrough(small70, null) == CompKit.coveredThrough(small70))
