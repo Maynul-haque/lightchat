@@ -1525,7 +1525,12 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
                         }
                         if (sum != null) {
                             c.compSummary = sum
-                            c.compThrough = CompKit.coveredThrough(history)
+                            // P1-70: advance only over the turns the summary
+                            // request actually included — a budget-trimmed
+                            // transcript no longer marks the trimmed turns
+                            // covered (they would be lost from every later
+                            // summary).
+                            c.compThrough = CompKit.summarizeCoveredThrough(history, st)
                             c.compRetryAt = 0
                             Store.touch(c)
                             Store.saveChats()

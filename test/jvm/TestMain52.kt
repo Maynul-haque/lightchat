@@ -7,7 +7,7 @@ import java.io.File
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
-/** TestMain52 — Round 2 Group C regression checks (partial: P1-54, 55, 56).
+/** TestMain52 — Round 2 Group C regression checks (P1-54..79).
  *  Exits non-zero on any failure. Pure JVM. */
 var T52pass = 0
 var T52fail = 0
@@ -101,6 +101,20 @@ fun main() {
     val p57 = pages57?.joinToString("\n") ?: ""
     T52ck("T52 57a page body text extracted", p57.contains("hello page"))
     T52ck("T52 57b form xobject text extracted", p57.contains("form text"))
+
+    // ---- P1-70: compaction advances only actually-covered turns ----
+    fun turn70(i: Int): Msg = Msg(if (i % 2 == 0) "user" else "assistant",
+        ("T" + i).padEnd(9000, 'x'), 0L)
+    val h70 = (0 until 24).map { turn70(it) }
+    T52ck("T52 70a old coveredThrough marks the whole middle", CompKit.coveredThrough(h70) == 20)
+    val cov70 = CompKit.summarizeCoveredThrough(h70, null)
+    T52ck("T52 70b trimmed transcript covers less", cov70 in 1..19)
+    val prompt70 = CompKit.summarizePlan(h70, null).first
+    T52ck("T52 70c newest kept turn is in, oldest trimmed turn is out",
+        prompt70.contains("[assistant] T19") && !prompt70.contains("] T5"))
+    val small70 = listOf(Msg("user", "hi", 0L), Msg("assistant", "hello", 0L))
+    T52ck("T52 70d short middle fully covered",
+        CompKit.summarizeCoveredThrough(small70, null) == CompKit.coveredThrough(small70))
 
     println("TestMain52 TOTAL: $T52pass PASS, $T52fail FAIL")
     if (T52fail > 0) kotlin.system.exitProcess(1)
