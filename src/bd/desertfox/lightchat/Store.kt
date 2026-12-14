@@ -81,74 +81,24 @@ object Store {
             // corrupt are dropped by the save at the end of load(), so the
             // untouched original must already be safe on disk.
             backupFile(cf)
-            try {
-                val j = JSONObject(cf.readText())
-                try { settings = Settings.from(j.optJSONObject("settings") ?: JSONObject()) } catch (e: Exception) {}
-                seeded = j.optBoolean("seeded", false)
-                val pa = j.optJSONArray("providers")
-                // P0-2: one bad provider entry must not kill all providers.
-                if (pa != null) for (i in 0 until pa.length()) {
-                    try { providers.add(Provider.from(pa.getJSONObject(i))) }
-                    catch (e: Exception) { cfgSkipped++; Store.log("skip corrupt provider entry " + i) }
-                }
-                // v0.6.0: folders (one bad entry must not kill the list).
-                // v0.9.0: routing stats.
-                val sa = j.optJSONObject("stats")
-                if (sa != null) {
-                    val keys = sa.keys()
-                    while (keys.hasNext()) {
-                        val k = keys.next()
-                        try { stats[k] = Stats.from(sa.getJSONObject(k)) } catch (e: Exception) { cfgSkipped++ }
-                    }
-                }
-                // v1.3.12 §10.5: the analytics event log (one bad entry skipped).
-                val ea = j.optJSONArray("events")
-                if (ea != null) for (i in 0 until ea.length()) {
-                    try { events.add(UsageEvent.from(ea.getJSONObject(i))) } catch (e: Exception) { cfgSkipped++; Store.log("skip corrupt analytics event " + i) }
-                }
-                val fa = j.optJSONArray("folders")
-                if (fa != null) for (i in 0 until fa.length()) {
-                    try { folders.add(Folder.from(fa.getJSONObject(i))) }
-                    catch (e: Exception) { cfgSkipped++; Store.log("skip corrupt folder entry " + i) }
-                }
-                // Wishlist item 3: per-model params (one bad entry must not kill the map).
-                val mpa = j.optJSONObject("modelParams")
-                if (mpa != null) {
-                    val it2 = mpa.keys()
-                    while (it2.hasNext()) {
-                        val k = it2.next()
-                        try { modelParams[k] = ModelParams.Params.from(mpa.getJSONObject(k)) }
-                        catch (e: Exception) { cfgSkipped++; Store.log("skip corrupt modelParams entry " + k) }
-                    }
-                }
-                // Wishlist item 10: persistent memory (one bad entry must not kill the list).
-                val ma = j.optJSONArray("memories")
-                if (ma != null) for (i in 0 until ma.length()) {
-                    try { memories.add(MemKit.Entry.from(ma.getJSONObject(i))) }
-                    catch (e: Exception) { cfgSkipped++; Store.log("skip corrupt memory entry " + i) }
-                }
-            } catch (e: Exception) {
-                // Whole file unreadable: keep providers empty in memory, but
-                // never let a later save overwrite the (possibly recoverable) file.
+            // P0 v1.4.9: if the live file fails to parse, fall back to the
+            // .bak instead of staying on the corrupt file (pickLoadText).
+            val cfgParsed = pickLoadText(cf).parsed
+            if (cfgParsed == null) {
                 configLoadFailed = true
                 Store.log("config.json corrupt — kept as-is, not overwriting")
-            }
+            } else cfgSkipped = applyConfigJson(cfgParsed)
         }
         val hf = File(ctx.filesDir, "chats.json")
         var chatSkipped = 0
         if (hf.exists()) {
             backupFile(hf)  // P2-5: same pre-parse .bak rule as config.json
-            try {
-                val a = JSONArray(hf.readText())
-                // P0-2: one bad chat entry must not kill all chats.
-                for (i in 0 until a.length()) {
-                    try { chats.add(Conversation.from(a.getJSONObject(i))) }
-                    catch (e: Exception) { chatSkipped++; Store.log("skip corrupt chat entry " + i) }
-                }
-            } catch (e: Exception) {
+            // P0 v1.4.9: same .bak fallback for chats.json.
+            val chatsParsed = pickLoadText(hf).parsedArr
+            if (chatsParsed == null) {
                 chatsLoadFailed = true
                 Store.log("chats.json corrupt — kept as-is, not overwriting")
-            }
+            } else chatSkipped = applyChatsJson(chatsParsed)
         }
         // P2-5: say in the log exactly what was skipped; the pre-parse .bak
         // above is the recovery copy (rotation unchanged, one .bak per file).
@@ -357,13 +307,135 @@ object Store {
      *  between the restore/wipe file writes and the reload, or after a wipe. */
     @Volatile private var quiesced = false
 
+    /** P0 v1.4.9: the config.json parse body, extracted from load() so the
+     *  save -> restart -> load round-trip test can drive the REAL load-side
+     *  parse. Returns the number of corrupt entries skipped. */
+    internal fun applyConfigJson(j: JSONObject): Int {
+        var skipped = 0
+                try { settings = Settings.from(j.optJSONObject("settings") ?: JSONObject()) } catch (e: Exception) {}
+            seeded = j.optBoolean("seeded", false)
+            val pa = j.optJSONArray("providers")
+            // P0-2: one bad provider entry must not kill all providers.
+            if (pa != null) for (i in 0 until pa.length()) {
+                try { providers.add(Provider.from(pa.getJSONObject(i))) }
+                catch (e: Exception) { skipped++; Store.log("skip corrupt provider entry " + i) }
+            }
+            // v0.6.0: folders (one bad entry must not kill the list).
+            // v0.9.0: routing stats.
+            val sa = j.optJSONObject("stats")
+            if (sa != null) {
+                val keys = sa.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    try { stats[k] = Stats.from(sa.getJSONObject(k)) } catch (e: Exception) { skipped++ }
+                }
+            }
+            // v1.3.12 §10.5: the analytics event log (one bad entry skipped).
+            val ea = j.optJSONArray("events")
+            if (ea != null) for (i in 0 until ea.length()) {
+                try { events.add(UsageEvent.from(ea.getJSONObject(i))) } catch (e: Exception) { skipped++; Store.log("skip corrupt analytics event " + i) }
+            }
+            val fa = j.optJSONArray("folders")
+            if (fa != null) for (i in 0 until fa.length()) {
+                try { folders.add(Folder.from(fa.getJSONObject(i))) }
+                catch (e: Exception) { skipped++; Store.log("skip corrupt folder entry " + i) }
+            }
+            // Wishlist item 3: per-model params (one bad entry must not kill the map).
+            val mpa = j.optJSONObject("modelParams")
+            if (mpa != null) {
+                val it2 = mpa.keys()
+                while (it2.hasNext()) {
+                    val k = it2.next()
+                    try { modelParams[k] = ModelParams.Params.from(mpa.getJSONObject(k)) }
+                    catch (e: Exception) { skipped++; Store.log("skip corrupt modelParams entry " + k) }
+                }
+            }
+            // Wishlist item 10: persistent memory (one bad entry must not kill the list).
+            val ma = j.optJSONArray("memories")
+            if (ma != null) for (i in 0 until ma.length()) {
+                try { memories.add(MemKit.Entry.from(ma.getJSONObject(i))) }
+                catch (e: Exception) { skipped++; Store.log("skip corrupt memory entry " + i) }
+            }
+        return skipped
+    }
+
+    /** P0 v1.4.9: the chats.json parse body, extracted from load() for the
+     *  round-trip test. Returns the number of corrupt entries skipped. */
+    internal fun applyChatsJson(a: JSONArray): Int {
+        var skipped = 0
+                // P0-2: one bad chat entry must not kill all chats.
+            for (i in 0 until a.length()) {
+                try { chats.add(Conversation.from(a.getJSONObject(i))) }
+                catch (e: Exception) { skipped++; Store.log("skip corrupt chat entry " + i) }
+            }
+        return skipped
+    }
+
+    /** P0 v1.4.9: which store file text should load() parse — the live file
+     *  when it parses, else the .bak when that parses, else nothing (the
+     *  caller keeps load-failed state and never overwrites either file).
+     *  Internal so the round-trip test can drive the real fallback. */
+    internal class Pick {
+        var text: String? = null
+        var recovered = false
+        var liveCorrupt = false
+        var parsed: JSONObject? = null
+        var parsedArr: JSONArray? = null
+    }
+
+    internal fun pickLoadText(f: File): Pick {
+        val p = Pick()
+        val bak = File(f.parentFile, f.name + ".bak")
+        val live = try { if (f.exists()) f.readText() else null } catch (e: Exception) { null }
+        val bakRaw = try { if (bak.exists()) bak.readText() else null } catch (e: Exception) { null }
+        val isChats = f.name == "chats.json"
+        fun parse(t: String): Any? = try {
+            if (isChats) JSONArray(t) else JSONObject(t)
+        } catch (e: Exception) { null }
+        if (live != null) {
+            val l = parse(live)
+            if (l != null) {
+                p.text = live
+                p.parsed = l as? JSONObject
+                p.parsedArr = l as? JSONArray
+                return p
+            }
+            p.liveCorrupt = true
+        }
+        if (bakRaw != null) {
+            val b = parse(bakRaw)
+            if (b != null) {
+                p.text = bakRaw
+                p.recovered = true
+                p.parsed = b as? JSONObject
+                p.parsedArr = b as? JSONArray
+                Store.log(f.name + (if (p.liveCorrupt) " corrupt" else " missing") +
+                    " — recovered from .bak")
+            }
+        }
+        return p
+    }
+
     /** Keep a copy of the last good file, so a corrupt file can be recovered. */
-    private fun backupFile(f: File) {
+    internal fun backupFile(f: File) {
         try {
             val bak = File(f.parentFile, f.name + ".bak")
+            // P0 v1.4.9: an empty or unparseable source must never replace a
+            // .bak that may be the only good copy left.
+            if (!f.exists() || f.length() == 0L || !fileParses(f)) return
+            // A .bak holding MORE than the live file may be the only rich
+            // copy left; never rotate it away for a smaller live file.
+            if (bak.exists() && bak.length() > f.length()) return
             f.copyTo(bak, overwrite = true)
         } catch (e: Exception) {}
     }
+
+    /** P0 v1.4.9: does this store file parse at its top level? Used by the
+     *  backup rotation guard. */
+    private fun fileParses(f: File): Boolean = try {
+        if (f.name == "chats.json") JSONArray(f.readText()) else JSONObject(f.readText())
+        true
+    } catch (e: Exception) { false }
 
     /** Atomic tmp-file + rename write of both files. Call from onPause. */
     /** v1.0.0: drop the in-memory state and re-read the store files — used by
@@ -522,17 +594,31 @@ object Store {
         }
     }
 
-    private fun atomicWrite(f: File, text: String) {
+    internal fun atomicWrite(f: File, text: String) {
         val tmp = File(f.parentFile, f.name + ".tmp")
-        tmp.writeText(text)
-        // P2-5: sync the tmp before the rename — without it a crash could
-        // leave a renamed-but-not-yet-on-disk file behind. The rename
-        // fallback now copies OVER the live file (the target is never
-        // deleted first: the old delete-then-rename window could leave NO
-        // file at all), and only falls back to the old dance on failure.
+        // P0 v1.4.9: the old sequence wrote the text, then RE-OPENED the tmp
+        // with a plain FileOutputStream to fsync it — and a plain open
+        // TRUNCATES the file to zero bytes. Every save therefore renamed an
+        // EMPTY file over config.json / chats.json (the v1.4.8 restart data
+        // loss), and the next launch rotated that empty file over the good
+        // .bak too. Write through ONE stream: write, flush, fsync, close —
+        // the file is never truncated after its content is written.
         try {
-            java.io.FileOutputStream(tmp).use { it.fd.sync() }
-        } catch (e: Exception) {}
+            java.io.FileOutputStream(tmp).use { out ->
+                out.write(text.toByteArray(Charsets.UTF_8))
+                out.flush()
+                try { out.fd.sync() } catch (se: Exception) {}
+            }
+        } catch (e: Exception) {
+            TraceLog.log("save", "atomicWrite " + f.name + " FAILED: " +
+                e.javaClass.simpleName + ": " + (e.message ?: ""))
+            throw e
+        }
+        // P2-5: sync the tmp before the rename (the stream above already
+        // fsynced it) — a crash cannot leave a renamed-but-not-on-disk file
+        // behind. The rename fallback copies OVER the live file (the target
+        // is never deleted first), and only falls back to the old dance on
+        // failure.
         if (!tmp.renameTo(f)) {
             try {
                 tmp.copyTo(f, overwrite = true)
