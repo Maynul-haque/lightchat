@@ -228,7 +228,11 @@ object Backup {
         val paths = LinkedHashSet<String>()
         for (ci in 0 until chats.length()) {
             val conv = chats.optJSONObject(ci) ?: continue
-            val msgs = conv.optJSONArray("msgs") ?: continue
+            // G1 (Muse, Dec 15): chats serialise under "messages"
+            // (Models.kt Conversation.toJson) — reading "msgs" collected
+            // nothing in production and restore silently lost every
+            // attachment file.
+            val msgs = conv.optJSONArray("messages") ?: continue
             for (mi in 0 until msgs.length()) {
                 val m = msgs.optJSONObject(mi) ?: continue
                 val atts = m.optJSONArray("atts") ?: continue
@@ -293,18 +297,29 @@ object Backup {
             // desugaring — the encode is now the hand-rolled B64 and the
             // read loop fills the buffer with plain InputStream.read.
             val buf = ByteArray(9216)  // multiple of 3 — no padding mid-stream
-            java.io.FileInputStream(f).use { ins ->
-                while (true) {
-                    var n = 0
-                    while (n < buf.size) {
-                        val r = ins.read(buf, n, buf.size - n)
-                        if (r <= 0) break
-                        n += r
+            try {
+                java.io.FileInputStream(f).use { ins ->
+                    while (true) {
+                        var n = 0
+                        while (n < buf.size) {
+                            val r = ins.read(buf, n, buf.size - n)
+                            if (r <= 0) break
+                            n += r
+                        }
+                        if (n == 0) break
+                        if (n == buf.size) sb.append(B64.encode(buf))
+                        else { sb.append(B64.encode(buf.copyOf(n))); break }
                     }
-                    if (n == 0) break
-                    if (n == buf.size) sb.append(B64.encode(buf))
-                    else { sb.append(B64.encode(buf.copyOf(n))); break }
                 }
+            } catch (e: Exception) {
+                // G1 (Muse, Dec 15): ONE unreadable file must not throw out
+                // of collectAtts — the export's caller catch then dropped
+                // the WHOLE atts section and nothing told the user. The
+                // unreadable file is a counted, named skip, like the
+                // missing/hostile/over buckets. (Fork already had this.)
+                unreadable++
+                detail?.add("skip unreadable: " + p)
+                continue
             }
             out.put(JSONObject().put("p", p).put("b", sb.toString()))
         }

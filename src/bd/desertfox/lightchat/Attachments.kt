@@ -553,6 +553,15 @@ object Attachments {
         }
     }
 
+    /** B50 (Muse, Dec 15): how many pages a render must produce to count
+     *  as complete. Out-of-range requests are filtered first — the old
+     *  distinct().size count made any request carrying an invalid page
+     *  number permanently "partial", so a fresh set could never swap in.
+     *  Pure so the JVM suite can pin it. */
+    internal fun askedPageCount(pages: List<Int>?, total: Int): Int =
+        if (pages != null) pages.filter { it in 1..total }.distinct().size
+        else Math.min(total, PdfPages.MAX_PAGES)
+
     /** Page images for a scanned PDF, rendered once and cached on the Att.
      *  v1.3.8 item 43: with [pages] set, the cached render is reused only
      *  when it covers exactly those pages; a new question re-selects, and
@@ -577,6 +586,21 @@ object Attachments {
         // (a subset render re-renders pages whose names the old set holds).
         if (r.second.isEmpty()) {
             Store.log("pdf page render failed — keeping the previous renders")
+            return if (a.pagePaths.isNotEmpty())
+                Pair(if (a.totalPages > 0) a.totalPages else a.pagePaths.size, a.pagePaths)
+            else r
+        }
+        // B50 (Muse, Dec 15): a PARTIAL render — fewer pages than the
+        // request asked for — must not REPLACE the previous set: the swap
+        // below deletes every old file the new set does not reuse, so a
+        // partial swap would shrink the attachment's pages. Only a render
+        // covering every requested page swaps; a partial one keeps the
+        // previous renders (a first-ever render still returns what made
+        // it). (Ported from fork, with the asked-count wart fixed.)
+        val asked = askedPageCount(pages, r.first)
+        if (r.second.size < asked) {
+            Store.log("pdf page render partial (" + r.second.size + "/" + asked +
+                ") — keeping the previous renders")
             return if (a.pagePaths.isNotEmpty())
                 Pair(if (a.totalPages > 0) a.totalPages else a.pagePaths.size, a.pagePaths)
             else r

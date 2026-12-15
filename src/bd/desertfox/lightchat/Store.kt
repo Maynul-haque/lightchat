@@ -203,8 +203,12 @@ object Store {
         // the change reaches disk. Unlocked, a save landing between the
         // snapshot and the clear was clobbered and lost until some later
         // save.
-        synchronized(lock) { configDirty = true; chatsDirty = true }
-        scheduleSave()
+        // R1 (Muse, Dec 15): capture the save epoch in the SAME lock hold
+        // as the dirty-set — scheduleSave() runs outside the lock, and a
+        // wipe quiesce starting in between must invalidate this schedule,
+        // or its flush writes pre-wipe state back over the wiped disk.
+        val epoch = synchronized(lock) { configDirty = true; chatsDirty = true; saveEpoch }
+        scheduleSave(epoch)
     }
 
     /** P2-1: chat-only save. Message appends during streaming are the hottest
@@ -212,15 +216,15 @@ object Store {
      *  so only chats.json gets rewritten. Both files still go out on the next
      *  plain save(), and the tmp-file + rename atomicity is unchanged. */
     fun saveChats() {
-        synchronized(lock) { chatsDirty = true }   // P1-3: same lock rule as save()
-        scheduleSave()
+        val epoch = synchronized(lock) { chatsDirty = true; saveEpoch }   // P1-3 + R1: same lock rule as save()
+        scheduleSave(epoch)
     }
 
     /** Wishlist item 10: memory-only save. Memory writes are rare (a few per
      *  reply at most), so marking config.json dirty and debouncing is enough. */
     fun saveMemory() {
-        synchronized(lock) { configDirty = true }   // P1-3: same lock rule as save()
-        scheduleSave()
+        val epoch = synchronized(lock) { configDirty = true; saveEpoch }   // P1-3 + R1: same lock rule as save()
+        scheduleSave(epoch)
     }
 
     /** Wishlist item 10: add a memory (trim, cap length, dedupe by exact
@@ -268,8 +272,13 @@ object Store {
         saveMemory()
     }
 
-    private fun scheduleSave() {
+    private fun scheduleSave(epoch: Int) {
         synchronized(lock) {
+            // R1 (Muse, Dec 15): a schedule captured before a restore/wipe
+            // quiesce began is stale — drop it. While quiesced, drop too:
+            // the release path schedules the flush itself (restore) or
+            // deliberately schedules nothing (wipe).
+            if (epoch != saveEpoch || quiesced) return
             if (saveScheduled) return
             val delay = (SAVE_DEBOUNCE_MS - (System.currentTimeMillis() - lastSaveMs)).coerceAtLeast(0L)
             saveScheduled = true
@@ -293,6 +302,9 @@ object Store {
         // the restore race impossible: snapshot and write are one atomic
         // unit under the lock, and both are skipped while quiesced.
         synchronized(lock) {
+            // R1: invalidate every save captured before this quiesce — its
+            // scheduleSave() may still be in flight outside the lock.
+            saveEpoch++
             try { pendingFlush?.cancel(false) } catch (e: Exception) {}
             pendingFlush = null
             saveScheduled = false
@@ -309,8 +321,11 @@ object Store {
                 // always writes the FULL current state, so a stale flag
                 // costs one extra full write, never a lost save.
                 if (resave) {
-                    scheduleSave()
+                    scheduleSave(saveEpoch)
                 } else {
+                    // R1: bump again so a save captured DURING the wipe
+                    // block cannot schedule after release either.
+                    saveEpoch++
                     // R1 (Muse regression, Dec 15): a WIPE releases the
                     // quiesce with the OLD in-memory state still loaded.
                     // Rescheduling a 0-delay flush here used to write the
@@ -337,8 +352,9 @@ object Store {
                     // current in-memory state.
                     configDirty = true
                     chatsDirty = true
-                    scheduleSave()
+                    scheduleSave(saveEpoch)
                 } else {
+                    saveEpoch++
                     // R1: the same rule on the failure path — a wipe that
                     // throws must not flush the old in-memory state back
                     // over the deleted files either.
@@ -371,6 +387,11 @@ object Store {
      *  flushNow checks it under the lock and skips, so no flush can write
      *  between the restore/wipe file writes and the reload, or after a wipe. */
     @Volatile private var quiesced = false
+    /** R1 (Muse, Dec 15): bumped when a restore/wipe quiesce starts and
+     *  when a wipe releases. save() captures it with its dirty-set;
+     *  scheduleSave() drops captures from an older epoch, so a split save
+     *  can never flush pre-wipe state after the wipe. Guarded by lock. */
+    private var saveEpoch = 0
 
     /** P0 v1.4.9: the config.json parse body, extracted from load() so the
      *  save -> restart -> load round-trip test can drive the REAL load-side
@@ -547,7 +568,11 @@ object Store {
         synchronized(lock) {
             configDirty = true
             chatsDirty = true
-            if (saveScheduled) return
+            // R1: never schedule a 0-delay flush into a quiesce — it would
+            // run the moment the wipe releases, over the wiped disk. The
+            // dirty flags stay set; restore release flushes them, wipe
+            // release clears them.
+            if (quiesced || saveScheduled) return
             saveScheduled = true
             pendingFlush = saveExecutor.schedule({ flushNow() }, 0, TimeUnit.MILLISECONDS)
         }
