@@ -122,11 +122,41 @@ object ToolKit {
                 "read_link" -> args.optString("url")
                 else -> ""
             }
-            labels.add(name + (if (shown.isNotBlank()) "(" + shown.take(60) + ")" else "()"))
+            // P2-D#50: cut60 never splits a surrogate pair.
+            labels.add(name + (if (shown.isNotBlank()) "(" + cut60(shown) + ")" else "()"))
         }
         if (results.isEmpty()) results.add("error: no usable tool call")
-        // P1-53: the joined label line is capped too.
-        return Pair(results, labels.joinToString(", ").take(4_000))
+        // P1-53: the joined label line is capped too. P2-D#50 (ported from
+        // the fork): the cap cuts on a code-point boundary — a blind take
+        // could split a surrogate pair.
+        return Pair(results, capped(labels.joinToString(", "), 4_000))
+    }
+
+    /** P2-D#50 (ported from the fork): truncation that never splits a
+     *  surrogate pair. */
+    internal fun safeTake(s: String, n: Int): String {
+        if (n < 0 || s.length <= n) return s
+        var cut = n
+        if (cut > 0 && Character.isHighSurrogate(s[cut - 1]) &&
+            cut < s.length && Character.isLowSurrogate(s[cut])) cut--
+        return s.substring(0, cut)
+    }
+
+    /** P2-D#50 (ported from the fork): a capped cut that marks where it
+     *  stopped. */
+    internal fun capped(s: String, cap: Int): String {
+        if (cap <= 0 || s.length <= cap) return s
+        return safeTake(s, cap) + "\n[truncated at " + cap + " chars]"
+    }
+
+    /** P2-D#50 (ported from the fork): a blind take(60) could split a
+     *  surrogate pair and end the label on a lone high surrogate (rendered
+     *  as "?"). Cut on a code-point boundary instead. */
+    internal fun cut60(s: String): String {
+        if (s.length <= 60) return s
+        var n = 60
+        if (s[n - 1].isHighSurrogate()) n -= 1
+        return s.substring(0, n)
     }
 
     /** The messages appended after the history for the next round: the
