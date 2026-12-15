@@ -460,7 +460,21 @@ object DocPdf {
             if (ucs2) {
                 return if (data.size % 2 == 0) String(data, Charsets.UTF_16BE) else ""
             }
-            val map = map ?: return ""
+            // P2-D#24: an Identity font with no ToUnicode map returned "" for
+            // EVERY string — the whole document went blank. Identity codes
+            // are bytes: single-byte codes decode by identity, 0x00xx by
+            // Latin-1.
+            val map = map
+            if (map == null) {
+                val idsb = StringBuilder()
+                for (x in data.indices step 2) {
+                    val hi = data[x].toInt() and 0xFF
+                    val lo = data[x + 1].toInt() and 0xFF
+                    val cid = (hi shl 8) or lo
+                    if (cid in 32..126 || (hi == 0 && cid in 160..255)) idsb.append(cid.toChar())
+                }
+                return idsb.toString()
+            }
             val sb = StringBuilder()
             var i = 0
             while (i + 1 < data.size) {
@@ -486,7 +500,12 @@ object DocPdf {
             val sb = StringBuilder()
             for (x in b) {
                 val c = x.toInt() and 0xFF
-                if (toUni != null) { sb.append(toUni[c] ?: ""); continue }
+                if (toUni != null) {
+                    // P2-D#24: a code the map lacks fell to "" and was dropped
+                    // — fall through to the glyph/identity handling below.
+                    toUni[c]?.let { sb.append(it); }
+                    if (toUni[c] != null) continue
+                }
                 val g = diffs.getOrNull(c) ?: null
                 if (g != null) { GLYPHS[g]?.let { sb.append(it) }; continue }
                 when {

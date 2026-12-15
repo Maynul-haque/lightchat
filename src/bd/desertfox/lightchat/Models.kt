@@ -40,6 +40,10 @@ class Provider(
     /** v1.2.0: per-key daily usage, parallel to keys (keyUsed[i] counts key i). */
     val keyUsed: MutableList<Int> = ArrayList()
     val keyDay: MutableList<String> = ArrayList()
+    /** P2-C#26: the last key slot the router used, persisted so rotation
+     *  does not restart from slot 0 after a restart. -1 = unset. */
+    var keyCursorIdx: Int = -1
+
     /** v1.2.3: optional per-key label ("which account is this key from"),
      *  parallel to keys; null when a key has no label. */
     val keyLabels: MutableList<String?> = ArrayList()
@@ -112,6 +116,8 @@ class Provider(
         // restart acted as a quota-reset button.
         o.put("keyUsed", JSONArray(keyUsed))
         o.put("keyDay", JSONArray(keyDay))
+        // P2-C#26: cursor persistence rides the same arrays.
+        o.put("keyCursor", keyCursorIdx)
         return o
     }
 
@@ -191,6 +197,8 @@ class Provider(
             while (p.keyUsed.size < p.keys.size) p.keyUsed.add(0)
             while (p.keyDay.size < p.keys.size) p.keyDay.add("")
             while (p.keyLabels.size < p.keys.size) p.keyLabels.add(null)
+            // P2-C#26: the persisted cursor rides back in with the keys.
+            p.keyCursorIdx = j.optInt("keyCursor", -1)
             p.syncKeyUsage()
             return p
         }

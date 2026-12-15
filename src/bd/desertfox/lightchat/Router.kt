@@ -306,7 +306,10 @@ object Router {
     fun pickKey(p: Provider, tried: Set<Int>? = null): Int {
         val n = p.keys.size
         if (n == 0) return 0
-        val start = (keyCursor[p.id] ?: 0).coerceIn(0, n - 1)
+        val start = (keyCursor[p.id]
+            // P2-C#26: fall back to the persisted per-provider cursor.
+            ?: if (p.keyCursorIdx in 0 until n) p.keyCursorIdx else 0
+        ).coerceIn(0, n - 1)
         val now = System.currentTimeMillis()
         for (off in 0 until n) {
             val i = (start + off) % n
@@ -320,12 +323,22 @@ object Router {
             if ((keyCool[p.id + "|" + i] ?: 0L) > now) continue
             if (!keyQuotaLeft(p, i)) continue
             keyCursor[p.id] = i
+            // P2-C#26: the cursor position survives restarts now (stored on
+            // the provider, which config.json persists).
+            p.keyCursorIdx = i
             return i
         }
         // P2-B: nothing usable — advance the cursor anyway so the next
         // attempt does not start on the same slot forever.
-        keyCursor[p.id] = (start + 1) % n
-        return start
+        // P2-C#26: the fallback used to return the cursor slot itself, which
+        // can be a BLANK row (an emptied key) — the send then went out with
+        // no Authorization. Walk to the first non-blank slot; its cooldown
+        // still stands, so the attempt fails and the chain moves on.
+        var fb = -1
+        for (i in 0 until n) if (!p.keys[i].isBlank()) { fb = i; break }
+        keyCursor[p.id] = ((if (fb >= 0) fb else start) + 1) % n
+        p.keyCursorIdx = keyCursor[p.id]!!
+        return if (fb >= 0) fb else start
     }
 
     /** v1.2.0: true when some key of p is neither cooled nor out of quota —
@@ -410,11 +423,16 @@ object Router {
      *  chain. Dead models are skipped by the router until the user
      *  refreshes that provider's model list in the Providers screen. */
     fun isDead(c: Candidate): Boolean =
-        Store.settings.deadModels[c.p.id]?.contains(c.model) == true
+        synchronized(Store.settings.deadModels) {
+            Store.settings.deadModels[c.p.id]?.contains(c.model) == true
+        }
 
     fun markDead(c: Candidate) {
-        val set = Store.settings.deadModels.getOrPut(c.p.id) { LinkedHashSet() }
-        if (set.add(c.model)) {
+        val added = synchronized(Store.settings.deadModels) {
+            val set = Store.settings.deadModels.getOrPut(c.p.id) { LinkedHashSet() }
+            set.add(c.model)
+        }
+        if (added) {
             Store.log("failover: disabled " + c.p.name + " / " + c.model +
                 " (the provider says this model does not exist — removed until the model list is refreshed)")
             Store.save()
@@ -423,7 +441,10 @@ object Router {
 
     /** A successful model-list fetch wipes the dead list for that provider. */
     fun clearDead(providerId: String) {
-        if (Store.settings.deadModels.remove(providerId) != null) Store.save()
+        val removed = synchronized(Store.settings.deadModels) {
+            Store.settings.deadModels.remove(providerId)
+        }
+        if (removed != null) Store.save()
     }
 
     /** P1-4: one-time migration of the old name-keyed registry onto provider
@@ -474,7 +495,15 @@ object Router {
         // reads "HTTP 401 — ..." gave code "HTTP 401", which never matched
         // "401", so auth failures fell into the generic model-cooldown
         // branch instead of parking the key.
-        val code = Regex("(?i)http\\s*(\\d{3})").find(err)?.groupValues?.get(1)
+        // P2-C#30: the code used to come from the first "http NNN" anywhere —
+        // "Error: 429 too many requests" (no http prefix) fell to the pre-dash
+        // token and cooled generically instead of parking the key. Now:
+        // status-line form first (HTTP/1.1 429), then any http-prefixed code,
+        // then the same bare 3-digit code retryable() uses — cooling and
+        // classification agree on the same code.
+        val code = Regex("(?i)https?/\\d(?:\\.\\d)?\\s+(\\d{3})").find(err)?.groupValues?.get(1)
+            ?: Regex("(?i)http\\s*(\\d{3})").find(err)?.groupValues?.get(1)
+            ?: Regex("(?<![\\w-])\\d{3}(?![\\w-])").find(err)?.value
             ?: err.substringBefore(" —").trim()
         // v1.3.7 item 39: a permanent "model does not exist" answer parks the
         // model for good instead of a 90 s cooldown.
@@ -497,6 +526,7 @@ object Router {
                 if (multi) {
                     keyCool[c.p.id + "|" + keyIdx] = now + AUTH_COOL_MS
                     keyCursor[c.p.id] = (keyIdx + 1) % c.p.keys.size
+                    c.p.keyCursorIdx = keyCursor[c.p.id]!!
                     if (!keyAvailable(c.p)) providerCool[c.p.id] = now + AUTH_COOL_MS
                 } else providerCool[c.p.id] = now + AUTH_COOL_MS
             }
@@ -516,6 +546,7 @@ object Router {
                 if (multi) {
                     keyCool[c.p.id + "|" + keyIdx] = now + DAY_COOL_MS
                     keyCursor[c.p.id] = (keyIdx + 1) % c.p.keys.size
+                    c.p.keyCursorIdx = keyCursor[c.p.id]!!
                     if (!keyAvailable(c.p)) providerCool[c.p.id] = now + DAY_COOL_MS
                 } else providerCool[c.p.id] = now + DAY_COOL_MS
             }
@@ -528,6 +559,7 @@ object Router {
                 if (multi) {
                     keyCool[c.p.id + "|" + keyIdx] = now + LIMIT_COOL_MS
                     keyCursor[c.p.id] = (keyIdx + 1) % c.p.keys.size
+                    c.p.keyCursorIdx = keyCursor[c.p.id]!!
                 }
             }
         }

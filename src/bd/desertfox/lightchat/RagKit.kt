@@ -60,7 +60,10 @@ object RagKit {
     fun retrieve(question: String, chunks: List<String>, max: Int = MAX_CHUNKS): List<String> {
         // P2: a repeated term ("call the doctor, call now") used to score
         // twice — dedupe so every term counts once per chunk.
-        val terms = terms(question).distinct()
+        // P2-D#33: duplicate question terms double-counted; and a raw
+        // substring match inflated scores ("cat" in "category"). Terms are
+        // deduped and matches are word-boundary aware.
+        val terms = terms(question).distinct().distinct()
         if (terms.isEmpty()) return emptyList()
         val lower = ArrayList<String>(chunks.size)
         for (c in chunks) lower.add(c.lowercase())
@@ -125,7 +128,13 @@ object RagKit {
             var s = 0
             for ((t, n) in df) {
                 var k = 0; var at = c.indexOf(t)
-                while (at >= 0) { k++; at = c.indexOf(t, at + t.length) }
+                while (at >= 0) {
+                    val beforeOk = at == 0 || !Character.isLetterOrDigit(c[at - 1])
+                    val end = at + t.length
+                    val afterOk = end >= c.length || !Character.isLetterOrDigit(c[end])
+                    if (beforeOk && afterOk) k++
+                    at = c.indexOf(t, at + t.length)
+                }
                 if (k > 0) s += k * (lower.size / n)
             }
             if (s > 0) scores[i] = s
