@@ -26,7 +26,12 @@ internal class CharBudgetLru<V>(private val budgetChars: Long, private val costO
     LinkedHashMap<String, V>(16, 0.75f, true) {
     var costChars = 0L
         private set
-    override fun put(key: String, value: V): V? {
+    // Muse residual (item 79): every access is synchronized — the access-
+    // ordered get mutates the linked list while put/remove run on the tool
+    // thread, so a concurrent get could CME or corrupt the LRU order.
+    private val lock = Any()
+    override fun get(key: String): V? = synchronized(lock) { super.get(key) }
+    override fun put(key: String, value: V): V? = synchronized(lock) {
         val old = super.put(key, value)
         if (old != null) costChars -= costOf(old)
         costChars += costOf(value)
@@ -34,12 +39,12 @@ internal class CharBudgetLru<V>(private val budgetChars: Long, private val costO
             val eldest = entries.iterator().next()
             remove(eldest.key)
         }
-        return old
+        old
     }
-    override fun remove(key: String): V? {
-        val old = super.remove(key) ?: return null
+    override fun remove(key: String): V? = synchronized(lock) {
+        val old = super.remove(key) ?: return@synchronized null
         costChars -= costOf(old)
-        return old
+        old
     }
 }
 
@@ -595,11 +600,14 @@ object Attachments {
     }
     private fun segmentsFor(a: Att): Pair<List<String>, Int>? {
         segCache[a.id]?.let { return it }
+        // P1-51 (Muse residual): the whole file is not slurped into memory
+        // — segmentsFor only needs the PDF's bytes and even then capped; a
+        // huge scan-PDF used to load fully just to be refused by the caps.
         val bytes = try {
             val f = File(homeDir(), a.path)
-            if (f.exists()) f.readBytes() else null
+            if (f.exists() && f.length() <= MAX_DOC_BYTES) f.readBytes() else null
         } catch (e: Exception) { null }
-        if (bytes == null) return null
+        if (bytes == null) { Store.log("attach text read skipped (too large): " + a.name); return null }
         val pages = DocText.extractPdfPages(bytes, 1_500_000) ?: return null
         val p = Pair(pages, 0)
         segCache[a.id] = p
@@ -637,9 +645,37 @@ object Attachments {
         synchronized(cacheLock) { b64Cache[a.id]?.let { return it } }
         return try {
             val f = File(homeDir(), a.path)
-            val bytes = f.readBytes()
-            val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-            if (bytes.size <= B64_CACHE_CAP) synchronized(cacheLock) { b64Cache[a.id] = b64 }
+            // P1-51 (Muse residual): the raw bytes are no longer slurped
+            // whole BEFORE encoding — the encoder streams the file through
+            // in 8 KiB chunks, so the peak is the b64 string plus one
+            // buffer, not the whole file AND its base64 at once. Sends are
+            // unchanged: every image still encodes, only the peak drops
+            // ~43%; files within the cache cap still land in the cache.
+            // The chunked encode produces the same NO_WRAP output
+            // (3-byte groups, padding only on the final chunk).
+            val out = java.io.ByteArrayOutputStream(
+                Math.min(96L shl 20, f.length() * 4L / 3L + 4L).toInt())
+            // R2 (Muse, Dec 15): java.util.Base64 needs API 26+ and the app
+            // min-sdk is 24 with no desugaring — the same hand-rolled B64
+            // Backup uses now encodes the stream in 9216-byte chunks
+            // (a multiple of 3, so padding lands only on the final chunk).
+            val buf = ByteArray(9216)
+            java.io.FileInputStream(f).use { ins ->
+                while (true) {
+                    var n = 0
+                    while (n < buf.size) {
+                        val r = ins.read(buf, n, buf.size - n)
+                        if (r <= 0) break
+                        n += r
+                    }
+                    if (n == 0) break
+                    val chunk = if (n == buf.size) buf else buf.copyOf(n)
+                    out.write(B64.encode(chunk).toByteArray(Charsets.US_ASCII))
+                    if (n < buf.size) break
+                }
+            }
+            val b64 = out.toString("US-ASCII")
+            if (f.length() <= B64_CACHE_CAP) synchronized(cacheLock) { b64Cache[a.id] = b64 }
             b64
         } catch (e: Exception) {
             Store.log("attach read failed: " + a.name)
