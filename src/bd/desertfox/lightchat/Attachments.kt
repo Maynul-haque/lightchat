@@ -47,6 +47,14 @@ object Attachments {
     const val MAX_DIM = 1568
     const val JPEG_Q = 85
     const val TEXT_CAP = 100_000
+    /** Muse residual (item 78): document text extracted for SEARCH (and the
+     *  per-attachment parse cache) may run past the 100k chat-context cap —
+     *  matches beyond it were invisible to search. The chat path still
+     *  slices to its own budget downstream. */
+    const val SEARCH_DOC_TEXT_CAP = 600_000
+    /** Muse residual (item 51): a text-extraction file over this raw size is
+     *  refused before it is read — a 300 MB attachment never hits RAM whole. */
+    const val MAX_DOC_BYTES = 32L * 1024 * 1024
     /** P0-5: refuse imports over 50 MB instead of reading them into RAM. */
     const val MAX_IMPORT_BYTES = 50L * 1024 * 1024
     /** Muse follow-up item 44: attachments over this size are not held in
@@ -602,12 +610,20 @@ object Attachments {
     private fun extractCached(a: Att): String? {
         synchronized(cacheLock) { if (textCache.containsKey(a.id)) return textCache[a.id] }
         val f = File(homeDir(), a.path)
+        // Muse residual (item 51): the whole file is not slurped into memory
+        // — a file over the doc-text budget is refused before it is read.
         val bytes = try {
-            if (f.exists()) f.readBytes() else null
+            if (f.exists() && f.length() <= MAX_DOC_BYTES) f.readBytes() else null
         } catch (e: Exception) {
             null
         }
-        val txt = if (bytes != null) DocText.extract(a.name, bytes) else null
+        val txt = if (bytes != null) {
+            // Muse residual (item 78): PDF/DOCX extraction for search runs to
+            // the larger cap so matches past 100k are no longer blind.
+            val ext = a.name.substringAfterLast('.', "").lowercase()
+            val cap = if (ext == "pdf" || ext == "docx") SEARCH_DOC_TEXT_CAP else TEXT_CAP
+            DocText.extract(a.name, bytes, cap)
+        } else null
         synchronized(cacheLock) { textCache[a.id] = txt }
         return txt
     }

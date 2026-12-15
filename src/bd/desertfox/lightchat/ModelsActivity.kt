@@ -184,12 +184,18 @@ class ModelsActivity : Activity() {
     private fun reload() {
         rows.clear()
         val q = search.text.toString().trim().lowercase()
+        // Muse residual (item 68): the lowercase provider name is precomputed
+        // once per reload instead of once per row per query.
         val provs = Store.providers.sortedBy { it.name.lowercase() }
-        for (p in provs) {
+            .map { Pair(it, it.name.lowercase()) }
+        for ((p, pNameL) in provs) {
             if (p.models.isEmpty() && p.apiKey.isBlank()) continue
             for (m in p.models) {
-                if (q.isNotEmpty() && !(m.lowercase().contains(q) || p.name.lowercase().contains(q))) continue
-                rows.add(Row(m, p.name, p.id, p.apiKey.isBlank(), true, ""))
+                if (q.isNotEmpty() && !(m.lowercase().contains(q) || pNameL.contains(q))) continue
+                // Muse residual (item 69): the provider's own rows showed
+                // live=true unconditionally — a disabled provider's models
+                // looked usable. The row follows p.enabled now.
+                rows.add(Row(m, p.name, p.id, p.apiKey.isBlank(), p.enabled, ""))
             }
         }
         cat?.let { c ->
@@ -199,7 +205,7 @@ class ModelsActivity : Activity() {
                 // vanish once one fetch populated its list. A provider that is
                 // disabled, or that does not allow this model, now shows the
                 // row as not live instead of hiding it.
-                val match = provs.firstOrNull { namesMatch(it.name, e.platformName) }
+                val match = provs.firstOrNull { namesMatch(it.first.name, e.platformName) }?.first
                 if (match != null && match.models.any { it.equals(e.modelId, ignoreCase = true) }) continue
                 if (q.isNotEmpty() && !(e.modelId.lowercase().contains(q) ||
                         e.platformName.lowercase().contains(q))) continue

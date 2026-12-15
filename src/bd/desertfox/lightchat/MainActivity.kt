@@ -1631,8 +1631,9 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
             // rejects the scanned-PDF page images retries once without them.
             val defs = if (Store.settings.toolsOn) ToolKit.defs() else null
             // v1.2.6 item 20: identical searches within one send run once;
-            // the repeats get the cached result.
-            val memo = HashMap<String, String>()
+            // the repeats get the cached result. Synchronized — a tool's own
+            // thread may outlive a round that already moved on.
+            val memo = java.util.Collections.synchronizedMap(HashMap<String, String>())
             var promptMode = false
             var allowPages = true
             var tail: JSONArray? = null
@@ -1657,6 +1658,9 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
             // thinking text on the UI thread for every SSE delta.
             val thinkSb = StringBuilder()
             var lastExtract = 0L
+            // Muse residual (item 43): the last visible text painted — a tick
+            // with nothing new repaints and reschedules nothing.
+            var lastMemPaint = ""
             var lastThinkExtract = 0L
             var thinkFinal: String? = null
             // Muse follow-up item 43: how much of thinkSb the UI has already
@@ -1728,7 +1732,11 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
                         if (now - lastExtract >= 150) {
                             lastExtract = now
                             val ex = memStream.snapshot()
-                            uiHandler.post {
+                            // Muse residual (item 43): a tick with nothing new
+                            // neither repaints nor schedules.
+                            if (ex.first != lastMemPaint || ex.second.isNotEmpty()) {
+                                lastMemPaint = ex.first
+                                uiHandler.post {
                                 // P2 UI: a throttle post landing after the
                                 // stream failed used to repaint the partial
                                 // onto the placeholder AFTER failStream
@@ -1743,6 +1751,7 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
                                 }
                                 scheduleUi()
                             }
+                            }  // item 43: a tick with nothing new paints nothing
                         }
                     },
                     onThinking = { piece ->

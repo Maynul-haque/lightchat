@@ -30,8 +30,15 @@ class ProvidersActivity : Activity() {
     // batch-4 (item 60): the run guard is PROCESS-WIDE — recreating the
     // activity used to reset it and let a second run start on top of the
     // first. testAllStop stays per-activity (each run owns its own flag).
-    companion object { @Volatile var testAllRunningGlobal = false }
-    private var testAllStop = false
+    // Muse residual (item 60): the stop flag is process-wide too — it used
+    // to live on the activity instance, so the running worker held the OLD
+    // instance's field in its closure and Stop pressed on a RECREATED
+    // activity never reached it; the global guard was never checked either.
+    // One volatile companion flag each now.
+    companion object {
+        @Volatile var testAllRunningGlobal = false
+        @Volatile var testAllStop = false
+    }
 
     /** A base URL is valid only if it parses as http(s) with a host. */
     private fun isValidBaseUrl(u: String): Boolean {
@@ -709,7 +716,9 @@ class ProvidersActivity : Activity() {
                 override fun afterTextChanged(s: android.text.Editable?) {}
             })
             val testAllBtn = Button(this)
-            testAllBtn.text = "Test all"
+            // Muse residual (item 60): a popup reopened mid-run labels the
+            // button Stop straight away, instead of "Test all" over a live run.
+            testAllBtn.text = if (testAllRunning || testAllRunningGlobal) "Stop" else "Test all"
             testAllBtn.textSize = 12f
             testAllBtn.setTextColor(Ui.TEXT)
             testAllBtn.background = Ui.round(Ui.SURFACE, 10f)
@@ -733,17 +742,25 @@ class ProvidersActivity : Activity() {
                 // P1-60: the guard is hoisted to the activity (re-opening
                 // this popup no longer resets it and starts a second run) and
                 // the button doubles as Stop while a run is live.
-                if (testAllRunning) {
+                if (testAllRunning || testAllRunningGlobal) {
+                    // Muse residual (item 60): the process-wide guard counts a
+                    // run started by an earlier activity instance too, and a
+                    // reopened popup labels the button Stop.
+                    testAllRunning = true
                     testAllStop = true
+                    testAllBtn.text = "Stop"
                     prog.text = "Stopping…"
                     return@setOnClickListener
                 }
-                testAllRunning = true
-                testAllStop = false
-                testAllBtn.text = "Stop"
-                val probe = tempProvider()
-                val list = ArrayList(localModels)
-                Thread {
+                // Muse residual (item 60): a run over 30 models costs real
+                // quota — confirm before burning it.
+                fun startRun() {
+                    testAllRunning = true
+                    testAllStop = false
+                    testAllBtn.text = "Stop"
+                    val probe = tempProvider()
+                    val list = ArrayList(localModels)
+                    Thread {
                     var ready = 0; var failed = 0
                     var stopped = false
                     try {
@@ -786,7 +803,19 @@ class ProvidersActivity : Activity() {
                         testAllRunning = false
                         testAllStop = false
                     }
-                }.start()
+                    }.start()
+                }
+                if (localModels.size > 30) {
+                    android.app.AlertDialog.Builder(this)
+                        .setTitle("Test all " + localModels.size + " models?")
+                        .setMessage("A real probe runs against every listed model (" +
+                            localModels.size + ") and spends quota. Run it?")
+                        .setPositiveButton("Run") { _, _ -> startRun() }
+                        .setNegativeButton("Cancel", null)
+                        .show()
+                    return@setOnClickListener
+                }
+                startRun()
             }
             val wrap = LinearLayout(this)
             wrap.orientation = LinearLayout.VERTICAL
