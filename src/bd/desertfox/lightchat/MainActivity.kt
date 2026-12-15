@@ -964,14 +964,18 @@ internal var pendingFolderId = ""
         // P2 UI: a resize/rotation without recreation left the panel at the
         // captured pixel width — follow the real width while it is closed.
         sidebarPanel.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            if (scrim.visibility != View.VISIBLE && sidebarPanel.width > 0) {
-                // P2-D#8: rotation/resize without recreation also re-derives the
-                // panel WIDTH, not just its slide-out offset.
+            if (sidebarPanel.width > 0) {
+                // P2-D#8: rotation/resize without recreation re-derives the
+                // panel WIDTH — while the sidebar is OPEN too. The old guard
+                // skipped every resize while it was visible, so a rotation
+                // with the drawer open kept the stale pixel width.
                 val want = (resources.displayMetrics.widthPixels * 0.78f).toInt()
                 if (want != sidebarPanel.width) {
                     sidebarPanel.layoutParams?.let { lp -> lp.width = want; sidebarPanel.layoutParams = lp }
                 }
-                sidebarPanel.translationX = -want.toFloat()
+                // The slide-out offset only follows while closed: an open
+                // panel sits at translationX 0 and must not jump sideways.
+                if (scrim.visibility != View.VISIBLE) sidebarPanel.translationX = -want.toFloat()
             }
         }
     }

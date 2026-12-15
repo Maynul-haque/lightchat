@@ -275,7 +275,10 @@ object ToolKit {
     fun hopGate(urlStr: String): Hop {
         val u = urlStr.trim()
         if (u.isEmpty()) return Hop("error: no url", "", emptyList())
-        if (!(u.startsWith("http://") || u.startsWith("https://")))
+        // P2-D#22: the scheme check was case-sensitive — "HTTPS://…" is a
+        // legal URL and used to be refused here.
+        val low = u.lowercase()
+        if (!(low.startsWith("http://") || low.startsWith("https://")))
             return Hop("error: only http(s) links can be read", "", emptyList())
         // P2: java.net.URI rejects IDN hosts (https://বাংলা.example.com) —
         // host came back null and the URL was refused as invalid. Fall back
