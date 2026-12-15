@@ -117,7 +117,7 @@ object ToolKit {
             executed++
             results.add(execOne(name, args, memo))
             val shown = when (name) {
-                "web_search" -> args.optString("query")
+                "web_search" -> flattenQuery(args.opt("query"))
                 "calculator" -> args.optString("expression")
                 "read_link" -> args.optString("url")
                 else -> ""
@@ -131,6 +131,27 @@ object ToolKit {
 
     /** The messages appended after the history for the next round: the
      *  assistant's tool_calls message, then one tool result per call. */
+    /** P1-36 r2 (Muse, Dec 15): a structured query arg is flattened to its
+     *  string values instead of being interpolated raw — optString on an
+     *  object returns its JSON toString, which used to go into the search
+     *  URL verbatim. */
+    internal fun flattenQuery(v: Any?): String = when (v) {
+        is String -> v.trim()
+        is JSONObject -> {
+            val sb = StringBuilder()
+            v.keys().forEach { k -> if (sb.isNotEmpty()) sb.append(' '); sb.append(v.optString(k)) }
+            sb.toString().trim()
+        }
+        is JSONArray -> {
+            val sb = StringBuilder()
+            for (i in 0 until v.length()) {
+                if (sb.isNotEmpty()) sb.append(' '); sb.append(v.optString(i))
+            }
+            sb.toString().trim()
+        }
+        else -> ""
+    }
+
     fun tailFor(calls: JSONArray, results: List<String>, content: String = ""): JSONArray {
         val t = JSONArray()
         val am = JSONObject().put("role", "assistant").put("tool_calls", calls)
@@ -164,7 +185,7 @@ object ToolKit {
         return try {
             when (name) {
                 "web_search" -> {
-                    val q = args.optString("query").trim()
+                    val q = flattenQuery(args.opt("query"))
                     if (q.isEmpty()) "error: empty query"
                     else {
                         // v1.2.6 item 20: the same query twice in one turn runs
