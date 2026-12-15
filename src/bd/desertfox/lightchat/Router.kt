@@ -583,7 +583,11 @@ object Router {
         // retryable() classify the same message the same way. The bare
         // anywhere-fallback is gone: "401 — upstream HTTP 500" is a 401,
         // and a number in the prose is not a status code.
-        val code = statusCode(err) ?: err.substringBefore(" —").trim()
+        // Muse residual C30 r2 (Dec 15): the bare-number fallback is gone
+        // from the call sites — a prose number ("quota resets in 500 s")
+        // must never drive classification. cool() and retryable() now read
+        // the same extractor the same way, so they agree.
+        val code = statusCode(err, allowBare = false) ?: err.substringBefore(" —").trim()
         // v1.3.7 item 39: a permanent "model does not exist" answer parks the
         // model for good instead of a 90 s cooldown.
         // P1-34: a permanent dead-mark requires the MODEL to be the subject —

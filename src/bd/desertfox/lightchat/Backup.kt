@@ -253,6 +253,7 @@ object Backup {
         var missing = 0
         var hostile = 0
         var over = 0
+        var unreadable = 0
         for (p in paths) {
             if (p.contains('/') || p.contains('\\') || p.contains("..")) {
                 hostile++
@@ -265,6 +266,15 @@ object Backup {
                 // so the export warning can say what a restore will miss.
                 missing++
                 detail?.add("skip missing on export: " + p)
+                continue
+            }
+            // Muse residual C5 r2 (Dec 15): an unreadable file (a directory
+            // at the path, no permission) is a named skip and the rest of
+            // the backup keeps going — a silent collect failure hid
+            // everything that came after it.
+            if (!f.isFile) {
+                unreadable++
+                detail?.add("skip unreadable: " + p)
                 continue
             }
             if (used + f.length() > budget) {
@@ -298,7 +308,7 @@ object Backup {
             }
             out.put(JSONObject().put("p", p).put("b", sb.toString()))
         }
-        return out to (missing + hostile + over)
+        return out to (missing + hostile + over + unreadable)
     }
 
     /** Own restore-side budget: a backup file can come from anywhere, so
@@ -334,10 +344,10 @@ object Backup {
             // WITHOUT decoding anything
             val pad = if (b.endsWith("==")) 2 else if (b.endsWith("=")) 1 else 0
             val rawLen = (b.length / 4 * 3 - pad).toLong()
-            if (target.exists() && target.length() == rawLen) continue
-            // C5: a same-named local file of a DIFFERENT size is stale (a
-            // previous partial restore or a truncated write) — the backup's
-            // bytes replace it instead of silently keeping the stale file.
+            // Muse residual C5 r2 (Dec 15): the equal-size early-continue
+            // is gone — the same length says nothing about the CONTENT, so
+            // a stale file used to win the restore by luck. Every path
+            // writes through tmp + rename now.
             // base64 inflates 4/3; a payload larger than the whole budget
             // cannot fit — skipped WITHOUT decoding it into memory.
             val rawEst = b.length.toLong() * 3L / 4L
