@@ -220,6 +220,15 @@ object Router {
     fun comboVisibleModels(models: List<String>, allowed: Set<String>): List<String> =
         if (allowed.isEmpty()) models else models.filter { allowed.contains(it) }
 
+    /** Muse residual (item 69): a provider sits in the auto chain only when
+     *  it is enabled AND its Allowed set leaves at least one visible model —
+     *  the chain builder filters every candidate through p.allowed, so an
+     *  enabled provider with everything Allowed-filtered out contributes
+     *  nothing and its row must not read as live. Pure, so the row and the
+     *  JVM tests share one rule. */
+    fun providerInChain(enabled: Boolean, models: List<String>, allowed: Set<String>): Boolean =
+        enabled && comboVisibleModels(models, allowed).isNotEmpty()
+
     /** v1.4.3: the "providerId|model" keys a Test-all run can still address —
      *  the given providers' visible models (Allowed-filtered). Stale result
      *  entries are pruned to this set when a run finishes. Pure. */
@@ -583,10 +592,12 @@ object Router {
         // retryable() classify the same message the same way. The bare
         // anywhere-fallback is gone: "401 — upstream HTTP 500" is a 401,
         // and a number in the prose is not a status code.
-        // Muse residual C30 r2 (Dec 15): the bare-number fallback is gone
-        // from the call sites — a prose number ("quota resets in 500 s")
-        // must never drive classification. cool() and retryable() now read
-        // the same extractor the same way, so they agree.
+        // Muse residual C30 r2 (Dec 15): cool() still passed allowBare=true
+        // while retryable() passed false — a bare number in the prose
+        // ("retry in 500 s") classified the failure for cooling but not for
+        // retrying, so the two disagreed. Both read the same structured
+        // extractor now; the anchored start form still classifies
+        // "Error: 429 ..." and "HTTP 401 — ..." without the bare fallback.
         val code = statusCode(err, allowBare = false) ?: err.substringBefore(" —").trim()
         // v1.3.7 item 39: a permanent "model does not exist" answer parks the
         // model for good instead of a 90 s cooldown.

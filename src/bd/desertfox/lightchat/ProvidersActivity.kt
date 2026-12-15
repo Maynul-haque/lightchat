@@ -33,11 +33,25 @@ class ProvidersActivity : Activity() {
     // Muse residual (item 60): the stop flag is process-wide too — it used
     // to live on the activity instance, so the running worker held the OLD
     // instance's field in its closure and Stop pressed on a RECREATED
-    // activity never reached it; the global guard was never checked either.
-    // One volatile companion flag each now.
+    // activity never reached it; the button label could also disagree with
+    // the run state. One volatile companion flag each now.
     companion object {
         @Volatile var testAllRunningGlobal = false
         @Volatile var testAllStop = false
+
+        /** Muse residual (item 60) r3: a Stop press must never set the
+         *  caller's LOCAL running flag. The owning instance's completion
+         *  clears its own field plus the process-wide guard, so a recreated
+         *  instance whose Stop press had set its local copy stayed wedged
+         *  true after the run ended and its popup could never start a new
+         *  Test all. The shared stop flag is the only thing a Stop press
+         *  raises. */
+        fun onTestAllStopPressed() { testAllStop = true }
+
+        /** item 60 r3: can this instance start a fresh run? Both the local
+         *  run-started flag and the process-wide guard must be clear. */
+        fun testAllCanStart(localRunning: Boolean): Boolean =
+            !(localRunning || testAllRunningGlobal)
     }
 
     /** A base URL is valid only if it parses as http(s) with a host. */
@@ -295,10 +309,10 @@ class ProvidersActivity : Activity() {
         // P1-59: ids the user typed into the manual row — a later fetch
         // merges these instead of wiping them.
         val manualIds = HashSet<String>()
-        // batch-4 (item 59): ids already on the provider from an EARLIER
-        // session count as manual too — a fresh fetch keeps them instead of
-        // wiping every model that is not in the new roster.
-        if (existing != null) manualIds.addAll(existing.models)
+        // Muse regression (group-5): ids carried over from an EARLIER
+        // session no longer count as manual — a fresh fetch must PRUNE the
+        // models the roster no longer serves. Only ids typed by hand in this
+        // dialog survive a fetch that does not list them.
         // v0.6.0: editing an existing provider no longer skips the
         // not-tested warning — fetchedOrTested starts false for everyone.
         var fetchedOrTested = false
@@ -734,38 +748,15 @@ class ProvidersActivity : Activity() {
             })
             testRow.addView(prog, LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            testAllBtn.setOnClickListener {
-                // v1.3.16 item 56: Test all runs every listed model
-                // sequentially (battery-friendly), each row's chip painting as
-                // its answer lands. A dismissed popup does not stop the run -
-                // results accumulate in modelStatus for the next open.
-                // P1-60: the guard is hoisted to the activity (re-opening
-                // this popup no longer resets it and starts a second run) and
-                // the button doubles as Stop while a run is live.
-                if (testAllRunning || testAllRunningGlobal) {
-                    // Muse residual (item 60): the process-wide guard counts a
-                    // run started by an earlier activity instance too, and a
-                    // reopened popup labels the button Stop.
-                    testAllRunning = true
-                    testAllStop = true
-                    testAllBtn.text = "Stop"
-                    prog.text = "Stopping…"
-                    return@setOnClickListener
-                }
-                // Muse residual (item 60): a run over 30 models costs real
-                // quota — confirm before burning it.
-                fun startRun() {
-                    testAllRunning = true
-                    // Muse residual (item 60) r2: the process-wide flag gates
-                    // a run started by an EARLIER activity instance — without
-                    // it, a recreated popup could start a second concurrent
-                    // run and burn the quota twice.
-                    testAllRunningGlobal = true
-                    testAllStop = false
-                    testAllBtn.text = "Stop"
-                    val probe = tempProvider()
-                    val list = ArrayList(localModels)
-                    Thread {
+        /** batch-4 (item 60): the run body extracted so the >30 confirm and the
+         *  reopened-Stop path can both start it; the guard is process-wide. */
+        fun startTestAll(btn: android.widget.Button, prog: android.widget.TextView, list: List<String>) {
+            testAllRunning = true
+            testAllRunningGlobal = true
+            testAllStop = false
+            btn.text = "Stop"
+            val probe = tempProvider()
+            Thread {
                     var ready = 0; var failed = 0
                     var stopped = false
                     var uiPosted = false
@@ -828,20 +819,42 @@ class ProvidersActivity : Activity() {
                             testAllStop = false
                         }
                     }
-                    }.start()
-                }
-                if (localModels.size > 30) {
-                    android.app.AlertDialog.Builder(this)
-                        .setTitle("Test all " + localModels.size + " models?")
-                        .setMessage("A real probe runs against every listed model (" +
-                            localModels.size + ") and spends quota. Run it?")
-                        .setPositiveButton("Run") { _, _ -> startRun() }
-                        .setNegativeButton("Cancel", null)
-                        .show()
+                }.start()
+        }
+
+            testAllBtn.setOnClickListener {
+                // v1.3.16 item 56: Test all runs every listed model
+                // sequentially (battery-friendly), each row's chip painting as
+                // its answer lands. A dismissed popup does not stop the run -
+                // results accumulate in modelStatus for the next open.
+                // P1-60: the guard is hoisted to the activity (re-opening
+                // this popup no longer resets it and starts a second run) and
+                // the button doubles as Stop while a run is live.
+                if (!testAllCanStart(testAllRunning)) {
+                    // batch-4 (item 60): a popup reopened mid-run labels the
+                    // button Stop again instead of a stale "Test all".
+                    // r3: only the shared stop flag rises here — the local
+                    // running flag is owned by the instance that started the
+                    // run, and setting it from a recreated instance wedged
+                    // it true forever once the original cleared its own.
+                    onTestAllStopPressed()
+                    testAllBtn.text = "Stop"
+                    prog.text = "Stopping…"
                     return@setOnClickListener
                 }
-                startRun()
+                // batch-4 (item 60): a run over 30 models costs real quota —
+                // confirm before burning it.
+                if (localModels.size > 30) {
+                    Dialogs.confirm(this, "Test all",
+                        "This will probe " + localModels.size +
+                        " models, one request each. Continue?", "Test all") {
+                            startTestAll(testAllBtn, prog, localModels)
+                        }
+                    return@setOnClickListener
+                }
+                startTestAll(testAllBtn, prog, localModels)
             }
+
             val wrap = LinearLayout(this)
             wrap.orientation = LinearLayout.VERTICAL
             val slp = LinearLayout.LayoutParams(
@@ -1084,47 +1097,59 @@ class ProvidersActivity : Activity() {
 
     private fun doImport(found: List<Provider>) {
         Thread {
-        var added = 0
-        var skipped = 0
-        for (p in found) {
-            // P1-61: the match is on the NORMALIZED base URL (name only when
-            // the row carries no URL), and a hit merges the imported keys
-            // into that provider instead of adding a duplicate row.
-            val match: Provider? =
-                if (p.baseUrl.isNotBlank())
-                    Store.providers.firstOrNull {
-                        it.baseUrl.isNotBlank() && normUrl(it.baseUrl) == normUrl(p.baseUrl)
-                    }
-                else
-                    Store.providers.firstOrNull { it.name == p.name }
-            // Muse residual A17 r3 (Dec 15): keys from a DISABLED imported
-            // provider used to merge into an ENABLED existing one — an
-            // endpoint the user had switched off became auto-routable. A
-            // disabled import keeps its own (disabled) row instead of
-            // merging; the helper is suite-tested.
-            if (match != null && mergeRespectsDisabled(match.enabled, p.enabled)) {
-                var m = 0
-                synchronized(Store.providers) {
-                    for (i in p.keys.indices) {
-                        val k = p.keys[i]
-                        if (!match.keys.contains(k)) {
-                            // batch-4 (item 61): a re-imported (rotated) key
-                            // becomes the provider's PRIMARY — the dead old
-                            // key no longer stays first and burns rotation
-                            // tries. Labels stay index-aligned.
-                            match.keys.add(0, k)
-                            match.keyLabels.add(0, p.keyLabels.getOrNull(i))
-                            m++
+            var added = 0
+            var skipped = 0
+            // Muse regression (group-5): the scan of Store.providers used to
+            // run UNLOCKED between other threads' edits — the whole lookup
+            // + merge now runs under ONE synchronized(Store.providers) block.
+            synchronized(Store.providers) {
+                for (p in found) {
+                    // P1-61: the match is on the NORMALIZED base URL (name
+                    // only when the row carries no URL), and a hit merges the
+                    // imported keys into that provider instead of adding a
+                    // duplicate row.
+                    val match: Provider? =
+                        if (p.baseUrl.isNotBlank())
+                            Store.providers.firstOrNull {
+                                it.baseUrl.isNotBlank() && normUrl(it.baseUrl) == normUrl(p.baseUrl)
+                            }
+                        else
+                            Store.providers.firstOrNull { it.name == p.name }
+                    // Muse residual A17 r3 (Dec 15): keys from a DISABLED
+                    // imported provider used to merge into an ENABLED existing
+                    // one — an endpoint the user had switched off became
+                    // auto-routable. A disabled import keeps its own (disabled)
+                    // row instead of merging; the helper is suite-tested.
+                    if (match != null && mergeRespectsDisabled(match.enabled, p.enabled)) {
+                        var m = 0
+                        for (i in p.keys.indices) {
+                            val k = p.keys[i]
+                            if (!match.keys.contains(k)) {
+                                // batch-4 (item 61): a re-imported (rotated)
+                                // key becomes the provider's PRIMARY — the
+                                // dead old key no longer stays first and
+                                // burns rotation tries. Labels stay
+                                // index-aligned.
+                                // Muse regression (group-5): the per-key
+                                // usage counters ride the same shift —
+                                // keyUsed/keyDay gain a fresh 0 at index 0
+                                // too, or the new primary would inherit the
+                                // old key's quota burn.
+                                match.keys.add(0, k)
+                                match.keyLabels.add(0, p.keyLabels.getOrNull(i))
+                                match.keyUsed.add(0, 0)
+                                match.keyDay.add(0, "")
+                                m++
+                            }
                         }
+                        if (m > 0) match.syncKeyUsage()
+                        if (m > 0) added++ else skipped++
+                    } else {
+                        Store.providers.add(p)
+                        added++
                     }
-                    if (m > 0) match.syncKeyUsage()
                 }
-                if (m > 0) added++ else skipped++
-            } else {
-                synchronized(Store.providers) { Store.providers.add(p) }
-                added++
             }
-        }
             Store.save()
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
