@@ -332,6 +332,10 @@ object ChatClient {
 
     /** "messages[4] = role user, ARRAY content (…)" for a 400 that names an
      *  index; empty when the error names no index we can place. */
+    /** P1-31 test hook: the shape lines of the last historyJson call on
+     *  this thread. */
+    internal fun lastShapes(): List<String> = shapeTL.get()?.toList() ?: emptyList()
+
     internal fun shapeHint(pmsg: String): String {
         val m = Regex("messages\\[(\\d+)\\]").find(pmsg) ?: return ""
         val idx = m.groupValues[1].toIntOrNull() ?: return ""
@@ -342,13 +346,9 @@ object ChatClient {
         return "messages[" + idx + "] = " + s
     }
 
-    /** P1-31 test hook: the shape lines of the last historyJson call on
-     *  this thread. */
-    internal fun lastShapes(): List<String> = shapeTL.get()?.toList() ?: emptyList()
-
-    /** P1-31: what one attachment costs on the wire — file bytes x 4/3
-     *  ~ base64 chars, capped per attachment so one huge file cannot
-     *  dominate the estimate. */
+    /** P1-31: what one history message costs on the wire — its text plus its
+     *  attachments (file bytes x 4/3 ~ base64 chars, capped per attachment so
+     *  one huge file cannot dominate the estimate). */
     internal fun attWeight(a: Att): Long {
         var bytes = 0L
         try { bytes = java.io.File(a.path).length() } catch (e: Exception) {}
@@ -356,16 +356,9 @@ object ChatClient {
         return bytes.coerceAtMost(3_000_000L) * 4 / 3
     }
 
-    /** P1-31: what one history message costs on the wire — its text plus its
-     *  attachments. */
     internal fun historyWeight(m: Msg): Long {
         var w = m.content.length.toLong()
-        for (a in m.atts) {
-            var bytes = 0L
-            try { bytes = java.io.File(a.path).length() } catch (e: Exception) {}
-            if (bytes <= 0L) bytes = a.size
-            w += bytes.coerceAtMost(3_000_000L) * 4 / 3
-        }
+        for (a in m.atts) w += attWeight(a)
         return w
     }
 
@@ -469,8 +462,9 @@ object ChatClient {
                         " attachment(s), " + nImg + " image part(s))")
                 }
             } else if (m.content.isNotBlank()) {
-                arr.put(JSONObject().put("role", m.role).put("content", m.content))
-                shapes.add("role " + m.role + ", string content, " + m.content.length + " chars")
+                val ctext = cut[m] ?: m.content
+                arr.put(JSONObject().put("role", m.role).put("content", ctext))
+                shapes.add("role " + m.role + ", string content, " + ctext.length + " chars")
             }
         }
         if (tail != null) for (i in 0 until tail.length()) {
@@ -501,7 +495,8 @@ object ChatClient {
                    promptTools: Boolean = false, allowPages: Boolean = true,
                    deepThink: Boolean = false, onThinking: (String) -> Unit = {},
                    onToolCalls: ((JSONArray) -> Unit)? = null,
-                   watchdogMs: Long = 0L, timedOutFlag: AtomicBoolean? = null) {
+                   watchdogMs: Long = 0L, timedOutFlag: AtomicBoolean? = null,
+                   apiParams: JSONObject? = null) {
         // v1.4.2 combo watchdog: the "first response" is the first onDelta,
         // the first onThinking piece, or a tool call. Wrapping the callbacks
         // at the door catches every call site (SSE deltas, the plain-JSON
@@ -591,6 +586,10 @@ object ChatClient {
                 // models reject a non-default temperature with HTTP 400).
                 // DeepThink: skip temperature whenever the toggle is on.
                 ModelParams.apply(b, Store.params(p.id, model), responses, skipTemperature = deepThink)
+                // Muse residual C12: sampling params a LAN client sent on
+                // /v1/chat/completions or /v1/messages are applied last, so
+                // an explicit client ask overrides the per-model defaults.
+                ModelParams.applyApiParams(b, apiParams)
                 if (deepThink && !dropReasoning) {
                     if (responses) b.put("reasoning", JSONObject().put("effort", "medium").put("summary", "auto"))
                     else b.put("reasoning_effort", "medium")
@@ -883,6 +882,12 @@ object ChatClient {
                             if (sb.isBlank()) {
                                 val full = ResponsesApi.completedText(j)
                                 if (full.isNotEmpty()) { sb.append(full); onDelta2(full) }
+                                else if (type == "response.incomplete") {
+                                    val reason = j.optJSONObject("response")?.optJSONObject("incomplete_details")
+                                        ?.optString("reason").orEmpty()
+                                    terminalNote = "response incomplete" +
+                                        (if (reason.isNotEmpty()) ": " + reason else "")
+                                }
                             }
                             break@loop
                         }
@@ -1321,7 +1326,7 @@ object ChatClient {
                 val refusal = strOrEmpty(msg0, "refusal")
                 if (refusal.isNotEmpty()) throw HttpErr(200, refusal)
                 val content = contentText(msg0)
-                if (promptTools && content.isNotEmpty()) {
+                if (promptMode2 && content.isNotEmpty()) {
                     val call = ToolKit.parseCall(content)
                     if (call != null) return NSResult("", syntheticCalls(call.first, call.second), tokensOf(j))
                 }
@@ -1363,7 +1368,8 @@ object ChatClient {
                    deepThink: Boolean = false, onThinking: (String) -> Unit = {},
                    onToolCalls: ((JSONArray) -> Unit)? = null,
                    combo: Boolean = false,
-                   servedSink: ((String, String) -> Unit)? = null) {
+                   servedSink: ((String, String) -> Unit)? = null,
+                   apiParams: JSONObject? = null) {
         // v1.4.2: combo mode walks the user's favourite-combo chain IN COMBO
         // ORDER (no strategy reordering), and fallback happens regardless of
         // autoFailover — fallback is the point of the combo. A model outside
@@ -1399,9 +1405,6 @@ object ChatClient {
             if (flag.stop.get()) { onDone("", -1); return }
             val cand = cands[idx]
             if (Router.isCool(cand) || Router.isDead(cand)) { idx++; continue }
-            // v1.4.2: per-candidate watchdog flag — set when the 10 s combo
-            // watchdog fires (no first response yet), read by the classifier.
-            val timedOut = AtomicBoolean(false)
             val candId = cand.p.name + " / " + cand.model
             if (firstTried.isEmpty()) firstTried = candId
             // v1.2.0: rotate through this provider's keys before the candidate
@@ -1439,6 +1442,7 @@ object ChatClient {
                 errPair = null
                 streamChat(cand.p, cand.model, system, history, flag, onDelta = onDelta,
                     apiKey = keyStr,
+                    apiParams = apiParams,
                     watchdogMs = comboWatchdogMs(ResponsesApi.uses(cand.p), combo),
                     timedOutFlag = timedOut,
                     tools = tools, tail = tail, promptTools = promptTools, allowPages = allowPages,
@@ -1615,7 +1619,8 @@ object ChatClient {
      *  latchTimeoutMs defaults to the production 150 s; the JVM suite
      *  injects a short value to drive the timeout path. */
     fun complete(primary: Provider, model: String, system: String,
-                 history: List<Msg>, latchTimeoutMs: Long = 150_000L): Pair<String, String> {
+                 history: List<Msg>, latchTimeoutMs: Long = 150_000L,
+                 apiParams: JSONObject? = null): Pair<String, String> {
         val flag = StopFlag()
         // P1-29: the streaming worker appends while the caller may already be
         // snapshotting — every read and write of the buffer goes through one
@@ -1627,6 +1632,7 @@ object ChatClient {
         val worker = Thread {
             try {
                 streamAuto(primary, model, Store.settings.autoFailover, system, history, flag,
+                    apiParams = apiParams,
                     onDelta = { synchronized(sbLock) { sb.append(it) } },
                     onSwitch = {},
                     onDone = { full, _ ->
@@ -1755,11 +1761,11 @@ object ChatClient {
         val keyOverride = if (keyIdx in 0 until p.keys.size) p.keys[keyIdx] else null
         // P2-3: Test-all probes get a hard 15 s call timeout — a hanging
         // endpoint used to block a probe slot for the full 60 s default.
-        val call = http().newCall(
+        val call = apiHttp.newCall(
             req(p, if (responses) "/responses" else "/chat/completions", "application/json",
                 body.toString().toByteArray(Charsets.UTF_8), keyOverride))
         call.timeout().timeout(PROBE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
-        val r = call.execute()
+        val r = execFollow(apiHttp, call, PROBE_TIMEOUT_MS)
         r.use { resp ->
             val code = resp.code
             if (code == 429) return TestResult(true, "rate limited — the key works")
@@ -1789,9 +1795,9 @@ object ChatClient {
     /** GET /models. An empty list never wipes the stored one (throws instead). */
     fun fetchModels(p: Provider): List<String> {
         TraceLog.log("net", "fetchModels start provider=" + p.name)
-        val call = http().newCall(req(p, "/models", "application/json", null))
+        val call = apiHttp.newCall(req(p, "/models", "application/json", null))
         call.timeout().timeout(30000, TimeUnit.MILLISECONDS)
-        val r = call.execute()
+        val r = execFollow(apiHttp, call, 30000L)
         r.use { resp ->
             val code = resp.code
             if (code != 200) {
