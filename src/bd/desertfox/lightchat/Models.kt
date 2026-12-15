@@ -430,6 +430,20 @@ class Stats(var attempts: Int = 0, var successes: Int = 0, var tokens: Int = 0,
         if (a == attempts && s == successes) return this
         return Stats(a, s, tokens, latMs)
     }
+    // C22: these counters are written from several threads (the chat UI's
+    // network worker, LAN server threads) — plain increments used to lose
+    // updates when two streams raced. Every mutation goes through these
+    // synchronized helpers; reads stay plain (a scoring snapshot).
+    /** One upstream attempt ran (outcome still unknown). */
+    @Synchronized fun addAttempt() { attempts++; touch() }
+    /** One attempt completed successfully. tokensEst 0 = no token figure (a
+     *  tool round); lat 0 = leave the rolling latency alone. */
+    @Synchronized fun addSuccess(tokensEst: Int, lat: Long) {
+        successes++
+        if (tokensEst > 0) tokens += tokensEst
+        if (lat > 0L) latMs = if (latMs == 0L) lat else (latMs + lat) / 2
+        touch()
+    }
     fun toJson(): JSONObject = JSONObject().put("a", attempts).put("s", successes)
         .put("t", tokens).put("l", latMs).put("w", lastTouched)
     companion object {
