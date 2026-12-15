@@ -96,10 +96,20 @@ object Backup {
             .put("config", cfg)
             .put("chats", chats)
         var attSkipped = 0
+        var attMissing = 0
+        var attHostile = 0
         try {
-            val (atts, skipped) = collectAtts(chats, Attachments.dir(ctx))
+            val det = ArrayList<String>()
+            val (atts, skipped) = collectAtts(chats, Attachments.dir(ctx), detail = det)
             if (atts.length() > 0) body.put("atts", atts)
             attSkipped = skipped
+            attMissing = det.count { it.startsWith("skip missing on export") }
+            attHostile = det.count { it.startsWith("skip hostile path") }
+            var logged = 0
+            for (d in det) {
+                if (logged < 10) { TraceLog.log("backup", d); logged++ }
+            }
+            if (det.size > 10) TraceLog.log("backup", "... and " + (det.size - 10) + " more attachment skips")
         } catch (e: Exception) {
             TraceLog.log("backup", "attachment collect failed: " + e.javaClass.simpleName)
         }
@@ -119,9 +129,14 @@ object Backup {
         // Export-side warning (same follow-up): the user must know which
         // attachment refs a restore will NOT be able to serve.
         if (attSkipped > 0) {
-            val sk = "WARNING: " + attSkipped + " attachment file(s) were left out of the backup " +
-                "(the file budget is " + (ATT_BACKUP_BUDGET / (1024 * 1024)) +
-                " MB) — those refs will restore without their files"
+            val parts = ArrayList<String>()
+            if (attMissing > 0) parts.add(attMissing.toString() + " missing on this device")
+            if (attHostile > 0) parts.add(attHostile.toString() + " with an unusable path")
+            val overN = attSkipped - attMissing - attHostile
+            if (overN > 0) parts.add(overN.toString() + " over the " +
+                (ATT_BACKUP_BUDGET / (1024 * 1024)) + " MB file budget")
+            val sk = "WARNING: " + attSkipped + " attachment file(s) were left out of the backup (" +
+                parts.joinToString(", ") + ") — those refs will restore without their files"
             lastExportWarning = if (lastExportWarning == null) sk else lastExportWarning + "; " + sk
             Store.log("backup export: " + sk)
             TraceLog.log("backup", sk)
@@ -140,7 +155,8 @@ object Backup {
      *  bare generated filename; anything carrying a separator never came
      *  from this app and is skipped, never resolved. */
     internal fun collectAtts(chats: JSONArray, home: File,
-                             budget: Long = ATT_BACKUP_BUDGET): Pair<JSONArray, Int> {
+                             budget: Long = ATT_BACKUP_BUDGET,
+                             detail: MutableList<String>? = null): Pair<JSONArray, Int> {
         val paths = LinkedHashSet<String>()
         for (ci in 0 until chats.length()) {
             val conv = chats.optJSONObject(ci) ?: continue
@@ -152,48 +168,114 @@ object Backup {
                     val a = atts.optJSONObject(ai) ?: continue
                     val p = a.optString("path")
                     if (p.isNotEmpty()) paths.add(p)
+                    // C5: scanned-PDF page images are separate files the
+                    // chats JSON also references ("pages") — they ride in
+                    // the backup too, or a restore would keep the PDF but
+                    // lose its page renders.
+                    val pages = a.optJSONArray("pages")
+                    if (pages != null) for (pi in 0 until pages.length()) {
+                        val pp = pages.optString(pi)
+                        if (pp.isNotEmpty()) paths.add(pp)
+                    }
                 }
             }
         }
         val out = JSONArray()
         var used = 0L
-        var skipped = 0
+        var missing = 0
+        var hostile = 0
+        var over = 0
         for (p in paths) {
-            if (p.contains('/') || p.contains('\\') || p.contains("..")) { skipped++; continue }
+            if (p.contains('/') || p.contains('\\') || p.contains("..")) {
+                hostile++
+                detail?.add("skip hostile path: " + p)
+                continue
+            }
             val f = File(home, p)
-            if (!f.exists()) continue  // absent here — the restore-side prune reports refs like these
-            if (used + f.length() > budget) { skipped++; continue }
+            if (!f.exists()) {
+                // C5: no silent skip — a missing file is COUNTED and named,
+                // so the export warning can say what a restore will miss.
+                missing++
+                detail?.add("skip missing on export: " + p)
+                continue
+            }
+            if (used + f.length() > budget) {
+                over++
+                detail?.add("skip over budget: " + p)
+                continue
+            }
             used += f.length()
-            out.put(JSONObject().put("p", p).put("b",
-                java.util.Base64.getEncoder().encodeToString(f.readBytes())))
+            // C5: chunked encode — the old readBytes()+encodeToString()
+            // held the raw bytes AND the whole base64 string in memory at
+            // once (an 8 MB file peaked at ~19 MB); chunked encoding holds
+            // only the output string.
+            val sb = StringBuilder((f.length() * 4 / 3 + 8).toInt().coerceAtLeast(16))
+            val enc = java.util.Base64.getEncoder()
+            val buf = ByteArray(9216)  // multiple of 3 — no padding mid-stream
+            java.io.FileInputStream(f).use { ins ->
+                while (true) {
+                    val n = ins.readNBytes(buf, 0, buf.size)
+                    if (n <= 0) break
+                    if (n == buf.size) sb.append(String(enc.encode(buf), Charsets.ISO_8859_1))
+                    else { sb.append(String(enc.encode(buf.copyOf(n)), Charsets.ISO_8859_1)); break }
+                }
+            }
+            out.put(JSONObject().put("p", p).put("b", sb.toString()))
         }
-        return out to skipped
+        return out to (missing + hostile + over)
     }
+
+    /** Own restore-side budget: a backup file can come from anywhere, so
+     *  the restore never decodes more RAW attachment bytes than an export
+     *  would have carried (Muse regression, group-5 — the restore used to
+     *  decode every payload into memory with no cap at all). */
+    internal const val ATT_RESTORE_BUDGET = 8L * 1024 * 1024
 
     /** Testable core of the attachment restore: writes the backup's
      *  attachment FILES into `home` before the prune pass — tmp+rename,
-     *  existing files left untouched, hostile paths skipped. Returns how
-     *  many files were written. */
-    internal fun restoreAttFiles(j: JSONObject, home: File): Int {
-        val atts = j.optJSONArray("atts") ?: return 0
+     *  existing files left untouched, hostile paths skipped, and every
+     *  entry that cannot be taken (over budget, corrupt base64, failed
+     *  write) COUNTED as skipped instead of silently dropped (Muse
+     *  regression, group-5). Returns (written, skipped). */
+    internal fun restoreAttFiles(j: JSONObject, home: File,
+                                 budget: Long = ATT_RESTORE_BUDGET,
+                                 detail: MutableList<String>? = null): Pair<Int, Int> {
+        val atts = j.optJSONArray("atts") ?: return 0 to 0
         var n = 0
+        var skipped = 0
+        var used = 0L
         home.mkdirs()
         for (i in 0 until atts.length()) {
             val a = atts.optJSONObject(i) ?: continue
             val p = a.optString("p")
             val b = a.optString("b")
             if (p.isEmpty() || b.isEmpty()) continue
-            if (p.contains('/') || p.contains('\\') || p.contains("..")) continue
+            if (p.contains('/') || p.contains('\\') || p.contains("..")) {
+                skipped++; detail?.add("restore skip hostile path: " + p); continue
+            }
             val target = File(home, p)
-            if (target.exists()) continue
-            val bytes = try { java.util.Base64.getDecoder().decode(b) } catch (e: Exception) { continue }
+            // exact raw size straight from the base64 length + padding,
+            // WITHOUT decoding anything
+            val pad = if (b.endsWith("==")) 2 else if (b.endsWith("=")) 1 else 0
+            val rawLen = (b.length / 4 * 3 - pad).toLong()
+            if (target.exists() && target.length() == rawLen) continue
+            // C5: a same-named local file of a DIFFERENT size is stale (a
+            // previous partial restore or a truncated write) — the backup's
+            // bytes replace it instead of silently keeping the stale file.
+            // base64 inflates 4/3; a payload larger than the whole budget
+            // cannot fit — skipped WITHOUT decoding it into memory.
+            val rawEst = b.length.toLong() * 3L / 4L
+            if (used + rawEst > budget) { skipped++; detail?.add("restore skip over budget: " + p); continue }
+            val bytes = try { java.util.Base64.getDecoder().decode(b) } catch (e: Exception) { skipped++; detail?.add("restore skip corrupt base64: " + p); continue }
+            used += bytes.size
             val tmp = File(home, p + ".rest")
             try {
                 java.io.FileOutputStream(tmp).use { it.write(bytes); it.fd.sync() }
-                if (tmp.renameTo(target)) n++ else tmp.delete()
-            } catch (e: Exception) { tmp.delete() }
+                if (tmp.renameTo(target)) n++
+                else { tmp.delete(); skipped++; detail?.add("restore rename failed: " + p) }
+            } catch (e: Exception) { tmp.delete(); skipped++; detail?.add("restore write failed: " + p) }
         }
-        return n
+        return n to skipped
     }
 
     /** P2-A: drop attachment refs whose backing file does not exist under
@@ -205,6 +287,16 @@ object Backup {
             val before = m.atts.size
             m.atts.removeAll { !File(home, it.path).exists() }
             dropped += before - m.atts.size
+            // C5: page-image refs of a kept attachment whose render files
+            // are gone are stale — pagesFor() re-renders on demand, so the
+            // dead names must not survive a restore.
+            for (a in m.atts) {
+                val pb = a.pagePaths.size
+                if (pb > 0) {
+                    a.pagePaths.removeAll { !File(home, it).exists() }
+                    dropped += pb - a.pagePaths.size
+                }
+            }
         }
         return dropped
     }
@@ -424,10 +516,18 @@ object Backup {
         // atts section and restore exactly as before.
         var attNote = ""
         try {
-            val wrote = restoreAttFiles(j, Attachments.dir(ctx))
+            val (wrote, attSkipped) = restoreAttFiles(j, Attachments.dir(ctx))
             if (wrote > 0) {
                 attNote = " — " + wrote + " attachment file(s) restored"
                 Store.log("backup restore: wrote " + wrote + " attachment file(s) from the backup")
+            }
+            // Muse regression (group-5): entries the restore could not take
+            // are user-visible, not silent — the summary names them, and the
+            // prune pass below reports the refs they left without a file.
+            if (attSkipped > 0) {
+                attNote += (if (attNote.isEmpty()) " — " else ", ") + attSkipped +
+                    " backup attachment file(s) not restorable (over budget, corrupt or hostile)"
+                Store.log("backup restore: " + attSkipped + " attachment file(s) skipped")
             }
         } catch (e: Exception) {
             TraceLog.log("backup", "attachment restore failed: " + e.javaClass.simpleName)
@@ -508,7 +608,25 @@ object Backup {
         // ciphertext on the first save.
         customHeaderWalk(cfg) { v, owner -> dec(v, owner, broken) }
         clientKeyWalk(cfg) { v, owner -> dec(v, owner, broken) }
+        // P2 fork-only: the MCP auth header is exported decrypted too, so a
+        // cross-device restore re-encrypts it for the new device instead of
+        // carrying this device's ciphertext as foreign.
+        mcpHeaderWalk(cfg) { v, owner -> dec(v, owner, broken) }
         return broken
+    }
+
+    /** P2 fork-only: walks settings.mcpServers[] and applies `op` to each
+     *  server's encrypted auth header, named after the server. Shared by the
+     *  export-decrypt and import-rekey walks so neither can drift again
+     *  (the old import walk read cfg.mcpServers and never fired). */
+    private inline fun mcpHeaderWalk(cfg: JSONObject, op: (String, String) -> String) {
+        val ms = cfg.optJSONObject("settings")?.optJSONArray("mcpServers") ?: return
+        for (i in 0 until ms.length()) {
+            val mo = ms.optJSONObject(i) ?: continue
+            val owner = "MCP server " + mo.optString("name").ifBlank { (i + 1).toString() }
+            val v = mo.optString("headerValue")
+            if (v.isNotEmpty()) mo.put("headerValue", op(v, owner))
+        }
     }
 
     /** P1-5: walks settings.clientKeys[] and applies `op` to each entry's
@@ -562,7 +680,7 @@ object Backup {
      *  (new portable exports) are re-encrypted before they touch disk, so
      *  config.json never holds plaintext keys; "enc1:" values that fail to
      *  decrypt on this device become empty and the owner is reported. */
-    private fun prepareConfig(cfg: JSONObject, broken: MutableList<String>) {
+    internal fun prepareConfig(cfg: JSONObject, broken: MutableList<String>) {
         val provs = cfg.optJSONArray("providers")
         if (provs != null) for (i in 0 until provs.length()) {
             val po = provs.optJSONObject(i) ?: continue
@@ -588,6 +706,11 @@ object Backup {
         // P1-5: client keys re-encrypted on import too.
         customHeaderWalk(cfg) { v, owner -> rekey(v, owner, broken) }
         clientKeyWalk(cfg) { v, owner -> rekey(v, owner, broken) }
+        // P2 fork-only: an MCP server's auth header is a KeyVault-encrypted
+        // field like every other key — on import it is re-encrypted for THIS
+        // device, and a ciphertext another device's key cannot open joins the
+        // broken list instead of silently vanishing on the first save.
+        mcpHeaderWalk(cfg) { v, owner -> rekey(v, owner, broken) }
     }
 
     private fun rekey(v: String, owner: String, broken: MutableList<String>): String {
