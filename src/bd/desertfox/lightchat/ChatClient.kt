@@ -865,10 +865,23 @@ object ChatClient {
         // v1.3.12 §10.5: the analytics event log records the candidate the
         // LAST key attempt was made on (a key rotation overwrites these).
         var evtTs = 0L; var evtModel = ""; var evtPid = ""
+        // Bug-fix round Dec 16 (runtime report): the walk's end message must
+        // say WHY every candidate was skipped, not one generic quota line.
+        // skipCool/skipDead count candidates skipped before an attempt,
+        // skipNoKey counts candidates whose every key was parked/exhausted/
+        // blank, and lastFail carries the last REAL provider error so the
+        // final message can name it.
+        var skipCool = 0; var skipDead = 0; var skipNoKey = 0
+        var lastFail: String? = null
+        var lastFailCand = ""
         while (idx < cands.size) {
             if (flag.stop.get()) { onDone("", -1); return }
             val cand = cands[idx]
-            if (Router.isCool(cand) || Router.isDead(cand)) { idx++; continue }
+            if (Router.isCool(cand) || Router.isDead(cand)) {
+                if (Router.isCool(cand)) skipCool++ else skipDead++
+                idx++
+                continue
+            }
             // v1.4.2: per-candidate watchdog flag — set when the 10 s combo
             // watchdog fires (no first response yet), read by the classifier.
             val timedOut = AtomicBoolean(false)
@@ -896,6 +909,15 @@ object ChatClient {
             while (true) {
                 if (flag.stop.get()) { onDone("", -1); return }
                 val kIdx = if (cand.p.keys.isEmpty()) 0 else Router.pickKey(cand.p)
+                if (kIdx < 0) {
+                    // Bug-fix round Dec 16: every key of this provider is
+                    // parked, exhausted or blank — a blank slot must never be
+                    // picked and a junk "x" key must never be sent. Skip to
+                    // the next candidate with a clear reason.
+                    skipNoKey++
+                    Store.log("failover: " + candId + " has no usable key — moving on")
+                    break
+                }
                 if (kIdx in triedKeys) break
                 triedKeys.add(kIdx)
                 usedKeyIdx = kIdx
@@ -931,6 +953,8 @@ object ChatClient {
                             // short park (the model was slow, not broken), never
                             // the 90 s busy cooldown, and never as a user stop.
                             Router.coolSlow(cand, COMBO_SLOW_COOL_MS)
+                            lastFail = msg
+                            lastFailCand = candId
                             Store.log("combo: " + cand.p.name + " / " + cand.model +
                                 " no first response in " + (COMBO_FIRST_RESPONSE_MS / 1000) + "s — moving on")
                             outcome = "next"
@@ -943,6 +967,8 @@ object ChatClient {
                                     (if (lbl.isNullOrBlank()) "" else " (" + lbl + ")")
                             }
                             Router.cool(cand, msg, kIdx)
+                            lastFail = msg
+                            lastFailCand = candId
                             Store.log("failover: cooling " + cand.p.name + " / " + cand.model +
                                 (if (cand.p.keys.size > 1) " key " + (kIdx + 1) else "") +
                                 " (" + msg + ")")
@@ -1021,9 +1047,8 @@ object ChatClient {
         if (parked != null)
             onError(parked + ": the API key is missing or invalid — add the correct key in Providers", "")
         else
-            onError(if (combo)
-                "Favourite combo: every entry failed or was unavailable — edit the combo in Routing"
-            else "every provider is busy or out of free quota — add more keys or wait for the limits to reset", "")
+            onError(Router.finalRunError(combo, cands.size, skipCool, skipDead, skipNoKey,
+                lastFail, lastFailCand), "")
     }
 
     /** v0.9.0: blocking full-reply call for the LAN server. Routes through the

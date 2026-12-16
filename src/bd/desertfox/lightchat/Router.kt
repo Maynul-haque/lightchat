@@ -40,25 +40,56 @@ object Router {
 
     fun resetDay() {
         val today = todayUTC()
-        for (p in Store.providers) if (p.dailyDay != today) {
-            p.dailyDay = today
-            p.dailyUsed = 0
-            // v1.2.0: per-key counters reset with the day too.
-            for (i in p.keyDay.indices) p.keyDay[i] = today
-            for (i in p.keyUsed.indices) p.keyUsed[i] = 0
+        for (p in Store.providers) {
+            p.syncKeyUsage()
+            val rolled = p.dailyDay != today
+            // Bug-fix round Dec 16 (runtime report): the provider counter and
+            // the per-key counters could DESYNC — a migrated config, a missed
+            // day roll or an oversized counter left keyUsed[] pinned to a
+            // stale day, and keyQuotaLeft() then blocked every key for the
+            // rest of the day ("no quota" for a provider that had done
+            // nothing). Each counter now rolls on its OWN day, and negative
+            // or oversized counters normalise back to sane values.
+            if (rolled) {
+                p.dailyDay = today
+                p.dailyUsed = 0
+            } else if (p.dailyUsed < 0 || p.dailyUsed > 1_000_000) {
+                p.dailyUsed = 0
+            }
+            for (i in p.keyDay.indices) {
+                if (p.keyDay[i] != today) {
+                    p.keyDay[i] = today
+                    if (i < p.keyUsed.size) p.keyUsed[i] = 0
+                }
+            }
+            for (i in p.keyUsed.indices) {
+                if (p.keyUsed[i] < 0 || p.keyUsed[i] > 1_000_000) p.keyUsed[i] = 0
+            }
         }
     }
 
     /** v1.2.0: per-key quota — key i still has room under the daily limit. */
     fun keyQuotaLeft(p: Provider, idx: Int): Boolean {
         if (p.dailyLimit <= 0) return true
-        return (p.keyUsed.getOrNull(idx) ?: 0) < p.dailyLimit
+        // Bug-fix round Dec 16: a key whose counter is missing (index past
+        // the array) or pinned to a stale day reads as USED 0, never as
+        // exhausted — a stale day must never block a key until its counter
+        // rolls over.
+        if (idx < 0 || idx >= p.keyUsed.size) return true
+        if (idx >= p.keyDay.size || p.keyDay[idx] != todayUTC()) return true
+        return p.keyUsed[idx] < p.dailyLimit
     }
 
-    /** True when at least one key still has quota — per-key limits stack. */
+    /** True when at least one key still has quota — per-key limits stack.
+     *  Bug-fix round Dec 16: blank key slots never count as capacity (their
+     *  used count is 0, but they cannot serve a request), so a provider
+     *  whose real keys are exhausted no longer reads as available. */
     private fun anyQuota(p: Provider): Boolean {
         if (p.dailyLimit <= 0) return true
-        for (i in p.keys.indices) if (keyQuotaLeft(p, i)) return true
+        for (i in p.keys.indices) {
+            if (p.keys[i].isBlank()) continue
+            if (keyQuotaLeft(p, i)) return true
+        }
         return false
     }
 
@@ -257,9 +288,11 @@ object Router {
     @Volatile var rng: java.util.Random = java.util.Random()
 
     /** v1.2.0: the key index for this attempt — the cursor walks the key
-     *  list, skipping cooled and quota-exhausted keys. When every key is
-     *  parked it returns the cursor slot anyway; the attempt fails and the
-     *  candidate moves on. */
+     *  list, skipping cooled, quota-exhausted and BLANK keys (a blank slot
+     *  used to be picked and the request went out with a junk key).
+     *  Bug-fix round Dec 16: returns -1 when every key is parked, exhausted
+     *  or blank; the caller then skips the candidate with a clear reason
+     *  instead of burning an attempt on a guaranteed auth failure. */
     fun pickKey(p: Provider): Int {
         val n = p.keys.size
         if (n == 0) return 0
@@ -267,12 +300,13 @@ object Router {
         val now = System.currentTimeMillis()
         for (off in 0 until n) {
             val i = (start + off) % n
+            if (p.keys[i].isBlank()) continue
             if ((keyCool[p.id + "|" + i] ?: 0L) > now) continue
             if (!keyQuotaLeft(p, i)) continue
             keyCursor[p.id] = i
             return i
         }
-        return start
+        return -1
     }
 
     /** v1.2.0: true when some key of p is neither cooled nor out of quota —
@@ -281,6 +315,7 @@ object Router {
     fun keyAvailable(p: Provider): Boolean {
         val now = System.currentTimeMillis()
         for (i in p.keys.indices) {
+            if (p.keys[i].isBlank()) continue
             if ((keyCool[p.id + "|" + i] ?: 0L) > now) continue
             if (!keyQuotaLeft(p, i)) continue
             return true
@@ -405,5 +440,32 @@ object Router {
         providerCool.clear()
         keyCool.clear()
         keyCursor.clear()
+    }
+
+    /** Bug-fix round Dec 16 (runtime report): the walk used to end with one
+     *  generic "every provider is busy or out of free quota" line no matter
+     *  WHY every candidate was skipped — a cooldown, a dead model, no usable
+     *  key or a concrete provider error all read the same. The walk now
+     *  tallies skip reasons and the last real failure; this pure helper
+     *  turns them into a specific message. Pure, so the JVM tests pin it. */
+    fun finalRunError(combo: Boolean, total: Int, cooled: Int, dead: Int,
+                      noKey: Int, lastFail: String?, lastFailCand: String): String {
+        val reasons = ArrayList<String>()
+        if (cooled > 0) reasons.add(cooled.toString() + " cooling down")
+        if (dead > 0) reasons.add(dead.toString() + " dead models")
+        if (noKey > 0) reasons.add(noKey.toString() + " without a usable key")
+        val head = when {
+            combo -> "Favourite combo: no entry could serve this message"
+            total <= 1 -> "The selected model could not serve this message"
+            else -> "Auto: every candidate failed (" + total + " tried)"
+        }
+        var s = head
+        if (reasons.isNotEmpty()) s += " — " + reasons.joinToString(", ")
+        if (!lastFail.isNullOrBlank())
+            s += ". Last error — " + lastFailCand + ": " + lastFail
+        else
+            s += if (combo) ". Wait a moment or edit the combo in Routing."
+                 else ". Wait a moment or pick another model."
+        return s
     }
 }
