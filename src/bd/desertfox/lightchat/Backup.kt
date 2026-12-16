@@ -166,6 +166,7 @@ object Backup {
         var attSkipped = 0
         var attMissing = 0
         var attHostile = 0
+        var attUnreadable = 0
         try {
             val det = ArrayList<String>()
             val (atts, skipped) = collectAtts(chats, Attachments.dir(ctx), detail = det)
@@ -173,6 +174,7 @@ object Backup {
             attSkipped = skipped
             attMissing = det.count { it.startsWith("skip missing on export") }
             attHostile = det.count { it.startsWith("skip hostile path") }
+            attUnreadable = det.count { it.startsWith("skip unreadable") }
             var logged = 0
             for (d in det) {
                 if (logged < 10) { TraceLog.log("backup", d); logged++ }
@@ -207,7 +209,10 @@ object Backup {
             val parts = ArrayList<String>()
             if (attMissing > 0) parts.add(attMissing.toString() + " missing on this device")
             if (attHostile > 0) parts.add(attHostile.toString() + " with an unusable path")
-            val overN = attSkipped - attMissing - attHostile
+            // C5 r4 (owner residue): an unreadable skip used to be counted
+            // into the "over the budget" bucket — the warning then blamed
+            // the budget for a file that could not be READ.
+            val overN = overBudgetSkips(attSkipped, attMissing, attHostile, attUnreadable)
             if (overN > 0) parts.add(overN.toString() + " over the " +
                 (ATT_BACKUP_BUDGET / (1024 * 1024)) + " MB file budget")
             val sk = "WARNING: " + attSkipped + " attachment file(s) were left out of the backup (" +
@@ -222,6 +227,13 @@ object Backup {
     /** File budget for the attachment payloads carried inside one backup:
      *  raw file bytes; base64 inflates them 4/3 inside the JSON. */
     internal const val ATT_BACKUP_BUDGET = 8L * 1024 * 1024
+
+    /** C5 r4: the export warning's "over the budget" bucket — skips that
+     *  are neither missing, hostile-path, nor unreadable. Pure so the JVM
+     *  suite pins the label math (an unreadable skip used to be mislabelled
+     *  "over budget"). */
+    internal fun overBudgetSkips(skipped: Int, missing: Int, hostile: Int, unreadable: Int): Int =
+        skipped - missing - hostile - unreadable
 
     /** Testable core of the attachment export: every unique attachment path
      *  the chats JSON references, whose file exists under `home`, base64-
@@ -283,16 +295,13 @@ object Backup {
             // at the path, no permission) is a named skip and the rest of
             // the backup keeps going — a silent collect failure hid
             // everything that came after it.
-            if (!f.isFile) {
-                // C5 r3 (owner residue, Dec 15): the unreadable file's size
-                // was already charged against the budget above — leaving it
-                // charged mislabelled later files as "skip over budget" when
-                // the real problem was the one unreadable file.
-                used -= f.length()
-                unreadable++
-                detail?.add("skip unreadable: " + p)
-                continue
-            }
+            // C5 r4 (owner residue, Dec 16): the old !isFile early-out
+            // "refunded" a size that was never charged (the charge happens
+            // after this point) and drove `used` NEGATIVE, letting files
+            // past the budget slip into the backup. A directory at the path
+            // now flows on like every other file: charged, the read fails,
+            // and the catch below refunds the charge and counts the skip —
+            // the same shape the fork already ran.
             if (used + f.length() > budget) {
                 over++
                 detail?.add("skip over budget: " + p)
@@ -329,6 +338,11 @@ object Backup {
                 // the WHOLE atts section and nothing told the user. The
                 // unreadable file is a counted, named skip, like the
                 // missing/hostile/over buckets. (Fork already had this.)
+                // C5 r4 (owner residue, Dec 16): the size WAS charged against
+                // the budget above (the charge precedes the read) — leaving
+                // it charged mislabelled the files after it "skip over
+                // budget" when the real problem was the one unreadable file.
+                used -= f.length()
                 unreadable++
                 detail?.add("skip unreadable: " + p)
                 continue
@@ -359,7 +373,15 @@ object Backup {
         var used = 0L
         home.mkdirs()
         for (i in 0 until atts.length()) {
-            val a = atts.optJSONObject(i) ?: continue
+            // C5 r4 (owner residue): a non-object entry (a string, a number)
+            // used to `continue` silently — uncounted, invisible in the
+            // restore summary. It is a counted, named skip like the rest.
+            val a = atts.optJSONObject(i)
+            if (a == null) {
+                skipped++
+                detail?.add("restore skip non-object entry: #" + i)
+                continue
+            }
             val p = a.optString("p")
             val b = a.optString("b")
             if (p.isEmpty() || b.isEmpty()) {
@@ -397,17 +419,27 @@ object Backup {
                     // C5 r3: renameTo fails across filesystems (tmp and home
                     // on different mounts) — fall back to a stream copy
                     // before calling the entry skipped.
+                    // C5 r4 (owner residue): the copy used to write the
+                    // target directly and, on failure, DELETE it — a file
+                    // the device already had was destroyed by a restore that
+                    // never landed. The copy now goes to a second tmp and
+                    // only a complete file ever replaces the target; a
+                    // failure deletes the tmps and leaves the target alone.
+                    val tmp2 = File(home, p + ".rest2")
                     try {
                         java.io.FileInputStream(tmp).use { ins ->
-                            java.io.FileOutputStream(target).use { out -> ins.copyTo(out) }
+                            java.io.FileOutputStream(tmp2).use { out -> ins.copyTo(out) }
                         }
-                        tmp.delete()
-                        n++
+                        if (tmp2.renameTo(target)) n++ else {
+                            skipped++
+                            detail?.add("restore rename+copy failed: " + p)
+                        }
                     } catch (ce: Exception) {
-                        tmp.delete()
-                        try { target.delete() } catch (de: Exception) {}
                         skipped++
                         detail?.add("restore rename+copy failed: " + p)
+                    } finally {
+                        tmp2.delete()
+                        tmp.delete()
                     }
                 }
             } catch (e: Exception) { tmp.delete(); skipped++; detail?.add("restore write failed: " + p) }
