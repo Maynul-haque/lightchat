@@ -395,7 +395,13 @@ class Conversation(
         val a = JSONArray()
         // P1-7: blank assistant placeholders (streaming that never produced
         // text, or a stream interrupted before any text) are never persisted.
-        for (m in messages) if (m.role == "user" || m.role == "assistant") {
+        // Main note persistence (Muse, Dec 16; fork P1 parity): search,
+        // tool and switch notes are Msg("note") rows — the old filter
+        // dropped them, so they vanished from history on restart while the
+        // reply they belong to survived. Notes persist now; historyJson
+        // and compaction still send user/assistant only, so a persisted
+        // note never reaches the model.
+        for (m in messages) if (m.role == "user" || m.role == "assistant" || m.role == "note") {
             // P1-47: a blank assistant row that still carries thinking,
             // sources or attachments IS data — only a fully empty placeholder
             // is skipped (a thinking-only partial used to vanish on save).

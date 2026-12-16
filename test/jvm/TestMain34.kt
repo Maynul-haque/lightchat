@@ -21,6 +21,7 @@ fun main() {
     c.compThrough = 5
     c.compRetryAt = 999L
     c.lastServedModel = "prov/model"
+    c.lastServedKey = "pid|mid"
 
     val snap = Store.snapshotConversation(c)
     val round = Conversation.from(snap.toJson())
@@ -37,6 +38,7 @@ fun main() {
     ck("compThrough", round.compThrough == 5)
     ck("compRetryAt (was dropped in v1.4.6)", round.compRetryAt == 999L)
     ck("lastServedModel (was dropped in v1.4.6)", round.lastServedModel == "prov/model")
+    ck("lastServedKey (recheck P2: snapshot dropped it)", round.lastServedKey == "pid|mid")
     ck("two messages", round.messages.size == 2)
 
     val ru = round.messages[0]
@@ -69,6 +71,25 @@ fun main() {
     val big = (1..5000).joinToString(" ") { "**a**" }
     ck("docx: 5000 bold segments export, no crash", DocxWriter.build("t\n$big").isNotEmpty())
     ck("docx: normal doc unchanged", DocxWriter.build("# T\nhello **b** world").isNotEmpty())
+
+    // Main note persistence (Muse, Dec 16): search/tool/switch Msg("note")
+    // rows must survive snapshot -> toJson -> from (restart), in place;
+    // error rows and blank assistant placeholders stay transient.
+    val nc = Conversation("nid", "t", "pid", "mid", 1L, 2L, mutableListOf(
+        Msg("user", "q", 1L),
+        Msg("note", "Searching the web...", 2L),
+        Msg("note", "Switched to Prov / model", 3L),
+        Msg("assistant", "a", 4L),
+        Msg("error", "boom", 5L),
+        Msg("assistant", "", 6L)))
+    val nround = Conversation.from(Store.snapshotConversation(nc).toJson())
+    ck("note rows persist in place (search + switch)",
+        nround.messages.map { it.role } == listOf("user", "note", "note", "assistant"))
+    ck("note content survives restart round-trip",
+        nround.messages[1].content.contains("Searching") &&
+            nround.messages[2].content.startsWith("Switched"))
+    ck("error + blank assistant still dropped",
+        nround.messages.none { it.role == "error" } && nround.messages.size == 4)
 
     println("TestMain34 TOTAL: $pass PASS, $fail FAIL")
     if (fail > 0) kotlin.system.exitProcess(1)
