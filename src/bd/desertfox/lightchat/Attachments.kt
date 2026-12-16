@@ -256,10 +256,26 @@ object Attachments {
         return try {
             if (!f.exists()) return ""
             val n = minOf(f.length(), cap.toLong()).toInt()
-            val bytes = ByteArray(n)
-            FileInputStream(f).use { val rd = it.read(bytes, 0, n); if (rd < n) return String(bytes, 0, Math.max(rd, 0), Charsets.UTF_8) }
-            String(bytes, Charsets.UTF_8)
+            if (n <= 0) return ""
+            FileInputStream(f).use { readStreamCap(it, n) }
         } catch (e: Exception) { "" }
+    }
+
+    /** Bug-fix round Dec 16 (static review): a single InputStream.read() may
+     *  legitimately return fewer bytes than asked even when more are coming,
+     *  which silently truncated an attachment's text mid-way. Loop until EOF
+     *  or the cap is filled. Internal so the JVM suite can feed a stream
+     *  that returns 1 byte per read. */
+    internal fun readStreamCap(ins: java.io.InputStream, n: Int): String {
+        if (n <= 0) return ""
+        val bytes = ByteArray(n)
+        var off = 0
+        while (off < n) {
+            val rd = ins.read(bytes, off, n - off)
+            if (rd < 0) break
+            off += rd
+        }
+        return String(bytes, 0, off, Charsets.UTF_8)
     }
 
     /** Append a PDF/DOCX attachment's extracted text, or a failure note.

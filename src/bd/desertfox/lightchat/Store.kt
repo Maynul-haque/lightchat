@@ -51,20 +51,46 @@ object Store {
         Thread(r, "lc-save").apply { isDaemon = true }
     }
     private val lock = Any()
+    // Bug-fix round (single-flight): every flush — debounced, saveNow, or
+    // the post-restore cycle — serialises here, so two flushes can never
+    // interleave snapshot and write (a stale snapshot overwriting newer
+    // data, or dirty flags cleared for data never written). Lock order is
+    // ALWAYS flushLock -> lock; withRestoreQuiesced takes the same pair.
+    private val flushLock = Any()
     private var saveScheduled = false
     private var lastSaveMs = 0L
     private const val SAVE_DEBOUNCE_MS = 2000L
     private const val LOG_CAP = 200
     private var seeded = false
     private var loaded = false
-    // P0-2: set when a file failed to parse; saveNow() must never overwrite it.
-    private var configLoadFailed = false
-    private var chatsLoadFailed = false
+    // P0-2: set when a file failed to parse; the flush must never overwrite
+    // that file IN THE SAME LOAD CYCLE. Bug-fix round Dec 16 (static
+    // review): the flags reset at the START of every load()/reload() via
+    // resetLoadFailFlags(), so one corrupt read no longer disables that
+    // file's persistence for the rest of the process — a clean reload
+    // re-enables saving. Production code writes them only in load() and
+    // resetLoadFailFlags(); internal var only so the JVM suite can pin the
+    // contract.
+    @Volatile internal var configLoadFailed = false
+    @Volatile internal var chatsLoadFailed = false
+
+    /** Start of a load cycle: both files are trusted again until a parse
+     *  fails. load() calls this before parsing; reload() reaches it through
+     *  load(). */
+    internal fun resetLoadFailFlags() {
+        configLoadFailed = false
+        chatsLoadFailed = false
+    }
 
     fun load(ctx: Context) {
         applyThemeOnLoad(ctx)
         if (loaded) return
         loaded = true
+        // Bug-fix round: every load cycle starts with both files trusted
+        // again. Within THIS cycle a failed parse still protects the corrupt
+        // file (the flush gate skips it), and a clean reload re-enables
+        // persistence — the failure is never permanent.
+        resetLoadFailFlags()
         appCtx = ctx.applicationContext
         KeyVault.init() // P0-2: vault must exist before Settings/Provider keys load
         TraceLog.init(ctx)
@@ -73,71 +99,16 @@ object Store {
         CatalogSync.boot(ctx)
         val cf = File(ctx.filesDir, "config.json")
         if (cf.exists()) {
-            try {
-                val j = JSONObject(cf.readText())
-                try { settings = Settings.from(j.optJSONObject("settings") ?: JSONObject()) } catch (e: Exception) {}
-                seeded = j.optBoolean("seeded", false)
-                val pa = j.optJSONArray("providers")
-                // P0-2: one bad provider entry must not kill all providers.
-                if (pa != null) for (i in 0 until pa.length()) {
-                    try { providers.add(Provider.from(pa.getJSONObject(i))) }
-                    catch (e: Exception) { Store.log("skip corrupt provider entry " + i) }
-                }
-                // v0.6.0: folders (one bad entry must not kill the list).
-                // v0.9.0: routing stats.
-                val sa = j.optJSONObject("stats")
-                if (sa != null) {
-                    val keys = sa.keys()
-                    while (keys.hasNext()) {
-                        val k = keys.next()
-                        try { stats[k] = Stats.from(sa.getJSONObject(k)) } catch (e: Exception) {}
-                    }
-                }
-                // v1.3.12 §10.5: the analytics event log (one bad entry skipped).
-                val ea = j.optJSONArray("events")
-                if (ea != null) for (i in 0 until ea.length()) {
-                    try { events.add(UsageEvent.from(ea.getJSONObject(i))) } catch (e: Exception) {}
-                }
-                val fa = j.optJSONArray("folders")
-                if (fa != null) for (i in 0 until fa.length()) {
-                    try { folders.add(Folder.from(fa.getJSONObject(i))) }
-                    catch (e: Exception) { Store.log("skip corrupt folder entry " + i) }
-                }
-                // Wishlist item 3: per-model params (one bad entry must not kill the map).
-                val mpa = j.optJSONObject("modelParams")
-                if (mpa != null) {
-                    val it2 = mpa.keys()
-                    while (it2.hasNext()) {
-                        val k = it2.next()
-                        try { modelParams[k] = ModelParams.Params.from(mpa.getJSONObject(k)) }
-                        catch (e: Exception) { Store.log("skip corrupt modelParams entry " + k) }
-                    }
-                }
-                // Wishlist item 10: persistent memory (one bad entry must not kill the list).
-                val ma = j.optJSONArray("memories")
-                if (ma != null) for (i in 0 until ma.length()) {
-                    try { memories.add(MemKit.Entry.from(ma.getJSONObject(i))) }
-                    catch (e: Exception) { Store.log("skip corrupt memory entry " + i) }
-                }
-                backupFile(cf)
-            } catch (e: Exception) {
-                // Whole file unreadable: keep providers empty in memory, but
-                // never let a later save overwrite the (possibly recoverable) file.
+            if (loadConfigText(cf.readText())) backupFile(cf)
+            else {
                 configLoadFailed = true
                 Store.log("config.json corrupt — kept as-is, not overwriting")
             }
         }
         val hf = File(ctx.filesDir, "chats.json")
         if (hf.exists()) {
-            try {
-                val a = JSONArray(hf.readText())
-                // P0-2: one bad chat entry must not kill all chats.
-                for (i in 0 until a.length()) {
-                    try { chats.add(Conversation.from(a.getJSONObject(i))) }
-                    catch (e: Exception) { Store.log("skip corrupt chat entry " + i) }
-                }
-                backupFile(hf)
-            } catch (e: Exception) {
+            if (loadChatsText(hf.readText())) backupFile(hf)
+            else {
                 chatsLoadFailed = true
                 Store.log("chats.json corrupt — kept as-is, not overwriting")
             }
@@ -278,6 +249,12 @@ object Store {
      *  save() called during the block marks flags for the flush that runs
      *  after release (which then writes the restored state). */
     internal fun <T> withRestoreQuiesced(block: () -> T): T {
+        // Bug-fix round: take the single-flight gate FIRST, so a flush that
+        // is already mid-write (outside the store lock) finishes before the
+        // restore/wipe proceeds — the old order let the write land after the
+        // restored files and silently undo them. Lock order stays
+        // flushLock -> lock everywhere.
+        synchronized(flushLock) {
         synchronized(lock) {
             try { pendingFlush?.cancel(false) } catch (e: Exception) {}
             pendingFlush = null
@@ -285,6 +262,7 @@ object Store {
             configDirty = false
             chatsDirty = false
             return block()
+        }
         }
     }
 
@@ -298,10 +276,113 @@ object Store {
     // P2-1: per-file dirty flags. Default true so the very first save writes
     // both files; afterwards each file is rewritten only when something in it
     // actually changed.
-    @Volatile private var configDirty = true
-    @Volatile private var chatsDirty = true
+    // internal var only so the JVM suite can pin the single-flight consume;
+    // production writers: save/saveChats/saveMemory/saveNow, consume in the
+    // flush, and the failed-write restore.
+    @Volatile internal var configDirty = true
+    @Volatile internal var chatsDirty = true
     /** P0-3: the currently scheduled flush, cancellable for a restore/wipe. */
     @Volatile private var pendingFlush: java.util.concurrent.ScheduledFuture<*>? = null
+
+    /** Bug-fix round: config.json parse, extracted from load() so the JVM
+     *  suite can pin both outcomes. Parses the payload into the store lists;
+     *  per-entry corruption still skips just that entry. Returns false ONLY
+     *  when the whole file is unreadable — the caller then marks
+     *  configLoadFailed for this load cycle (and keeps the file on disk). */
+    internal fun loadConfigText(text: String): Boolean {
+        return try {
+            val j = JSONObject(text)
+
+                try { settings = Settings.from(j.optJSONObject("settings") ?: JSONObject()) } catch (e: Exception) {}
+                seeded = j.optBoolean("seeded", false)
+                val pa = j.optJSONArray("providers")
+                // P0-2: one bad provider entry must not kill all providers.
+                if (pa != null) for (i in 0 until pa.length()) {
+                    try { providers.add(Provider.from(pa.getJSONObject(i))) }
+                    catch (e: Exception) { Store.log("skip corrupt provider entry " + i) }
+                }
+                // v0.6.0: folders (one bad entry must not kill the list).
+                // v0.9.0: routing stats.
+                val sa = j.optJSONObject("stats")
+                if (sa != null) {
+                    val keys = sa.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        try { stats[k] = Stats.from(sa.getJSONObject(k)) } catch (e: Exception) {}
+                    }
+                }
+                // v1.3.12 §10.5: the analytics event log (one bad entry skipped).
+                val ea = j.optJSONArray("events")
+                if (ea != null) for (i in 0 until ea.length()) {
+                    try { events.add(UsageEvent.from(ea.getJSONObject(i))) } catch (e: Exception) {}
+                }
+                val fa = j.optJSONArray("folders")
+                if (fa != null) for (i in 0 until fa.length()) {
+                    try { folders.add(Folder.from(fa.getJSONObject(i))) }
+                    catch (e: Exception) { Store.log("skip corrupt folder entry " + i) }
+                }
+                // Wishlist item 3: per-model params (one bad entry must not kill the map).
+                val mpa = j.optJSONObject("modelParams")
+                if (mpa != null) {
+                    val it2 = mpa.keys()
+                    while (it2.hasNext()) {
+                        val k = it2.next()
+                        try { modelParams[k] = ModelParams.Params.from(mpa.getJSONObject(k)) }
+                        catch (e: Exception) { Store.log("skip corrupt modelParams entry " + k) }
+                    }
+                }
+                // Wishlist item 10: persistent memory (one bad entry must not kill the list).
+                val ma = j.optJSONArray("memories")
+                if (ma != null) for (i in 0 until ma.length()) {
+                    try { memories.add(MemKit.Entry.from(ma.getJSONObject(i))) }
+                    catch (e: Exception) { Store.log("skip corrupt memory entry " + i) }
+                }
+            true
+        } catch (e: Exception) { false }
+    }
+
+    /** Bug-fix round: chats.json parse, extracted from load() (see
+     *  loadConfigText). Returns false only when the whole file is unreadable. */
+    internal fun loadChatsText(text: String): Boolean {
+        return try {
+            val a = JSONArray(text)
+
+                // P0-2: one bad chat entry must not kill all chats.
+                for (i in 0 until a.length()) {
+                    try { chats.add(Conversation.from(a.getJSONObject(i))) }
+                    catch (e: Exception) { Store.log("skip corrupt chat entry " + i) }
+                }
+            true
+        } catch (e: Exception) { false }
+    }
+
+    /** Bug-fix round (single-flight): decide which files THIS flush writes
+     *  and consume exactly those dirty flags. flushNowLocked calls it in the
+     *  same store-lock critical section as its snapshot; self-synchronised
+     *  so the JVM suite can exercise the decision directly. */
+    internal fun consumeDirtyFlags(cfgReady: Boolean, chatsReady: Boolean): Pair<Boolean, Boolean> {
+        synchronized(lock) {
+            // P0-2 gate: a file whose load failed this cycle must not be
+            // rewritten (its last good bytes stay on disk). The gated file's
+            // dirty flag stays MARKED, so the first clean load cycle after
+            // recovery persists the current state in full.
+            val wc = cfgReady && configDirty && !configLoadFailed
+            val wch = chatsReady && chatsDirty && !chatsLoadFailed
+            if (wc) configDirty = false
+            if (wch) chatsDirty = false
+            return wc to wch
+        }
+    }
+
+    /** Bug-fix round: a write that did not land re-marks its dirty flag so
+     *  the next flush rewrites the file. Called only from the flush write
+     *  phase (single-flight), so the read-modify-write cannot race a save().
+     *  Internal for the JVM suite. */
+    internal fun restoreDirtyOnWriteFailure(writeConfig: Boolean, writeChats: Boolean,
+                                            cfgDone: Boolean, chatsDone: Boolean) {
+        if (writeConfig && !cfgDone) configDirty = true
+        if (writeChats && !chatsDone) chatsDirty = true
+    }
 
     /** Keep a copy of the last good file, so a corrupt file can be recovered. */
     private fun backupFile(f: File) {
@@ -316,6 +397,10 @@ object Store {
      *  backup restore and the danger-zone wipe. */
     fun reload(ctx: Context) {
         loaded = false
+        // Bug-fix round: load() resets the load-failure flags at cycle start,
+        // so a clean reload re-enables persistence for a file whose previous
+        // load failed. Callers hold withRestoreQuiesced, which quiesces the
+        // flush gate around this.
         chats.clear()
         providers.clear()
         folders.clear()
@@ -362,9 +447,17 @@ object Store {
     }
 
     private fun flushNow() {
+        synchronized(flushLock) { flushNowLocked() }
+    }
+
+    private fun flushNowLocked() {
         val ctx: Context
         var cfgText: String? = null
         var chatsText: String? = null
+        // Set by the snapshot's critical section (consumeDirtyFlags): which
+        // files THIS flush owns writing.
+        var writeConfig = false
+        var writeChats = false
         // P0-3: snapshot everything under the lock first. UI-thread mutations
         // never take this lock, so serialising the live lists could throw
         // ConcurrentModificationException on the save thread. The snapshot
@@ -424,24 +517,36 @@ object Store {
                 }
                 chatsText = if (chatsLoadFailed) null else
                     JSONArray(snap.map { it.toJson() }).toString()
+                // Bug-fix round (single-flight): the dirty flags are consumed
+                // in the SAME critical section as the snapshot. A save() that
+                // lands after this re-marks the flag for the NEXT flush; the
+                // write phase runs outside the store lock but inside the
+                // single-flight gate, so no second flush can interleave and
+                // clear a flag for data it never captured.
+                val wcw = consumeDirtyFlags(cfgText != null, chatsText != null)
+                writeConfig = wcw.first
+                writeChats = wcw.second
             } catch (e: Exception) {
                 TraceLog.log("save", "saveNow FAILED: " + e.javaClass.simpleName +
                     ": " + (e.message ?: ""))
                 return
             }
         }
-        // P2-1: the flags are consumed only after the snapshot succeeded, so
-        // a failed serialise still schedules a full rewrite next time.
-        val writeConfig = cfgText != null && configDirty
-        val writeChats = chatsText != null && chatsDirty
-        configDirty = false
-        chatsDirty = false
+        // P2-1: the flags were consumed with the snapshot above, so a failed
+        // serialise never cleared them (full rewrite next time).
+        var cfgDone = false
+        var chatsDone = false
         try {
             // P0-2: never overwrite a file whose load failed.
-            if (writeConfig) atomicWrite(File(ctx.filesDir, "config.json"), cfgText!!)
-            if (writeChats) atomicWrite(File(ctx.filesDir, "chats.json"), chatsText!!)
+            if (writeConfig) { atomicWrite(File(ctx.filesDir, "config.json"), cfgText!!); cfgDone = true }
+            if (writeChats) { atomicWrite(File(ctx.filesDir, "chats.json"), chatsText!!); chatsDone = true }
             TraceLog.log("save", "saveNow done cfg=" + writeConfig + " chats=" + writeChats)
-        } catch (e: Exception) { }
+        } catch (e: Exception) {
+            // Bug-fix round: a write that did not land must not leave its
+            // data marked saved — re-mark the file(s) that never hit disk so
+            // the next flush rewrites them.
+            restoreDirtyOnWriteFailure(writeConfig, writeChats, cfgDone, chatsDone)
+        }
     }
 
     private fun atomicWrite(f: File, text: String) {

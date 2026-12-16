@@ -884,6 +884,10 @@ object ChatClient {
             Store.stat(cand.p.id).let { it.attempts++; it.touch() }
             val triedKeys = HashSet<Int>()
             var outcome = ""
+            // Bug-fix round: true when this candidate's "next" was
+            // candidate-level (the combo first-response timeout — the model
+            // itself was slow), so its OTHER keys must not be burned.
+            var candLevel = false
             var donePair: Pair<String, Int>? = null
             var errPair: Pair<String, String>? = null
             var toolArr: JSONArray? = null
@@ -930,6 +934,7 @@ object ChatClient {
                             Store.log("combo: " + cand.p.name + " / " + cand.model +
                                 " no first response in " + (COMBO_FIRST_RESPONSE_MS / 1000) + "s — moving on")
                             outcome = "next"
+                            candLevel = true
                         } else if (partial.isBlank() && !flag.stop.get() && Router.retryable(msg)) {
                             if (msg.startsWith("401") || msg.startsWith("403")) {
                                 // v1.2.3: name the offending key's account label
@@ -956,8 +961,16 @@ object ChatClient {
                 // may still have quota. Same model, next key.
                 // v1.3.12: a single-key provider can never try a "next" key — announcing
                 // the rotation anyway lied to the user right before the hard error.
-                if (!Router.keyAvailable(cand.p) || cand.p.keys.size <= 1) break
-                onSwitch(cand.p.name + ": key exhausted — trying its next key")
+                // Bug-fix round (combo timeout): a candidate-level outcome
+                // (first-response timeout — the MODEL was slow, not one key)
+                // leaves this candidate's remaining keys alone and hands the
+                // chain straight to the next candidate. Key rotation stays
+                // for key-specific failures (401/403, quota).
+                when (comboKeyLoopNext(outcome, candLevel,
+                        Router.keyAvailable(cand.p), cand.p.keys.size)) {
+                    "candidate", "stop" -> break
+                    else -> onSwitch(cand.p.name + ": key exhausted — trying its next key")
+                }
             }
             when (outcome) {
                 "done" -> {
