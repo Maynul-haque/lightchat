@@ -128,7 +128,10 @@ object T49 {
         ok(p3.parsed == null && p3.liveCorrupt, "main corrupt live: no parse, liveCorrupt set")
         ok(c3.exists() && c3.readBytes().contentEquals(c3Before), "main corrupt live: load path left the file byte-identical")
         val bak3 = File(d, "c3.json.bak")
-        bak3.writeText("{\"providers\":[],\"settings\":{}}")
+        // R1 correction: a "good" .bak must hold data — a dataless
+        // {"providers":[],"settings":{}} .bak is now refused by design
+        // (empty .bak must never recover over a corrupt live file).
+        bak3.writeText("{\"providers\":[{\"id\":\"old\"}],\"folders\":[],\"memories\":[],\"settings\":{}}")
         val p4 = Store.pickLoadText(c3)
         ok(p4.recovered && p4.parsed != null, "main corrupt live + good .bak: recovered from .bak")
         val fresh = File(d, "fresh.json")

@@ -24,7 +24,6 @@ object ToolKit {
     private val WS = Pattern.compile("\\s+")
     // v1.2.8 efficiency: compiled once instead of per read_link call
     private val PRIV_172 = Regex("^172\\.(1[6-9]|2[0-9]|3[01])\\.")
-    private val TAG = Pattern.compile("<[^>]+>")
 
     val KNOWN = listOf("web_search", "now", "calculator", "read_link")
 
@@ -429,7 +428,26 @@ object ToolKit {
     }
 
     fun stripHtml(html: String): String {
-        var t = TAG.matcher(html).replaceAll(" ")
+        // R1-C (full recheck P1-6, Dec 16): linear tag scan with the old
+        // regex's exact semantics ("<" + 1-or-more non-">" + ">" becomes one
+        // space; "<>" and an unterminated "<..." stay literal). The regex
+        // was quadratic on a hostile page of repeated "<a" with no ">":
+        // every match attempt rescanned to end of input, and a tool timeout
+        // interrupt does not stop regex matching. Here each indexOf either
+        // consumes through its ">" or fails once and the rest is copied
+        // verbatim, so the whole pass is O(n).
+        val out = StringBuilder(html.length)
+        var i = 0
+        while (i < html.length) {
+            val c = html[i]
+            if (c != '<') { out.append(c); i++; continue }
+            val gt = html.indexOf('>', i + 1)
+            if (gt < 0) { out.append(html, i, html.length); break }
+            if (gt == i + 1) { out.append(c); i++; continue }
+            out.append(' ')
+            i = gt + 1
+        }
+        var t = out.toString()
         t = t.replace("&amp;", "&").replace("&quot;", "\"").replace("&#39;", "'")
             .replace("&lt;", "<").replace("&gt;", ">").replace("&nbsp;", " ")
         return t

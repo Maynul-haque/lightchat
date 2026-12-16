@@ -107,7 +107,12 @@ object Store {
             backupFile(cf)
             // P0 v1.4.9: if the live file fails to parse, fall back to the
             // .bak instead of staying on the corrupt file (pickLoadText).
-            val cfgParsed = pickLoadText(cf).parsed
+            val cfgPick = pickLoadText(cf)
+            // Recheck R1-A P1-1: keep corrupt bytes as .bad for diagnosis,
+            // whether a rich .bak recovered or load-failed keeps the file.
+            if (cfgPick.liveCorrupt)
+                try { cf.copyTo(File(cf.parentFile, cf.name + ".bad"), overwrite = true) } catch (e: Exception) {}
+            val cfgParsed = cfgPick.parsed
             if (cfgParsed == null) {
                 configLoadFailed = true
                 Store.log("config.json corrupt — kept as-is, not overwriting")
@@ -126,7 +131,10 @@ object Store {
         if (hf.exists()) {
             backupFile(hf)  // P2-5: same pre-parse .bak rule as config.json
             // P0 v1.4.9: same .bak fallback for chats.json.
-            val chatsParsed = pickLoadText(hf).parsedArr
+            val chatsPick = pickLoadText(hf)
+            if (chatsPick.liveCorrupt)
+                try { hf.copyTo(File(hf.parentFile, hf.name + ".bad"), overwrite = true) } catch (e: Exception) {}
+            val chatsParsed = chatsPick.parsedArr
             if (chatsParsed == null) {
                 chatsLoadFailed = true
                 Store.log("chats.json corrupt — kept as-is, not overwriting")
@@ -491,7 +499,14 @@ object Store {
         }
         if (bakRaw != null) {
             val b = parse(bakRaw)
-            if (b != null) {
+            // Recheck R1-A P1-1: a corrupt live file must never be
+            // "recovered" from an empty-but-parseable .bak ({"providers":[]}
+            // or chats []) — the end-of-load save would overwrite the
+            // corrupt bytes, possibly the only recoverable copy, with the
+            // empty state. No data in the .bak = no recovery: parsed stays
+            // null, load-failed keeps the live file untouched. A parseable
+            // empty LIVE file is still trusted (pinned behaviour above).
+            if (b != null && holdsData(bakRaw)) {
                 p.text = bakRaw
                 p.recovered = true
                 p.parsed = b as? JSONObject
@@ -502,6 +517,24 @@ object Store {
         }
         return p
     }
+
+    /** Recheck R1-A P1-1: does this store-file text hold user data?
+     *  Chats: any row. Config: providers/folders/memories plus the
+     *  Settings-held combos and LAN client keys. */
+    internal fun holdsData(t: String): Boolean = try {
+        if (t.trimStart().startsWith("[")) JSONArray(t).length() > 0
+        else configHoldsData(JSONObject(t))
+    } catch (e: Exception) { false }
+
+    internal fun configHoldsData(jo: JSONObject): Boolean =
+        (jo.optJSONArray("providers")?.length() ?: 0) > 0 ||
+            (jo.optJSONArray("folders")?.length() ?: 0) > 0 ||
+            (jo.optJSONArray("memories")?.length() ?: 0) > 0 ||
+            settingsHoldsData(jo.optJSONObject("settings") ?: JSONObject())
+
+    internal fun settingsHoldsData(sj: JSONObject): Boolean =
+        (sj.optJSONArray("combos")?.length() ?: 0) > 0 ||
+            (sj.optJSONArray("clientKeys")?.length() ?: 0) > 0
 
     /** Keep a copy of the last good file, so a corrupt file can be recovered. */
     internal fun backupFile(f: File) {
