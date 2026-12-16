@@ -66,9 +66,11 @@ internal lateinit var input: EditText
     // The user turns it on when they want that message searched; it resets
     // after sending, so ordinary messages never search.
     private var searchEnabled = false
-    /** v1.2.1: web results for the message being streamed, kept so the
-     *  finished reply can carry a numbered, tappable Sources footer. */
-    private var pendingSources: List<WebResult> = emptyList()
+    // Bug-fix round Dec 16 (static review): web-search sources are NO
+    // LONGER an instance field. They now live per stream request in a
+    // RequestWebSources captured inside startStream's worker closure, so a
+    // failed, stopped or superseded searched request can never hand its
+    // sources to a later reply, and no sources cross chats.
     private lateinit var modelBtn: TextView
     /** Shown in the model selector after a reply served by a switched-away
      *  model, until the user picks again or the next reply needs no switch. */
@@ -1227,17 +1229,24 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
      *  chats wait until their turn (one chat per flush, no parallel streams). */
     private fun flushOutbox() {
         if (isStreaming()) return
-        val c = Store.chats.firstOrNull { ch -> ch.messages.any { it.role == "user" && it.queued } } ?: return
-        if (conv !== c) {
+        // Bug-fix round: the flush picks the CURRENT chat when it still holds
+        // queued rows, else the chat with the OLDEST queued user message —
+        // not just the first chat in list order (outboxFlushPick). Only the
+        // queued rows of the chat being dispatched are cleared here; other
+        // chats keep their queued markers for their own turn.
+        val c = outboxFlushPick(Store.chats, conv) ?: return
+        val switched = conv !== c
+        if (switched) {
             openConversation(c)
             if (conv !== c) return   // openConversation refused (streaming race)
         }
-        for (m in c.messages) if (m.role == "user") m.queued = false
+        var n = 0
+        for (m in c.messages) if (m.role == "user" && m.queued) { m.queued = false; n++ }
         Store.save()
         renderChat()
-        Ui.toast(this, "Back online \u2014 sending queued messages")
+        if (switched) Ui.toast(this, "Back online \u2014 sending queued messages")
         startStream()
-        TraceLog.log("queue", "flushed chat " + c.id)
+        TraceLog.log("queue", "flushed chat " + c.id + " queued=" + n)
     }
 
     private fun onSend() {
@@ -1348,8 +1357,17 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
         val f = StopFlag()
         flag = f
         StreamHolder.convId = c.id
+        // Bug-fix round (stale callbacks): the finish callbacks resolve the
+        // conversation by THIS id, captured per request, never by the chat
+        // the UI happens to be showing, and drop themselves when another
+        // stream has since taken the single-stream slot.
+        val myConvId = c.id
         val history = c.messages.filter { it !== placeholder && it.role == "user" || it !== placeholder && it.role == "assistant" }
         Thread {
+            // Bug-fix round: per-request web-search sources (see the field
+            // comment above) — captured on THIS request only, handed to its
+            // own doneStream, gone when the request fails or stops.
+            val reqSources = RequestWebSources()
             // Batch C: search FIRST (worker thread), then stream. A failed or
             // empty search never blocks the message — the chat continues
             // without results and the note says so.
@@ -1375,7 +1393,7 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
                     // sources inline by number.
                     if (Store.settings.searchDeep)
                         system += "\nCite the sources above inline as [1], [2] matching their numbers, and name the source when you rely on it."
-                    pendingSources = out.results
+                    reqSources.set(out.results)
                     if (note != null) uiHandler.post {
                         note.content = "🔍 Searched the web — " + out.results.size + " results"
                         // v1.3.12 perf §7.6: one row, not the whole list.
@@ -1613,7 +1631,7 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
                         // still be ≤150 ms behind — the final text wins.
                         val tf = thinkFinal
                         if (tf != null && placeholder.thinking != tf) placeholder.thinking = tf
-                        doneStream(ex.first, d.second, placeholder)
+                        doneStream(ex.first, d.second, placeholder, myConvId, f, reqSources.take())
                     }
                     break
                 } else if (cc != null && cc.length() > 0 && rounds <= ToolKit.MAX_ROUNDS) {
@@ -1641,7 +1659,7 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
                         scrollToBottom()
                     }
                 } else if (cc != null && cc.length() > 0) {
-                    runOnUiThread { failStream("The model kept calling tools — stopped after " + ToolKit.MAX_ROUNDS + " rounds", "") }
+                    runOnUiThread { failStream("The model kept calling tools — stopped after " + ToolKit.MAX_ROUNDS + " rounds", "", myConvId, f) }
                     break
                 } else if (e2 != null) {
                     val m = e2.first
@@ -1662,7 +1680,7 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
                             Store.log("pdf: provider rejected page images — retrying without them")
                         }
                         else -> {
-                            runOnUiThread { failStream(m, e2.second) }
+                            runOnUiThread { failStream(m, e2.second, myConvId, f) }
                             break
                         }
                     }
@@ -1686,27 +1704,44 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
         chatAdapter?.notifyDataSetChanged()
     }
 
-    private fun doneStream(full: String, tokens: Int, placeholder: Msg) {
+    private fun doneStream(full: String, tokens: Int, placeholder: Msg,
+                           streamConvId: String? = null, myFlag: StopFlag? = null,
+                           srcs: List<WebResult> = emptyList()) {
+        // Bug-fix round (stale callbacks): a completion whose stream has been
+        // superseded — another stream owns the single-stream slot — drops
+        // itself instead of touching any conversation.
+        if (streamConvId != null && streamCallbackStale(StreamHolder.flag, myFlag)) return
         // P0-6: clear the streaming state BEFORE the conv guard — deleting the
         // streaming chat sets conv = null, and the old order left flag set
         // forever (send, new chat and other chats blocked until restart).
-        flag = null
-        setStreamingUI(false)
-        val c = conv ?: return
+        // Cleared only when THIS stream still owns the slot.
+        val owned = StreamHolder.flag === myFlag
+        if (owned) {
+            flag = null
+            StreamHolder.convId = null
+            setStreamingUI(false)
+        }
+        // Bug-fix round (wrong-chat guard): resolve the conversation the
+        // stream belongs to, by the id captured at stream start — never the
+        // chat the UI happens to show. A deleted streaming chat drops the
+        // result instead of appending it somewhere else.
+        val c = if (streamConvId != null) streamOwnerConv(Store.chats, streamConvId) ?: return
+                else (conv ?: return)
+        val onScreen = conv === c
         val served = ChatClient.lastServed
         if (served != null) c.lastServedModel = served
         Store.log("chat ok — " + (if (tokens > 0) tokens.toString() + " tokens" else "no token count") +
             (if (served != null) " · " + served else ""))
-        activeModelNote = if (ChatClient.lastSwitched && served != null) served else null
-        updateToolbar()
+        if (onScreen) {
+            activeModelNote = if (ChatClient.lastSwitched && served != null) served else null
+            updateToolbar()
+        }
         if (full.isBlank() && tokens < 0) {
             c.messages.remove(placeholder)
         } else {
             // v1.2.2: the inline [n] citations in the answer resolve to the
             // tappable sources on the message — no separate Sources footer.
             var text = full
-            val srcs = pendingSources
-            pendingSources = emptyList()
             if (srcs.isNotEmpty()) {
                 placeholder.srcs.clear()
                 for (r in srcs) placeholder.srcs.add(r.title + "\u0001" + r.url)
@@ -1726,8 +1761,12 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
         }
         Store.touch(c)
         Store.save()
-        chatAdapter?.notifyDataSetChanged()
-        scrollToBottom()
+        // Bug-fix round: only the chat on screen repaints here; a reply that
+        // finished for a background chat repaints when that chat is opened.
+        if (onScreen) {
+            chatAdapter?.notifyDataSetChanged()
+            scrollToBottom()
+        }
         // P0-10: a recreated instance may be showing this chat — hand it the
         // finished state (this callback still runs on the old instance).
         val live = StreamHolder.current?.get()
@@ -1742,16 +1781,29 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
         return msg
     }
 
-    private fun failStream(msg: String, partial: String = "") {
+    private fun failStream(msg: String, partial: String = "",
+                           streamConvId: String? = null, myFlag: StopFlag? = null) {
+        // Bug-fix round (stale callbacks): same superseded-stream guard as
+        // doneStream — a late failure must not touch any conversation.
+        if (streamConvId != null && streamCallbackStale(StreamHolder.flag, myFlag)) return
         Store.log("chat error — " + msg)
         // Wishlist item 35: died while the user was away — remember it so
         // onResume can retry ONCE when they come back.
         if (paused) autoRetryPending = true
         val shown = friendlyChatError(msg)
         // P0-6: clear the streaming state BEFORE the conv guard (see doneStream).
-        flag = null
-        setStreamingUI(false)
-        val c = conv ?: return
+        // Cleared only when THIS stream still owns the slot.
+        val owned = StreamHolder.flag === myFlag
+        if (owned) {
+            flag = null
+            StreamHolder.convId = null
+            setStreamingUI(false)
+        }
+        // Bug-fix round (wrong-chat guard): the error row belongs to the
+        // stream's own conversation, never to the chat the UI is showing.
+        val c = if (streamConvId != null) streamOwnerConv(Store.chats, streamConvId) ?: return
+                else (conv ?: return)
+        val onScreen = conv === c
         // P1-5: keep any partial reply text instead of discarding it. The
         // placeholder holds the streamed text already (P0-1 appends deltas);
         // if the error carried partial text, use that. Only a blank
@@ -1768,8 +1820,10 @@ internal lateinit var chipsScroll: android.widget.HorizontalScrollView
         c.messages.add(Msg("error", shown, System.currentTimeMillis()))
         Store.touch(c)
         Store.save()
-        chatAdapter?.notifyDataSetChanged()
-        scrollToBottom()
+        if (onScreen) {
+            chatAdapter?.notifyDataSetChanged()
+            scrollToBottom()
+        }
         // P0-10: notify a recreated instance (see doneStream).
         val live = StreamHolder.current?.get()
         if (live != null && live !== this) live.runOnUiThread { live.streamFinishedOnRebind() }

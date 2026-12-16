@@ -770,3 +770,66 @@ fun trimForRetryTail(msgs: MutableList<Msg>): Boolean {
  *  Pure so the test suite can pin each field's effect. */
 fun themeKey(mode: String, dark: Boolean, dynamicColor: Boolean, themeStyle: String): String =
     mode + "|" + dark + "|" + dynamicColor + "|" + themeStyle
+
+// ---- Bug-fix round Dec 16 2026 (static review): stream-lifecycle,
+// outbox and combo failover helpers. Pure Kotlin so the JVM suite can
+// pin each decision the old inline code made implicitly.
+
+/** Per-request web-search sources. The old design kept ONE instance field
+ *  on MainActivity that only the successful completion cleared, so a
+ *  failed, stopped or superseded searched request leaked its sources into
+ *  a LATER reply (and across chats). Each stream request now owns its own
+ *  holder; it dies with the request's closure. */
+internal class RequestWebSources {
+    private var srcs: List<WebResult> = emptyList()
+
+    fun set(results: List<WebResult>) { srcs = results }
+
+    /** Take-and-clear for THIS request's own completion. */
+    fun take(): List<WebResult> {
+        val s = srcs
+        srcs = emptyList()
+        return s
+    }
+
+    fun clear() { srcs = emptyList() }
+}
+
+/** Resolve the conversation a running stream belongs to, by the id captured
+ *  when the stream started — never the chat the UI happens to be showing. */
+internal fun streamOwnerConv(chats: List<Conversation>, convId: String?): Conversation? =
+    if (convId.isNullOrEmpty()) null else chats.firstOrNull { it.id == convId }
+
+/** True when a finish callback belongs to a superseded stream: another
+ *  stream has taken the single-stream slot since this one started (or the
+ *  slot was re-armed), so this callback must drop itself instead of
+ *  mutating the wrong conversation. */
+internal fun streamCallbackStale(active: StopFlag?, mine: StopFlag?): Boolean =
+    active != null && active !== mine
+
+/** Outbox flush pick. The current chat wins when it still holds queued user
+ *  rows; otherwise the chat with the OLDEST queued user message (by that
+ *  message's own timestamp), not just the first chat in list order. */
+internal fun outboxFlushPick(chats: List<Conversation>, current: Conversation?): Conversation? {
+    if (current != null && current.messages.any { it.role == "user" && it.queued }) return current
+    var best: Conversation? = null
+    var bestTs = Long.MAX_VALUE
+    for (ch in chats) for (m in ch.messages) {
+        if (m.role == "user" && m.queued && m.ts < bestTs) { bestTs = m.ts; best = ch }
+    }
+    return best
+}
+
+/** Combo key-loop decision after one attempt. Returns:
+ *  "stop"      — leave the loop entirely (done, or final fail),
+ *  "candidate" — candidate-level outcome (combo first-response timeout: the
+ *                model was slow): skip the candidate's OTHER keys and move
+ *                the chain to the next candidate,
+ *  "key"       — key-specific failure: rotate to the provider's next key. */
+internal fun comboKeyLoopNext(outcome: String, candidateLevel: Boolean,
+                              keysAvailable: Boolean, keyCount: Int): String = when {
+    outcome != "next" -> "stop"
+    candidateLevel -> "candidate"
+    !keysAvailable || keyCount <= 1 -> "stop"
+    else -> "key"
+}
