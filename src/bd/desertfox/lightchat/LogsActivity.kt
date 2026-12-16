@@ -18,9 +18,24 @@ class LogsActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Bug-fix round Dec 16 (runtime crash report: "opening Logs/Keys
+        // crashes" with no stack trace). Two structural gaps made that crash
+        // invisible: the crash handler was only installed at the END of
+        // Store.load(), and Store.load ran UNWRAPPED here (MainActivity
+        // wraps the same call in try/catch, so main survived a failing load
+        // while these screens died before anything was logged). The handler
+        // is now installed FIRST, like MainActivity, and the load is
+        // guarded: a half-loaded Store still opens the screen, and any
+        // failure lands in debug.log + crash.log where the Logs screen can
+        // show it.
         TraceLog.init(this)
+        Store.installCrashHandler()
         TraceLog.log("activity", "LogsActivity onCreate")
-        Store.load(this)
+        try {
+            Store.load(this)
+        } catch (e: Exception) {
+            TraceLog.log("activity", "Store.load FAILED: " + e.javaClass.simpleName + ": " + (e.message ?: ""))
+        }
         Ui.applyTheme(Store.settings.theme, this)   // v1.2.6 item 21: open in the saved palette
         Ui.markBuilt(this)
         buildUi()

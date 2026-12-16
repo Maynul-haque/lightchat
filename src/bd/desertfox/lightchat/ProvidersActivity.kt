@@ -66,9 +66,18 @@ class ProvidersActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Bug-fix round Dec 16 (runtime crash report): same hardening as
+        // LogsActivity — crash handler installed FIRST, Store.load guarded,
+        // so a failing load opens the screen half-loaded and records the
+        // failure in debug.log/crash.log instead of dying without a trace.
         TraceLog.init(this)
+        Store.installCrashHandler()
         TraceLog.log("activity", "ProvidersActivity onCreate")
-        Store.load(this)
+        try {
+            Store.load(this)
+        } catch (e: Exception) {
+            TraceLog.log("activity", "Store.load FAILED: " + e.javaClass.simpleName + ": " + (e.message ?: ""))
+        }
         Ui.applyTheme(Store.settings.theme, this)   // v1.2.6 item 21: open in the saved palette
         Ui.markBuilt(this)
         buildUi()
