@@ -63,7 +63,9 @@ Requires JDK 17, kotlinc, and Android SDK build tools (aapt2, d8, zipalign, apks
 
 ## Releases
 
-Grab the latest signed APK from the [Releases](https://github.com/Maynul-haque/lightchat/releases) page. Verify the signing certificate SHA-256 matches `7ccf82f03ad2bf97724ed65377770617f4f65739915339dd7d417385da9eb97d`.
+Grab the latest signed APK from the [Releases](https://github.com/Maynul-haque/lightchat/releases) page.
+
+**Current build: v1.5.4 (versionCode 70)** — the last fully working release. Builds after v1.5.4 were rolled back and are no longer published; use v1.5.4. Verify the signing certificate SHA-256 matches `7ccf82f03ad2bf97724ed65377770617f4f65739915339dd7d417385da9eb97d`.
 
 ## License
 
